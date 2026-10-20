@@ -1,0 +1,271 @@
+[
+  {
+    "name": "roundtrip.arap-custom.paired",
+    "sourceHash": "68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954",
+    "embedded": false,
+    "vertices": 1374,
+    "triangles": 2148,
+    "pins": 3,
+    "meshVerticesEqual": true,
+    "meshTrianglesEqual": true,
+    "generatorEqual": true,
+    "bboxEqual": true,
+    "pinsEqual": true,
+    "solverEqual": true,
+    "solverType": "arap",
+    "solverMaxIterations": 7,
+    "fieldMaxDiff": 0,
+    "sampledFieldMaxDiff": 0,
+    "exportEqual": true,
+    "exportBytes": 29005,
+    "identity": false,
+    "warnings": [
+      "arap-inverted-triangles"
+    ],
+    "bytes": 195839
+  },
+  {
+    "name": "roundtrip.arap-custom.embedded",
+    "sourceHash": "68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954",
+    "embedded": true,
+    "vertices": 1374,
+    "triangles": 2148,
+    "pins": 3,
+    "meshVerticesEqual": true,
+    "meshTrianglesEqual": true,
+    "generatorEqual": true,
+    "bboxEqual": true,
+    "pinsEqual": true,
+    "solverEqual": true,
+    "solverType": "arap",
+    "solverMaxIterations": 7,
+    "fieldMaxDiff": 0,
+    "sampledFieldMaxDiff": 0,
+    "exportEqual": true,
+    "exportBytes": 29005,
+    "identity": false,
+    "warnings": [
+      "arap-inverted-triangles"
+    ],
+    "bytes": 208107
+  },
+  {
+    "name": "determinism.arap-custom",
+    "identicalReserialize": true,
+    "createdAtOnlyDifference": true,
+    "loadResaveByteIdentical": true,
+    "loadResaveMetaOnly": true,
+    "resavedMatchesLoadedSession": true
+  },
+  {
+    "name": "original-unmodified-after-roundtrip.arap-custom",
+    "snapshotEqual": true,
+    "exportEqual": true
+  },
+  {
+    "name": "roundtrip.mls-default.paired",
+    "sourceHash": "68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954",
+    "embedded": false,
+    "vertices": 1374,
+    "triangles": 2148,
+    "pins": 3,
+    "meshVerticesEqual": true,
+    "meshTrianglesEqual": true,
+    "generatorEqual": true,
+    "bboxEqual": true,
+    "pinsEqual": true,
+    "solverEqual": true,
+    "solverType": "mls",
+    "solverMaxIterations": 10,
+    "fieldMaxDiff": 0,
+    "sampledFieldMaxDiff": 0,
+    "exportEqual": true,
+    "exportBytes": 23859,
+    "identity": false,
+    "warnings": [],
+    "bytes": 195844
+  },
+  {
+    "name": "roundtrip.mls-default.embedded",
+    "sourceHash": "68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954",
+    "embedded": true,
+    "vertices": 1374,
+    "triangles": 2148,
+    "pins": 3,
+    "meshVerticesEqual": true,
+    "meshTrianglesEqual": true,
+    "generatorEqual": true,
+    "bboxEqual": true,
+    "pinsEqual": true,
+    "solverEqual": true,
+    "solverType": "mls",
+    "solverMaxIterations": 10,
+    "fieldMaxDiff": 0,
+    "sampledFieldMaxDiff": 0,
+    "exportEqual": true,
+    "exportBytes": 23859,
+    "identity": false,
+    "warnings": [],
+    "bytes": 208112
+  },
+  {
+    "name": "determinism.mls-default",
+    "identicalReserialize": true,
+    "createdAtOnlyDifference": true,
+    "loadResaveByteIdentical": true,
+    "loadResaveMetaOnly": true,
+    "resavedMatchesLoadedSession": true
+  },
+  {
+    "name": "original-unmodified-after-roundtrip.mls-default",
+    "snapshotEqual": true,
+    "exportEqual": true
+  },
+  {
+    "name": "invalid.invalid-json",
+    "threw": true,
+    "code": "invalid-json",
+    "message": "The rig text is not valid JSON (Expected double-quoted property name in JSON at position 22 (line 1 column 23)). Provide the contents of a .rig.json file or a p"
+  },
+  {
+    "name": "invalid.missing-envelope",
+    "threw": true,
+    "code": "unknown-format",
+    "message": "Unsupported rig format: found a missing \"format\"; expected \"big-rig\". This file is not a big_rig document."
+  },
+  {
+    "name": "invalid.wrong-format",
+    "threw": true,
+    "code": "unknown-format",
+    "message": "Unsupported rig format: found format \"other\"; expected \"big-rig\". This file is not a big_rig document."
+  },
+  {
+    "name": "invalid.newer-version",
+    "threw": true,
+    "code": "unsupported-version",
+    "message": "Rig version 2 is newer than this build supports (max 1). Upgrade @big-rig/core or re-save the rig with a compatible editor."
+  },
+  {
+    "name": "invalid.version-string",
+    "threw": true,
+    "code": "unsupported-version",
+    "message": "Rig \"version\" must be an integer; received \"1\". A valid big-rig v1 document has \"version\": 1."
+  },
+  {
+    "name": "invalid.missing-schema-fields",
+    "threw": true,
+    "code": "invalid-schema",
+    "message": "Invalid big-rig document: source: Invalid input: expected object, received undefined"
+  },
+  {
+    "name": "invalid.triangle-index-out-of-range",
+    "threw": true,
+    "code": "invalid-schema",
+    "message": "Invalid big-rig document: mesh.triangles.0.0: Triangle 0 references vertex 1381, but the mesh has only 1374 vertices."
+  },
+  {
+    "name": "invalid.pin-meshVertex-out-of-range",
+    "threw": true,
+    "code": "invalid-schema",
+    "message": "Invalid big-rig document: pins.0.meshVertex: Pin \"pin-1\" references meshVertex 1374, but the mesh has only 1374 vertices."
+  },
+  {
+    "name": "invalid.duplicate-pin-id",
+    "threw": true,
+    "code": "invalid-schema",
+    "message": "Invalid big-rig document: pins.1.id: Duplicate pin ID \"pin-1\". Pin IDs must be unique within a rig."
+  },
+  {
+    "name": "invalid.non-finite-coordinate",
+    "threw": true,
+    "code": "invalid-schema",
+    "message": "Invalid big-rig document: pins.0.position.0: Invalid input: expected number, received Infinity"
+  },
+  {
+    "name": "invalid.nan-coordinate",
+    "threw": true,
+    "code": "invalid-schema",
+    "message": "Invalid big-rig document: pins.0.position.0: Invalid input: expected number, received null"
+  },
+  {
+    "name": "invalid.degenerate-mesh",
+    "threw": true,
+    "code": "invalid-mesh",
+    "message": "Rig mesh cannot be reused: repeated-index: Triangle 0 uses the same vertex more than once. Fix the mesh or regenerate it in the editor; loading never regenerate"
+  },
+  {
+    "name": "invalid.stale-pose-pin",
+    "threw": true,
+    "code": "invalid-schema",
+    "message": "Invalid big-rig document: poses.0.positions.pin-404: Pose \"p\" references pin \"pin-404\", which does not exist in this rig."
+  },
+  {
+    "name": "invalid.invalid-solver-option",
+    "threw": true,
+    "code": "invalid-schema",
+    "message": "Invalid big-rig document: solver.options.maxIterations: Too small: expected number to be >=1"
+  },
+  {
+    "name": "invalid.paired-missing-source",
+    "threw": true,
+    "code": "missing-source",
+    "message": "This rig has no embedded SVG. Load it together with its paired SVG, or save it with `embedSource: true`."
+  },
+  {
+    "name": "invalid.hash-mismatch-strict",
+    "threw": true,
+    "code": "source-hash-mismatch",
+    "message": "The SVG source does not match this rig: the rig records SHA-256 68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954, but the canonical sanitized so"
+  },
+  {
+    "name": "hash-mismatch.allow=undefined",
+    "loaded": true,
+    "pins": 3,
+    "warningCodes": [
+      "rig-source-mismatch",
+      "rig-viewbox-mismatch"
+    ],
+    "hashStatusMismatch": true
+  },
+  {
+    "name": "hash-mismatch.allow=true",
+    "loaded": true,
+    "pins": 3,
+    "warningCodes": [
+      "rig-source-mismatch",
+      "rig-viewbox-mismatch"
+    ],
+    "hashStatusMismatch": true
+  },
+  {
+    "name": "hash-mismatch.embedded-tampered",
+    "loaded": true,
+    "warningCodes": [
+      "rig-source-mismatch",
+      "rig-viewbox-mismatch"
+    ]
+  },
+  {
+    "name": "invalid.hash-mismatch.embedded-tampered-strict",
+    "threw": true,
+    "code": "source-hash-mismatch",
+    "message": "The SVG source does not match this rig: the rig records SHA-256 68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954, but the canonical sanitized so"
+  },
+  {
+    "name": "failed-loads-leave-live-session-untouched",
+    "snapshotEqual": true,
+    "exportEqual": true
+  },
+  {
+    "name": "source-hash",
+    "fixtureSha": "68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954",
+    "canonicalEqualsFixture": true,
+    "serializedSha": "68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954",
+    "serializedMatchesFixture": true
+  },
+  {
+    "name": "embedded-source",
+    "embeddedEqualsCanonical": true,
+    "embeddedShaMatches": true
+  }
+]

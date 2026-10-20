@@ -1,0 +1,29 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+*.tsbuildinfo
+
+# test output
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+# local tooling state
+.vite/
+.cache/
+*.local
+*.pid
+
+# environment
+.env
+.env.*
+!.env.example
+
+# logs
+*.log
+
+# macOS
+.DS_Store

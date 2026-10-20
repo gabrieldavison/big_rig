@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" viewBox="0 0 40 30">
+  <path d="M5 5 H35 V25 H5 Z" fill="#000"/>
+  <text x="8" y="16" font-size="5">present but not deformable</text>
+  <filter id="soften"><feGaussianBlur stdDeviation="1.5"/></filter>
+</svg>

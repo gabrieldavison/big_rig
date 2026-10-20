@@ -1,0 +1,352 @@
+[
+  {
+    "name": "import",
+    "source": "ink-gesture.svg",
+    "hash": "68e26c4a…",
+    "vertices": 1371,
+    "triangles": 2142,
+    "solver": "MLS",
+    "dirty": "false"
+  },
+  {
+    "name": "pins-added",
+    "pins": "2",
+    "rows": 2
+  },
+  {
+    "name": "posed",
+    "solver": "ARAP",
+    "pins": "2",
+    "vertices": 1373,
+    "triangles": 2146,
+    "dirty": "true",
+    "warnings": "2"
+  },
+  {
+    "name": "shot.m4-manual-posed",
+    "width": 566,
+    "height": 824,
+    "layout": {
+      "inner": [
+        1440,
+        960
+      ],
+      "surface": [
+        1054,
+        878
+      ],
+      "canvas": [
+        1054,
+        878
+      ],
+      "page": [
+        563,
+        822
+      ],
+      "camera": "-12.406087780694897 -3.656302896207272 104.7236288084601 87.2365712465161",
+      "pageVB": [
+        "55.97249526977539",
+        "81.67250747680664"
+      ],
+      "dpr": 1
+    }
+  },
+  {
+    "name": "save-paired",
+    "fileName": "ink-gesture.rig.json",
+    "bytes": 195573,
+    "embedded": false,
+    "pins": 2,
+    "solver": {
+      "type": "arap",
+      "options": {
+        "maxIterations": 7,
+        "tolerance": 0.000001,
+        "weights": "uniform",
+        "fallback": "none",
+        "inversionPolicy": "warn"
+      }
+    },
+    "vertices": 1373,
+    "triangles": 2146,
+    "dirty": "false",
+    "rigStatus": "ink-gesture.rig.json (paired · hash match)",
+    "undoEnabled": true
+  },
+  {
+    "name": "dirty-after-edit",
+    "dirty": "true",
+    "undoEnabled": true
+  },
+  {
+    "name": "undo-after-save",
+    "dirty": "true",
+    "backToSavedPose": true
+  },
+  {
+    "name": "shot.m4-manual-loaded-paired",
+    "width": 566,
+    "height": 824,
+    "layout": {
+      "inner": [
+        1440,
+        960
+      ],
+      "surface": [
+        1054,
+        878
+      ],
+      "canvas": [
+        1054,
+        878
+      ],
+      "page": [
+        563,
+        822
+      ],
+      "camera": "-12.406087780694897 -3.656302896207272 104.7236288084601 87.2365712465161",
+      "pageVB": [
+        "55.97249526977539",
+        "81.67250747680664"
+      ],
+      "dpr": 1
+    }
+  },
+  {
+    "name": "load-paired",
+    "rigStatus": "ink-gesture.rig.json (paired · hash match)",
+    "hashStatus": "match",
+    "pins": "2",
+    "vertices": 1373,
+    "triangles": 2146,
+    "meshCountsMatch": true,
+    "solver": "ARAP",
+    "solverOptions": {
+      "iterations": "7",
+      "fallback": "none",
+      "inversion": "warn"
+    },
+    "pinList": "Pin 1\nMovable · 100%\nRename\nLock\nDelete\nPin 2\nFixed · 100%\nRename\nUnlock\nDelete",
+    "warnings": "arap-inverted-triangles\n4 triangle(s) collapsed or changed sign after the ARAP solve (indices 173, 316, 368, 453).\nDismiss",
+    "warningsBefore": "solver-fallback-mls\nARAP reported 4 collapsed or inverted triangle(s) (indices 173, 316, 368, 453); the pose was recomputed with rigid MLS.\nDismiss\narap-inverted-triangles\n4 triangle(s) collapsed or changed sign after the ARAP solve (indices 173, 316, 368, 453).\nDismiss",
+    "selectedPin": "—",
+    "dirty": "false",
+    "selectionCleared": true,
+    "undoDisabled": true,
+    "redoDisabled": true,
+    "warningCount": "1",
+    "pathMaxDelta": 0,
+    "pixelDiff": {
+      "width": 566,
+      "height": 824,
+      "mismatched": 0,
+      "ratio": 0
+    },
+    "artboardPageBox": {
+      "x": 397.83001708984375,
+      "y": 82.5,
+      "width": 564.3400268554688,
+      "height": 823.0000610351562
+    }
+  },
+  {
+    "name": "edit-after-load",
+    "dirty": "true",
+    "undoEnabled": true,
+    "changed": true
+  },
+  {
+    "name": "undo-after-load",
+    "backToLoadedPose": true,
+    "dirty": "true",
+    "rigStatus": "ink-gesture.rig.json (paired · hash match)"
+  },
+  {
+    "name": "redo-after-load",
+    "backToEditedPose": true
+  },
+  {
+    "name": "save-embedded",
+    "fileName": "ink-gesture.rig.json",
+    "bytes": 207841,
+    "embeddedBytes": 12220,
+    "embedded": true,
+    "sha256": "68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954"
+  },
+  {
+    "name": "shot.m4-manual-loaded-embedded",
+    "width": 566,
+    "height": 824,
+    "layout": {
+      "inner": [
+        1440,
+        960
+      ],
+      "surface": [
+        1054,
+        878
+      ],
+      "canvas": [
+        1054,
+        878
+      ],
+      "page": [
+        563,
+        822
+      ],
+      "camera": "-12.406087780694897 -3.656302896207272 104.7236288084601 87.2365712465161",
+      "pageVB": [
+        "55.97249526977539",
+        "81.67250747680664"
+      ],
+      "dpr": 1
+    }
+  },
+  {
+    "name": "load-embedded",
+    "rigStatus": "ink-gesture.rig.json (embedded · hash match)",
+    "hashStatus": "match",
+    "pins": "2",
+    "pathMaxDelta": 0,
+    "pixelDiff": {
+      "width": 566,
+      "height": 824,
+      "mismatched": 0,
+      "ratio": 0
+    },
+    "artboardPageBox": {
+      "x": 397.83001708984375,
+      "y": 82.5,
+      "width": 564.3400268554688,
+      "height": 823.0000610351562
+    },
+    "dirty": "false"
+  },
+  {
+    "name": "shot.m4-manual-before-invalid",
+    "width": 566,
+    "height": 824,
+    "layout": {
+      "inner": [
+        1440,
+        960
+      ],
+      "surface": [
+        1054,
+        878
+      ],
+      "canvas": [
+        1054,
+        878
+      ],
+      "page": [
+        563,
+        822
+      ],
+      "camera": "-12.406087780694897 -3.656302896207272 104.7236288084601 87.2365712465161",
+      "pageVB": [
+        "55.97249526977539",
+        "81.67250747680664"
+      ],
+      "dpr": 1
+    }
+  },
+  {
+    "name": "shot.m4-manual-error-banner",
+    "width": 546,
+    "height": 796,
+    "layout": {
+      "inner": [
+        1440,
+        960
+      ],
+      "surface": [
+        1054,
+        850
+      ],
+      "canvas": [
+        1054,
+        850
+      ],
+      "page": [
+        544,
+        794
+      ],
+      "camera": "-14.252600127443564 -3.7544098140610913 108.41665350195744 87.43278508222375",
+      "pageVB": [
+        "55.97249526977539",
+        "81.67250747680664"
+      ],
+      "dpr": 1
+    }
+  },
+  {
+    "name": "shot.m4-manual-after-invalid",
+    "width": 566,
+    "height": 824,
+    "layout": {
+      "inner": [
+        1440,
+        960
+      ],
+      "surface": [
+        1054,
+        878
+      ],
+      "canvas": [
+        1054,
+        878
+      ],
+      "page": [
+        563,
+        822
+      ],
+      "camera": "-12.406087780694897 -3.656302896207272 104.7236288084601 87.2365712465161",
+      "pageVB": [
+        "55.97249526977539",
+        "81.67250747680664"
+      ],
+      "dpr": 1
+    }
+  },
+  {
+    "name": "load-invalid-json",
+    "banner": "Load failed: The rig text is not valid JSON (Expected double-quoted property name in JSON at position 22 (line 1 column 23)). Provide the contents of a .rig.json file or a parsed rig object.",
+    "documentUnchanged": true,
+    "dirtyUnchanged": true,
+    "pixelDiff": {
+      "width": 566,
+      "height": 824,
+      "mismatched": 0,
+      "ratio": 0
+    }
+  },
+  {
+    "name": "load-invalid-indices",
+    "banner": "Load failed: Invalid big-rig document: mesh.triangles.0.0: Triangle 0 references vertex 1380, but the mesh has only 1373 vertices.",
+    "documentUnchanged": true,
+    "dirtyUnchanged": true
+  },
+  {
+    "name": "load-mismatch-dialog",
+    "documentUnchanged": true,
+    "expected": "68e26c4aef03…",
+    "actual": "9ce9af647c46…"
+  },
+  {
+    "name": "load-mismatch-cancelled",
+    "documentUnchanged": true,
+    "dirtyUnchanged": true
+  },
+  {
+    "name": "load-mismatch-confirmed",
+    "hashStatus": "mismatch",
+    "warnings": "rig-source-mismatch\nThe SVG source does not match this rig: the rig records SHA-256 68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954, but the canonical sanitized source you supplied hashes to 9ce9af647c466adc56bcdf2e637779f3a8bc2693d0d777386bbb82f2103f3094. The pin positions may not fit this artwork. The rig was loaded anyway.\nDismiss\nrig-viewbox-mismatch\nThe rig records viewBox [11.969478988647461, -0.8742710113525392, 55.97249526977539, 81.67250747680664] but the SVG has [0, 0, 10, 10]. Pins and mesh vertices use the rig viewBox; check that this is the intended coordinate space.\nDismiss\narap-inverted-triangles\n4 triangle(s) collapsed or changed sign after the ARAP solve (indices 173, 316, 368, 453).\nDismiss",
+    "pins": "2",
+    "sourceName": "other.svg"
+  },
+  {
+    "name": "console",
+    "errors": []
+  }
+]

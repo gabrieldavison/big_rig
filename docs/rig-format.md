@@ -1,0 +1,333 @@
+# Rig format (`big-rig` v1)
+
+A `big-rig` rig is a portable JSON document describing the source identity, rest mesh, pins,
+solver settings, optional named poses, and metadata needed to reproduce a pose. Version 1 is
+the current format. This document reflects the implemented Zod schema in
+`packages/core/src/rig/schema.ts`, not the earlier plan sketch.
+
+Related: [README](../README.md) · [Technical approach](technical-approach.md) ·
+[Fixture guide](../fixtures/README.md) · [M4 persistence review](../md/features/001_initial_implementation/reviews/m4-review.md).
+
+## Version and coordinate space
+
+- `format` is the literal string `"big-rig"`.
+- `version` is an integer and starts at `1`.
+- **All coordinates are source-SVG viewBox user units, `y` down.** Screen pixels, zoom, pan,
+  selection, and other editor state are never serialized.
+- The schema carries **no defaults**. A valid document must state its solver type and every
+  solver option; loading never silently substitutes a different solver.
+- The stored mesh is authoritative. Loading reuses it verbatim and never regenerates it.
+
+## Field table
+
+### Top level
+
+| Field | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `format` | string | yes | Must be `"big-rig"`. |
+| `version` | integer | yes | Must be `1` for this build. |
+| `source` | object | yes | Source identity; see below. |
+| `mesh` | object | yes | Rest mesh; see below. |
+| `pins` | array | yes | May be empty; see below. |
+| `solver` | object | yes | Solver type and options; see below. |
+| `poses` | array | no | Named poses; see below. |
+| `meta` | object | yes | Creation/application metadata. |
+
+### `source`
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `fileName` | string | Non-empty; the imported source file name. |
+| `sha256` | string | Exactly 64 lowercase hexadecimal characters; SHA-256 of the canonical sanitized source. |
+| `viewBox` | `[x, y, width, height]` | Finite numbers; `width` and `height` must be positive. |
+| `embeddedSvg` | string \| null | `null` for paired files; when present, the canonical sanitized SVG text. |
+
+### `mesh`
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `generator.name` | string | Non-empty; currently `"silhouette-cdt"`. |
+| `generator.version` | integer | `>= 0`. |
+| `generator.options.rasterResolution` | integer | Positive. |
+| `generator.options.dilation` | number | Finite, `>= 0` (viewBox units). |
+| `generator.options.simplifyTolerance` | number | Finite, `>= 0` (viewBox units). |
+| `generator.options.targetEdgeLength` | number | Finite, `> 0` (viewBox units). |
+| `generator.options.minHoleArea` | number | Finite, `>= 0` (viewBox²). |
+| `generator.options.maxComponents` | integer | Optional, positive. Added after the original plan as a safety limit. |
+| `vertices` | array of `[x, y]` | Finite coordinates. |
+| `triangles` | array of `[i, j, k]` | Non-negative integer vertex indices; each triangle must use distinct in-range vertices and pass mesh validation. |
+
+The generator options are **provenance**, not a regeneration recipe. The mesh itself is what a
+load uses.
+
+### `pins[]`
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `id` | string | Non-empty and unique within the rig. Stable IDs such as `pin-1`. |
+| `name` | string | Human-readable label. |
+| `rest` | `[x, y]` | Finite; immutable reference position. |
+| `position` | `[x, y]` | Finite; current target position. |
+| `fixed` | boolean | Fixed pins are constrained to `rest`. |
+| `strength` | number | Finite, between `0` and `1` inclusive; `1` is a hard constraint. |
+| `meshVertex` | integer | `>= 0` and less than `mesh.vertices.length`. |
+
+### `solver`
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `type` | `"arap"` \| `"mls"` | `"mls"` is the default for new sessions; ARAP remains selectable. |
+| `options.maxIterations` | integer | Positive. Kept in the shape even though MLS solves directly. |
+| `options.tolerance` | number | Finite, `> 0`. |
+| `options.weights` | `"uniform"` | Only uniform weights are supported. |
+| `options.fallback` | `"mls"` \| `"none"` | ARAP may fall back to MLS; MLS never falls back to ARAP. |
+| `options.inversionPolicy` | `"warn"` \| `"fallback"` | For finite inverted ARAP results: warn and keep, or substitute MLS. |
+
+### `poses[]` (optional)
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `id` | string | Non-empty and unique within the rig. |
+| `name` | string | Human-readable label. |
+| `positions` | object | Maps pin ID → `[x, y]`. Every key must reference an existing pin. |
+
+Named poses are supported by the format but have **no editor UI in v1**. Serialization drops
+stale entries for deleted pins; loading rejects unknown pose pin IDs and duplicate pose IDs.
+
+### `meta`
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `createdAt` | string | ISO-8601 date-time with an offset. This is the only nondeterministic field by default. |
+| `appVersion` | string | Non-empty; the core/app version that wrote the rig. |
+
+## Example
+
+This minimal illustrative document is valid v1 (a single triangle and one fixed pin). It is
+not the real fixture; the included example has 1,377 vertices / 2,154 triangles and six pins.
+
+```json
+{
+  "format": "big-rig",
+  "version": 1,
+  "source": {
+    "fileName": "example.svg",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "viewBox": [0, 0, 10, 10],
+    "embeddedSvg": null
+  },
+  "mesh": {
+    "generator": {
+      "name": "silhouette-cdt",
+      "version": 1,
+      "options": {
+        "rasterResolution": 2048,
+        "dilation": 0.5,
+        "simplifyTolerance": 0.08,
+        "targetEdgeLength": 1,
+        "minHoleArea": 0.02,
+        "maxComponents": 128
+      }
+    },
+    "vertices": [
+      [0, 0],
+      [10, 0],
+      [0, 10]
+    ],
+    "triangles": [
+      [0, 1, 2]
+    ]
+  },
+  "pins": [
+    {
+      "id": "pin-1",
+      "name": "Anchor",
+      "rest": [0, 0],
+      "position": [0, 0],
+      "fixed": true,
+      "strength": 1,
+      "meshVertex": 0
+    }
+  ],
+  "solver": {
+    "type": "mls",
+    "options": {
+      "maxIterations": 10,
+      "tolerance": 0.000001,
+      "weights": "uniform",
+      "fallback": "mls",
+      "inversionPolicy": "fallback"
+    }
+  },
+  "poses": [
+    {
+      "id": "pose-1",
+      "name": "Rest",
+      "positions": {
+        "pin-1": [0, 0]
+      }
+    }
+  ],
+  "meta": {
+    "createdAt": "2026-10-20T00:00:00.000Z",
+    "appVersion": "0.1.0"
+  }
+}
+```
+
+The all-zero `sha256` above is illustrative; a real rig must record the actual hash of its
+canonical source (a zero hash would warn or fail a strict load).
+
+The real example is
+[`fixtures/ink-gesture.rig.json`](../fixtures/ink-gesture.rig.json), paired with
+[`fixtures/ink-gesture.svg`](../fixtures/ink-gesture.svg). Its source SHA-256 is
+`68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954`.
+
+## Source hash and canonical source
+
+- The **canonical source** is the core sanitizer's serialized output (`parsed.svgText`), not the
+  raw input and not the browser DOMPurify output.
+- `source.sha256` is the SHA-256 of that canonical UTF-8 text, computed through
+  `hashCanonicalSource`/`sha256Hex` using `TextEncoder` and Web Crypto (the same path in Node
+  and browsers).
+- `serializeRig` always recomputes the hash. With `embedSource: true` it stores the same
+  canonical string in `source.embeddedSvg`.
+- `loadRig` sanitizes any supplied SVG before hashing, so arbitrary formatting differences that
+  the sanitizer normalizes do not create a false mismatch — but a sanitizer change that rewrites
+  canonical output will make older rigs report a mismatch.
+- The editor imports by computing the hash from the canonical source and shows a short prefix in
+  the status bar.
+
+## Paired vs embedded source
+
+| Mode | `source.embeddedSvg` | How to load |
+| --- | --- | --- |
+| **Paired** (default) | `null` | Supply the rig JSON plus the source SVG to `loadRig({ svg, rig })`, or select both files in the editor. |
+| **Embedded** | Canonical sanitized SVG | Supply only the rig JSON (`loadRig({ rig })`); the embedded source is used. |
+
+If neither a paired `svg` nor `embeddedSvg` is present, loading fails with code
+`missing-source` and a message explaining how to re-pair or re-save.
+
+The editor's **Save Rig** writes `<source-base>.rig.json` pretty-printed with two spaces and a
+final newline. **Embed source** controls the mode; paired is the default. Saving does not add an
+undo entry. Loading restores mesh, pins, positions, solver settings, and poses, resets editor
+history/selection/viewport, and marks the document clean.
+
+## Validation and migration
+
+### Loading pipeline
+
+`loadRig({ svg?, rig, allowSourceMismatch?, field? })`:
+
+1. Accepts a parsed object or JSON text and runs `migrateRig`.
+2. Checks the `format`/`version` envelope. Unknown formats, non-integer versions, versions
+   below 1, and newer-than-supported versions fail with explicit `RigError` /
+   `RigVersionError` codes.
+3. Applies registered ascending migration steps (none for v1), then validates the document
+   against the Zod schema, including cross-field reference checks: duplicate pin/pose IDs,
+   out-of-range triangle or pin `meshVertex` indices, and stale pose pin references.
+4. Validates the stored mesh with `validateRigMesh`: finite vertices, integer distinct in-range
+   triangle indices, positive orientation, and no duplicate vertices/triangles. It never
+   regenerates or repairs a mesh.
+5. Rejects non-finite/NaN coordinates (including JSON values such as `1e999`) and invalid
+   solver options.
+6. Sanitizes the paired or embedded source, hashes it, and compares it with
+   `source.sha256`. A mismatch:
+   - with `allowSourceMismatch` omitted or `true`: loads with `rig-source-mismatch` warning;
+   - with `allowSourceMismatch: false`: throws `RigSourceMismatchError`
+     (`source-hash-mismatch`).
+   A viewBox disagreement adds `rig-viewbox-mismatch`.
+7. Reuses the stored mesh verbatim, restores pins/positions/solver/poses, re-derives mesh
+   diagnostics (bounds and triangle-connectivity component count), and returns a session.
+
+Stable error codes include `invalid-json`, `unknown-format`, `unsupported-version`,
+`invalid-schema`, `invalid-mesh`, `invalid-pins`, `missing-source`,
+`source-hash-mismatch`, and `serialization-failed`. Validation errors carry readable
+`field.path: message` issues.
+
+Invalid documents never replace the editor's live artwork/pins/pose: the editor leaves the
+current document, dirty state, and warnings unchanged and shows an error banner. A paired hash
+mismatch is preflighted with `allowSourceMismatch: false`; the editor shows both hashes and
+applies nothing until the user confirms.
+
+### Serialization
+
+`serializeRig(session, options?)` validates the session state before writing, so it never emits
+a document the loader would reject. Options:
+
+| Option | Meaning |
+| --- | --- |
+| `embedSource` | `false` (default) for paired files; `true` stores the canonical sanitized SVG. |
+| `fileName` | Overrides the recorded source file name (required if the session has none). |
+| `viewBox` | Overrides the recorded viewBox (needed for a derived working space). |
+| `createdAt` | ISO timestamp; defaults to the current time. Pin it for byte-deterministic output. |
+| `appVersion` | Recorded app version; defaults to the core package version. |
+
+Serialization is deterministic for identical state plus a fixed `createdAt`; a different
+timestamp changes only `meta.createdAt`.
+
+## Public API example
+
+### Core
+
+```ts
+import { loadRig } from '@big-rig/core';
+
+const session = await loadRig({
+  svg: sourceSvg,          // omit for an embedded-only rig
+  rig: rigText,            // JSON text or a parsed RigDocument
+  allowSourceMismatch: false,
+});
+
+// Pin coordinates are viewBox user units, y down.
+session.setPinPosition('pin-3', 61.5, 7.5);
+session.setPins({ 'pin-4': [22, 6], 'pin-5': [28.5, 60] });
+session.resetPose();       // every pin back to rest; identity export is byte-exact
+
+session.solve();           // cache/return the deformation field
+const svg = session.exportSVG(); // genuine vector SVG; identity pose returns the source
+
+const rig = await session.serializeRig({
+  embedSource: false,
+  fileName: 'ink-gesture.svg',
+  createdAt: '2026-10-20T00:00:00.000Z',
+});
+```
+
+Other session methods include `addPin`, `addPinAtCurrent`, `updatePin`, `setPinFixed`,
+`deletePin`, `setSolverOptions`, `rebuildMesh`, `snapshot`, and `restore`. `setPinPosition`
+throws for an unknown ID; `setPins` warns (`pin-not-found`) and ignores unknown entries. Fixed
+pins ignore movement and add a `pin-fixed` warning.
+
+### Runtime example
+
+```ts
+window.bigRig.setPin('pin-3', 61.5, 7.5);
+window.bigRig.setPins({ 'pin-4': [22, 6], 'pin-5': [28.5, 60] });
+window.bigRig.reset();
+const svg = window.bigRig.exportSVG();
+```
+
+The runtime loads production fixtures with `allowSourceMismatch: false`, exposes read-only
+metadata, and uses the same core session/exporter. See
+[`apps/runtime-example/README.md`](../apps/runtime-example/README.md).
+
+## Versioning policy
+
+- `version` is an integer. `1` is the current and only directly supported version
+  (`SUPPORTED_RIG_VERSIONS` is `[1]`).
+- **Breaking changes require a version bump and a migration step.** Add exactly one ascending
+  `RIG_MIGRATION_STEPS` entry per bump (`from → from + 1`) that upgrades only the fields it
+  owns; `migrateRig` chains steps until the current version.
+- A reader must **never** silently apply an older interpretation to newer data. Newer,
+  non-integer, or missing versions and unknown formats fail with actionable errors that tell the
+  user to upgrade the reader or re-save.
+- Additive optional fields may stay within v1 only if existing v1 readers still accept them
+  (for example `generator.options.maxComponents`, added after the plan). Anything an older
+  reader would reject needs a version bump.
+- Format/version envelope checks happen before schema validation so an incompatible file
+  produces a clear version/format error rather than a field-level one.
+- Persisted warning lists and derived mesh statistics are intentionally not serialized; they are
+  diagnostics, not portable rig state.
+- `meta.createdAt` is the only intentionally nondeterministic field; tests/callers pin it when
+  byte comparison matters.

@@ -1,0 +1,183 @@
+/// <reference types="node" />
+
+import { readFileSync } from 'node:fs';
+
+import { test } from 'vitest';
+
+import {
+  DEFAULT_SOLVER_OPTIONS,
+  computePreviewPathData,
+  createDeformationField,
+  createSessionFromParsed,
+  createSolver,
+  parseSvg,
+  resolveSolverOptions,
+  type Pin,
+  type SolverOptions,
+} from '../src/index';
+
+/**
+ * Milestone 2 benchmarks on the reference artwork.
+ *
+ * The pose is the reproducible M2 review pose:
+ *   - torso fixed at (38.359, 36.482)
+ *   - right hand movable at (62.333, 4.333), posed at (57.333, 7.833)
+ *   - left leg movable at (30.391, 55.758), posed at (27.891, 60.758)
+ *
+ * The points are triangle centroids so a pin is not inserted within a few
+ * thousandths of an existing vertex (which would create a sliver at the pin).
+ * The left-leg pin deliberately sits next to the small disconnected marks in
+ * the fixture; this is the pose that exercises ARAP's inversion handling.
+ * Every benchmark is deterministic and time-boxed by Vitest's default bench
+ * budget, so `npm run bench` stays comfortably below a minute.
+ */
+
+const fixtureText = readFileSync(
+  new URL('../../../fixtures/ink-gesture.svg', import.meta.url),
+  'utf8',
+);
+const fixture = parseSvg(fixtureText);
+
+interface PinDefinition {
+  readonly x: number;
+  readonly y: number;
+  readonly name: string;
+  readonly fixed?: boolean;
+  readonly posed?: readonly [number, number];
+}
+
+const REVIEW_PINS: readonly PinDefinition[] = [
+  { x: 38.359, y: 36.482, name: 'Torso', fixed: true },
+  { x: 62.333, y: 4.333, name: 'Right Hand', posed: [57.333, 7.833] },
+  { x: 30.391, y: 55.758, name: 'Left Leg', posed: [27.891, 60.758] },
+];
+
+interface PosedSession {
+  readonly session: ReturnType<typeof createSessionFromParsed>;
+  readonly pins: readonly Pin[];
+  readonly movableIds: readonly string[];
+}
+
+function createPosedSession(solver: SolverOptions): PosedSession {
+  const session = createSessionFromParsed(fixture, { solver });
+  const movableIds: string[] = [];
+
+  for (const definition of REVIEW_PINS) {
+    const pin = session.addPin({
+      x: definition.x,
+      y: definition.y,
+      name: definition.name,
+      fixed: definition.fixed ?? false,
+    });
+    if (definition.posed !== undefined) {
+      session.setPinPosition(pin.id, definition.posed[0], definition.posed[1]);
+      movableIds.push(pin.id);
+    }
+  }
+
+  return { session, pins: session.pins, movableIds };
+}
+
+const rawArapPosed = createPosedSession({ type: 'arap', fallback: 'none' });
+const rawMlsPosed = createPosedSession({ type: 'mls', fallback: 'none' });
+const defaultPosed = createPosedSession({
+  type: DEFAULT_SOLVER_OPTIONS.type,
+  fallback: DEFAULT_SOLVER_OPTIONS.fallback,
+});
+
+const arapOptions = resolveSolverOptions({ type: 'arap', fallback: 'none' });
+const mlsOptions = resolveSolverOptions({ type: 'mls', fallback: 'none' });
+const arapSolver = createSolver('arap', arapOptions);
+const mlsSolver = createSolver('mls', mlsOptions);
+
+const mlsResult = mlsSolver.solve({
+  restMesh: rawMlsPosed.session.mesh,
+  pins: rawMlsPosed.pins,
+  options: mlsOptions,
+});
+
+function vertexPairs(
+  mesh: { readonly vertices: readonly { readonly x: number; readonly y: number }[] },
+): Float64Array {
+  const points = new Float64Array(mesh.vertices.length * 2);
+  for (let index = 0; index < mesh.vertices.length; index += 1) {
+    const vertex = mesh.vertices[index]!;
+    points[index * 2] = vertex.x;
+    points[index * 2 + 1] = vertex.y;
+  }
+  return points;
+}
+
+const arapRestPoints = vertexPairs(rawArapPosed.session.mesh);
+const mlsRestPoints = vertexPairs(rawMlsPosed.session.mesh);
+
+const previewField = createDeformationField(rawMlsPosed.session.mesh, mlsResult.positions);
+
+const originalPathData = fixture.paths.map((record) => record.originalPathData);
+const posedPositions: Record<string, readonly [number, number]> = {};
+for (const definition of REVIEW_PINS) {
+  if (definition.posed === undefined) continue;
+  const pin = defaultPosed.pins.find((candidate) => candidate.name === definition.name);
+  if (pin !== undefined) posedPositions[pin.id] = definition.posed;
+}
+
+function resetDriftCheck(): void {
+  // Three repeated pose/reset cycles per iteration: the reset preview must be
+  // byte-identical to the source after every cycle (no accumulated drift).
+  for (let cycle = 0; cycle < 3; cycle += 1) {
+    defaultPosed.session.setPins(posedPositions);
+    defaultPosed.session.solve();
+    defaultPosed.session.resetPose();
+    const resetField = defaultPosed.session.getDeformationField();
+    for (let index = 0; index < fixture.paths.length; index += 1) {
+      const preview = computePreviewPathData(fixture.paths[index]!, resetField);
+      if (preview !== originalPathData[index]) {
+        throw new Error(`Reset drift detected on path ${index} in cycle ${cycle}.`);
+      }
+    }
+  }
+}
+
+test('M2 ARAP solve and field evaluation', async ({ bench }) => {
+  await bench('ARAP solve + field build + transform vertices', () => {
+    const result = arapSolver.solve({
+      restMesh: rawArapPosed.session.mesh,
+      pins: rawArapPosed.pins,
+      options: arapOptions,
+    });
+    const field = createDeformationField(rawArapPosed.session.mesh, result.positions);
+    const mapped = field.transformPoints(arapRestPoints);
+    if (mapped.length !== arapRestPoints.length) {
+      throw new Error('Field evaluation returned the wrong number of coordinates.');
+    }
+  }).run({ iterations: 5, time: 0, warmup: false });
+});
+
+test('M2 MLS solve and field evaluation', async ({ bench }) => {
+  await bench('MLS solve + field build + transform vertices', () => {
+    const result = mlsSolver.solve({
+      restMesh: rawMlsPosed.session.mesh,
+      pins: rawMlsPosed.pins,
+      options: mlsOptions,
+    });
+    const field = createDeformationField(rawMlsPosed.session.mesh, result.positions);
+    const mapped = field.transformPoints(mlsRestPoints);
+    if (mapped.length !== mlsRestPoints.length) {
+      throw new Error('Field evaluation returned the wrong number of coordinates.');
+    }
+  }).run({ iterations: 20, time: 0, warmup: false });
+});
+
+test('M2 preview path regeneration', async ({ bench }) => {
+  await bench('preview d for all 8 paths (tolerance 0.02)', () => {
+    for (const record of fixture.paths) {
+      computePreviewPathData(record, previewField);
+    }
+  }).run({ iterations: 20, time: 0, warmup: false });
+});
+
+test('M2 repeated pose/reset drift check', async ({ bench }) => {
+  await bench('default MLS: 3 pose + solve + reset cycles', () => {
+    resetDriftCheck();
+  }).run({ iterations: 3, time: 0, warmup: false });
+});

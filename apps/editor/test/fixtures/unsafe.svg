@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="30" viewBox="0 0 40 30" onload="window.__bigRigPwned = true">
+  <script>window.__bigRigPwned = true;</script>
+  <image x="0" y="0" width="40" height="30" href="https://example.invalid/tracker.png"/>
+  <a xlink:href="https://example.invalid/click">
+    <path d="M5 5 H35 V25 H5 Z" fill="#000"/>
+  </a>
+</svg>

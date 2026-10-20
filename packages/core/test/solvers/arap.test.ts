@@ -1,0 +1,500 @@
+/// <reference types="node" />
+
+import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
+
+import { describe, expect, it } from 'vitest';
+
+import {
+  arapSolver,
+  buildSparseMatrix,
+  conjugateGradient,
+  DEFAULT_MESH_OPTIONS,
+  DEFAULT_SOLVER_OPTIONS,
+  generateMesh,
+  meshBounds,
+  parseSvg,
+  solveArap,
+  triangleSignedArea,
+  type MeshData,
+  type Pin,
+  type Vec2,
+} from '../../src/index';
+
+function readFixture(): string {
+  return readFileSync(
+    new URL('../../../../fixtures/ink-gesture.svg', import.meta.url),
+    'utf8',
+  );
+}
+
+function makeMesh(vertices: Vec2[], triangles: [number, number, number][]): MeshData {
+  return {
+    vertices,
+    triangles,
+    generator: {
+      name: 'synthetic',
+      version: 1,
+      options: { ...DEFAULT_MESH_OPTIONS },
+    },
+    stats: {
+      vertexCount: vertices.length,
+      triangleCount: triangles.length,
+      bbox: meshBounds(vertices),
+      components: 1,
+    },
+    warnings: [],
+  };
+}
+
+/** Grid with `columns * rows` cells and positive-area triangles (y down). */
+function gridMesh(columns: number, rows: number, spacing = 1): MeshData {
+  const vertices: Vec2[] = [];
+  const vertexIndex = (column: number, row: number): number =>
+    row * (columns + 1) + column;
+
+  for (let row = 0; row <= rows; row += 1) {
+    for (let column = 0; column <= columns; column += 1) {
+      vertices.push({ x: column * spacing, y: row * spacing });
+    }
+  }
+
+  const triangles: [number, number, number][] = [];
+  for (let row = 0; row < rows; row += 1) {
+    for (let column = 0; column < columns; column += 1) {
+      const topLeft = vertexIndex(column, row);
+      const topRight = vertexIndex(column + 1, row);
+      const bottomLeft = vertexIndex(column, row + 1);
+      const bottomRight = vertexIndex(column + 1, row + 1);
+      triangles.push([topLeft, topRight, bottomRight]);
+      triangles.push([topLeft, bottomRight, bottomLeft]);
+    }
+  }
+
+  return makeMesh(vertices, triangles);
+}
+
+function pinAt(
+  mesh: MeshData,
+  id: string,
+  meshVertex: number,
+  patch: { position?: Vec2; fixed?: boolean; strength?: number } = {},
+): Pin {
+  const rest = mesh.vertices[meshVertex];
+  if (rest === undefined) throw new Error(`Missing mesh vertex ${meshVertex}.`);
+  const position = patch.position ?? rest;
+  return {
+    id,
+    name: id,
+    rest: { x: rest.x, y: rest.y },
+    position: { x: position.x, y: position.y },
+    fixed: patch.fixed ?? false,
+    strength: patch.strength ?? 1,
+    meshVertex,
+  };
+}
+
+function maxCoordinateError(actual: Float64Array, expected: Float64Array): number {
+  if (actual.length !== expected.length) throw new Error('Position arrays differ in length.');
+  let maximum = 0;
+  for (let index = 0; index < actual.length; index += 1) {
+    const error = Math.abs(actual[index]! - expected[index]!);
+    if (error > maximum) maximum = error;
+  }
+  return maximum;
+}
+
+function maxHardPinError(pins: readonly Pin[], positions: Float64Array): number {
+  let maximum = 0;
+  for (const pin of pins) {
+    if (pin.strength !== 1) continue;
+    const target = pin.fixed ? pin.rest : pin.position;
+    const error = Math.hypot(
+      positions[pin.meshVertex * 2]! - target.x,
+      positions[pin.meshVertex * 2 + 1]! - target.y,
+    );
+    if (error > maximum) maximum = error;
+  }
+  return maximum;
+}
+
+function allFinite(positions: Float64Array): boolean {
+  for (const value of positions) {
+    if (!Number.isFinite(value)) return false;
+  }
+  return true;
+}
+
+function maxEdgeStretch(mesh: MeshData, positions: Float64Array): number {
+  let maximum = 1;
+  let seen = new Set<string>();
+  for (const [a, b, c] of mesh.triangles) {
+    for (const [first, second] of [
+      [a, b],
+      [b, c],
+      [c, a],
+    ] as const) {
+      const key = first < second ? `${first},${second}` : `${second},${first}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const restLength = Math.hypot(
+        mesh.vertices[second]!.x - mesh.vertices[first]!.x,
+        mesh.vertices[second]!.y - mesh.vertices[first]!.y,
+      );
+      if (!(restLength > 0)) continue;
+      const currentLength = Math.hypot(
+        positions[second * 2]! - positions[first * 2]!,
+        positions[second * 2 + 1]! - positions[first * 2 + 1]!,
+      );
+      const stretch = currentLength / restLength;
+      if (stretch > maximum) maximum = stretch;
+    }
+  }
+  return maximum;
+}
+
+function nearestVertex(mesh: MeshData, point: Vec2): number {
+  let bestIndex = 0;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (let index = 0; index < mesh.vertices.length; index += 1) {
+    const vertex = mesh.vertices[index]!;
+    const distance = (vertex.x - point.x) ** 2 + (vertex.y - point.y) ** 2;
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestIndex = index;
+    }
+  }
+  return bestIndex;
+}
+
+function options(patch: Partial<typeof DEFAULT_SOLVER_OPTIONS> = {}) {
+  return { ...DEFAULT_SOLVER_OPTIONS, ...patch };
+}
+
+const square = makeMesh(
+  [
+    { x: 0, y: 0 },
+    { x: 1, y: 0 },
+    { x: 1, y: 1 },
+    { x: 0, y: 1 },
+  ],
+  [
+    [0, 1, 2],
+    [0, 2, 3],
+  ],
+);
+
+const fixtureMesh = generateMesh(parseSvg(readFixture()));
+
+describe('ARAP identity and rigid motion', () => {
+  it('returns the rest pose when every pin is already at rest', () => {
+    const mesh = gridMesh(5, 4);
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { fixed: true }),
+      pinAt(mesh, 'pin-2', 5, { fixed: true }),
+      pinAt(mesh, 'pin-3', 25, { fixed: true }),
+      pinAt(mesh, 'pin-4', 29, { fixed: true }),
+    ];
+    const result = solveArap({ restMesh: mesh, pins, options: options() });
+
+    const rest = new Float64Array(mesh.vertices.length * 2);
+    for (let index = 0; index < mesh.vertices.length; index += 1) {
+      rest[index * 2] = mesh.vertices[index]!.x;
+      rest[index * 2 + 1] = mesh.vertices[index]!.y;
+    }
+
+    expect(result.positions).toHaveLength(mesh.vertices.length * 2);
+    expect(maxCoordinateError(result.positions, rest)).toBeLessThan(1e-12);
+    expect(result.converged).toBe(true);
+    expect(result.iterations).toBeLessThanOrEqual(2);
+    expect(result.invertedTriangles).toEqual([]);
+    expect(result.warnings).toEqual([]);
+
+    const viaObject = arapSolver.solve({ restMesh: mesh, pins, options: options() });
+    expect(Array.from(viaObject.positions)).toEqual(Array.from(result.positions));
+  });
+
+  it('rigidly translates the whole mesh when every pin moves by the same vector', () => {
+    const mesh = gridMesh(4, 3);
+    const translation = { x: 3.25, y: -1.75 };
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { position: { x: translation.x, y: translation.y } }),
+      pinAt(mesh, 'pin-2', 4, {
+        position: { x: 4 + translation.x, y: translation.y },
+      }),
+      pinAt(mesh, 'pin-3', 15, {
+        position: { x: translation.x, y: 3 + translation.y },
+      }),
+      pinAt(mesh, 'pin-4', 19, {
+        position: { x: 4 + translation.x, y: 3 + translation.y },
+      }),
+    ];
+    const result = solveArap({ restMesh: mesh, pins, options: options() });
+
+    const expected = new Float64Array(mesh.vertices.length * 2);
+    for (let index = 0; index < mesh.vertices.length; index += 1) {
+      expected[index * 2] = mesh.vertices[index]!.x + translation.x;
+      expected[index * 2 + 1] = mesh.vertices[index]!.y + translation.y;
+    }
+
+    expect(maxCoordinateError(result.positions, expected)).toBeLessThan(1e-9);
+    expect(maxHardPinError(pins, result.positions)).toBeLessThan(1e-12);
+    expect(result.converged).toBe(true);
+    expect(result.invertedTriangles).toEqual([]);
+  });
+});
+
+describe('ARAP constrained deformation', () => {
+  it('deforms a grid smoothly from one fixed corner to one moved corner', () => {
+    const mesh = gridMesh(6, 6);
+    const last = mesh.vertices.length - 1;
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { fixed: true }),
+      pinAt(mesh, 'pin-2', last, { position: { x: 8.5, y: 7.5 } }),
+    ];
+    const result = solveArap({ restMesh: mesh, pins, options: options() });
+
+    expect(result.positions).toHaveLength(mesh.vertices.length * 2);
+    expect(allFinite(result.positions)).toBe(true);
+    expect(maxHardPinError(pins, result.positions)).toBeLessThan(1e-12);
+    // The default 10-iteration cap is not required to reach the absolute 1e-6
+    // tolerance on a large corner move; it must still report a stable, finite pose.
+    expect(result.iterations).toBeGreaterThan(0);
+    expect(result.iterations).toBeLessThanOrEqual(10);
+    expect(result.invertedTriangles).toEqual([]);
+    expect(maxEdgeStretch(mesh, result.positions)).toBeLessThan(3);
+
+    // The deformation reaches the grid interior rather than leaving it at rest.
+    const center = gridMesh(6, 6).vertices.length;
+    const centerIndex = Math.floor(center / 2);
+    expect(
+      Math.hypot(
+        result.positions[centerIndex * 2]! - mesh.vertices[centerIndex]!.x,
+        result.positions[centerIndex * 2 + 1]! - mesh.vertices[centerIndex]!.y,
+      ),
+    ).toBeGreaterThan(0.1);
+  });
+
+  it('is deterministic for identical input', () => {
+    const mesh = gridMesh(5, 5);
+    const last = mesh.vertices.length - 1;
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { fixed: true }),
+      pinAt(mesh, 'pin-2', last, { position: { x: 7, y: 6.5 } }),
+    ];
+
+    const first = solveArap({ restMesh: mesh, pins, options: options() });
+    const second = solveArap({ restMesh: mesh, pins, options: options() });
+
+    expect(Array.from(second.positions)).toEqual(Array.from(first.positions));
+    expect(second.iterations).toBe(first.iterations);
+    expect(second.converged).toBe(first.converged);
+    expect(second.invertedTriangles).toEqual(first.invertedTriangles);
+    expect(second.warnings).toEqual(first.warnings);
+  });
+
+  it('keeps hard pins exactly on their targets', () => {
+    const mesh = gridMesh(4, 4);
+    const last = mesh.vertices.length - 1;
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { fixed: true }),
+      pinAt(mesh, 'pin-2', 4, { position: { x: 4, y: 2 } }),
+      pinAt(mesh, 'pin-3', last, { position: { x: 6.5, y: 5.5 } }),
+    ];
+    const result = solveArap({ restMesh: mesh, pins, options: options() });
+
+    expect(maxHardPinError(pins, result.positions)).toBeLessThan(1e-12);
+  });
+
+  it('pulls a soft pin toward its target without forcing it', () => {
+    const mesh = gridMesh(5, 5);
+    const anchor = 0;
+    const soft = 12;
+    const rest = mesh.vertices[soft]!;
+    const target = { x: rest.x + 0.8, y: rest.y - 0.6 };
+    const pins = [
+      pinAt(mesh, 'pin-1', anchor, { fixed: true }),
+      pinAt(mesh, 'pin-2', soft, { position: target, strength: 0.8 }),
+    ];
+    const result = solveArap({ restMesh: mesh, pins, options: options() });
+
+    const finalDistance = Math.hypot(
+      result.positions[soft * 2]! - target.x,
+      result.positions[soft * 2 + 1]! - target.y,
+    );
+    const initialDistance = Math.hypot(rest.x - target.x, rest.y - target.y);
+    const movedDistance = Math.hypot(
+      result.positions[soft * 2]! - rest.x,
+      result.positions[soft * 2 + 1]! - rest.y,
+    );
+
+    // Penalty behavior: lambda = strength * degree, so the soft pin moves toward
+    // the target but keeps a nonzero residual against the anchored mesh.
+    expect(movedDistance).toBeGreaterThan(0.1);
+    expect(finalDistance).toBeGreaterThan(1e-3);
+    expect(finalDistance).toBeLessThan(initialDistance);
+    expect(maxHardPinError(pins, result.positions)).toBeLessThan(1e-12);
+    expect(result.invertedTriangles).toEqual([]);
+  });
+});
+
+describe('ARAP input validation', () => {
+  it('rejects non-finite rest mesh and pin coordinates', () => {
+    const badRest = makeMesh(
+      [
+        { x: 0, y: 0 },
+        { x: Number.NaN, y: 0 },
+        { x: 1, y: 1 },
+      ],
+      [[0, 1, 2]],
+    );
+    expect(() =>
+      solveArap({ restMesh: badRest, pins: [], options: options() }),
+    ).toThrow(RangeError);
+
+    const badPin = pinAt(square, 'pin-1', 0, {
+      position: { x: Number.POSITIVE_INFINITY, y: 0 },
+    });
+    expect(() =>
+      solveArap({ restMesh: square, pins: [badPin], options: options() }),
+    ).toThrow(RangeError);
+  });
+});
+
+describe('ARAP inversion detection', () => {
+  it('reports a triangle whose signed area changes sign', () => {
+    // Swap two vertices of the first triangle; all vertices are hard-constrained
+    // so the solver must return the deliberately inverted pose and flag it.
+    const pins = [
+      pinAt(square, 'pin-1', 0, { fixed: true }),
+      pinAt(square, 'pin-2', 1, { position: { x: 0, y: 1 } }),
+      pinAt(square, 'pin-3', 2, { position: { x: 1, y: 0 } }),
+      pinAt(square, 'pin-4', 3, { fixed: true }),
+    ];
+    const result = solveArap({ restMesh: square, pins, options: options() });
+
+    expect(result.positions).toHaveLength(square.vertices.length * 2);
+    expect(result.invertedTriangles).toContain(0);
+    expect(
+      result.warnings.some((warning) => warning.code === 'arap-inverted-triangles'),
+    ).toBe(true);
+    expect(triangleSignedArea(
+      { x: result.positions[0]!, y: result.positions[1]! },
+      { x: result.positions[2]!, y: result.positions[3]! },
+      { x: result.positions[4]!, y: result.positions[5]! },
+    )).toBeLessThan(0);
+  });
+
+  it('reports a triangle collapsed below the area epsilon', () => {
+    const pins = [
+      pinAt(square, 'pin-1', 0, { fixed: true }),
+      pinAt(square, 'pin-2', 1, { position: { x: 0, y: 0 } }),
+      pinAt(square, 'pin-3', 2, { position: { x: 0, y: 0 } }),
+      pinAt(square, 'pin-4', 3, { position: { x: 0, y: 1 } }),
+    ];
+    const result = solveArap({ restMesh: square, pins, options: options() });
+
+    expect(result.invertedTriangles).toContain(0);
+    expect(
+      result.warnings.some((warning) => warning.code === 'arap-inverted-triangles'),
+    ).toBe(true);
+  });
+});
+
+describe('ARAP sparse solve and fixture', () => {
+  it('conjugate gradients reaches its fixed residual tolerance', () => {
+    // 1D Laplacian K = tridiag(-1, 2, -1) is SPD; use a known solution.
+    const size = 12;
+    const entries = [];
+    for (let row = 0; row < size; row += 1) {
+      entries.push({ row, column: row, value: 2 });
+      if (row > 0) entries.push({ row, column: row - 1, value: -1 });
+      if (row + 1 < size) entries.push({ row, column: row + 1, value: -1 });
+    }
+    const matrix = buildSparseMatrix(size, entries);
+    const expected = Float64Array.from({ length: size }, (_, index) => index + 1);
+    const rhs = new Float64Array(size);
+    for (let row = 0; row < size; row += 1) {
+      rhs[row] = 2 * expected[row]!;
+      if (row > 0) rhs[row] = rhs[row]! - expected[row - 1]!;
+      if (row + 1 < size) rhs[row] = rhs[row]! - expected[row + 1]!;
+    }
+
+    const result = conjugateGradient(matrix, rhs);
+    let maximumError = 0;
+    for (let index = 0; index < size; index += 1) {
+      maximumError = Math.max(maximumError, Math.abs(result.x[index]! - expected[index]!));
+    }
+
+    expect(result.converged).toBe(true);
+    expect(result.relativeResidual).toBeLessThanOrEqual(1e-10);
+    expect(maximumError).toBeLessThan(1e-8);
+  });
+
+  it('solves the fixture mesh with a few pins and stays finite', () => {
+    const bbox = fixtureMesh.stats.bbox;
+    const center = {
+      x: (bbox.minX + bbox.maxX) / 2,
+      y: (bbox.minY + bbox.maxY) / 2,
+    };
+    const width = bbox.maxX - bbox.minX;
+    const height = bbox.maxY - bbox.minY;
+
+    const anchorIndex = nearestVertex(fixtureMesh, center);
+    const leftIndex = nearestVertex(fixtureMesh, {
+      x: center.x - width * 0.15,
+      y: center.y + height * 0.1,
+    });
+    const rightIndex = nearestVertex(fixtureMesh, {
+      x: center.x + width * 0.15,
+      y: center.y - height * 0.1,
+    });
+
+    const left = fixtureMesh.vertices[leftIndex]!;
+    const right = fixtureMesh.vertices[rightIndex]!;
+    const pins = [
+      pinAt(fixtureMesh, 'pin-1', anchorIndex, { fixed: true }),
+      pinAt(fixtureMesh, 'pin-2', leftIndex, {
+        position: { x: left.x + 1.5, y: left.y + 0.75 },
+      }),
+      pinAt(fixtureMesh, 'pin-3', rightIndex, {
+        position: { x: right.x - 1, y: right.y - 1.25 },
+      }),
+    ];
+
+    const start = performance.now();
+    const result = solveArap({
+      restMesh: fixtureMesh,
+      pins,
+      options: options({ maxIterations: 10, tolerance: 1e-6 }),
+    });
+    const elapsed = performance.now() - start;
+
+    expect(result.positions).toHaveLength(fixtureMesh.vertices.length * 2);
+    expect(allFinite(result.positions)).toBe(true);
+    expect(maxHardPinError(pins, result.positions)).toBeLessThan(1e-12);
+    expect(result.warnings.some((warning) => warning.code === 'arap-non-finite')).toBe(false);
+    expect(result.warnings.some((warning) => warning.code === 'arap-linear-solve')).toBe(false);
+
+    // A second invocation uses the same deterministic path and input.
+    const again = solveArap({
+      restMesh: fixtureMesh,
+      pins,
+      options: options({ maxIterations: 10, tolerance: 1e-6 }),
+    });
+    expect(Array.from(again.positions)).toEqual(Array.from(result.positions));
+
+    // eslint-disable-next-line no-console
+    console.log(
+      'fixture ARAP:',
+      `${fixtureMesh.vertices.length} vertices / ${fixtureMesh.triangles.length} triangles`,
+      `iterations ${result.iterations}`,
+      `converged ${result.converged}`,
+      `hard residual ${maxHardPinError(pins, result.positions).toExponential(2)}`,
+      `max edge stretch ${maxEdgeStretch(fixtureMesh, result.positions).toFixed(3)}`,
+      `inverted ${result.invertedTriangles.length}`,
+      `solve ${elapsed.toFixed(1)} ms`,
+      `warnings ${result.warnings.map((warning) => warning.code).join(',') || 'none'}`,
+    );
+  });
+});

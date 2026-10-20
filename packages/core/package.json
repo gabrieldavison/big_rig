@@ -1,0 +1,30 @@
+{
+  "name": "@big-rig/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Framework-independent SVG puppet-warp core for big_rig.",
+  "license": "UNLICENSED",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "typecheck": "tsc --project tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@xmldom/xmldom": "^0.9.12",
+    "poly2tri": "^1.5.0",
+    "svg-pathdata": "7.2.0",
+    "zod": "^4.6.7"
+  }
+}
