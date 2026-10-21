@@ -3,6 +3,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react';
@@ -40,9 +41,12 @@ export interface ArtboardProps {
   onLoadRig: () => void;
   onDragReadout: (point: Vec2 | null) => void;
   onSelectPin: (id: string | null) => void;
+  onSelectPins: (ids: readonly string[]) => void;
+  onTogglePinSelection: (id: string) => void;
   onAddPin: (x: number, y: number) => void;
   onBeginPinDrag: (id: string) => void;
-  onMovePin: (id: string, x: number, y: number) => void;
+  /** Move every selected movable pin by the same root-coordinate pose. */
+  onMovePins: (positions: Readonly<Record<string, readonly [number, number]>>) => void;
   onEndPinDrag: () => void;
   onCancelPinDrag: () => void;
 }
@@ -57,7 +61,46 @@ interface PanDrag {
 interface PinDrag {
   pointerId: number;
   pinId: string;
-  startPosition: Vec2;
+  /** Pointer position at pointer-down, in root coordinates. */
+  startPoint: Vec2;
+  /** Drag-start positions of every movable pin in the dragged group. */
+  startPositions: ReadonlyMap<string, Vec2>;
+  /** Selection size at pointer-down (including fixed pins). */
+  groupSize: number;
+  /** True once any pointer move produced a non-zero delta. */
+  moved: boolean;
+}
+
+interface MarqueeDrag {
+  pointerId: number;
+  /** Root-space start/current points used for the final pin hit test. */
+  start: Vec2;
+  current: Vec2;
+  /** Surface-local CSS-pixel points used to draw the HTML overlay. */
+  startClient: Vec2;
+  currentClient: Vec2;
+  surfaceLeft: number;
+  surfaceTop: number;
+  /** Cached screen→root transform; valid only for {@link viewportKey}. */
+  inverseMatrix: DOMMatrix | null;
+  /** Camera signature at drag start, so a mid-drag pan/zoom cancels safely. */
+  viewportKey: string;
+}
+
+interface MarqueeRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function marqueeRect(start: Vec2, end: Vec2): MarqueeRect {
+  return {
+    x: Math.min(start.x, end.x),
+    y: Math.min(start.y, end.y),
+    width: Math.abs(end.x - start.x),
+    height: Math.abs(end.y - start.y),
+  };
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -81,9 +124,11 @@ export function Artboard({
   onLoadRig,
   onDragReadout,
   onSelectPin,
+  onSelectPins,
+  onTogglePinSelection,
   onAddPin,
   onBeginPinDrag,
-  onMovePin,
+  onMovePins,
   onEndPinDrag,
   onCancelPinDrag,
 }: ArtboardProps) {
@@ -93,9 +138,13 @@ export function Artboard({
   const mountedPathsRef = useRef<SVGPathElement[]>([]);
   const dragRef = useRef<PanDrag | null>(null);
   const pinDragRef = useRef<PinDrag | null>(null);
+  const marqueeRef = useRef<MarqueeDrag | null>(null);
+  const marqueeRectRef = useRef<HTMLDivElement>(null);
+  const marqueeFrameRef = useRef<number | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [dragging, setDragging] = useState(false);
   const [pinDragging, setPinDragging] = useState<string | null>(null);
+  const [marqueeVisible, setMarqueeVisible] = useState(false);
   const [spacePan, setSpacePan] = useState(false);
 
   useEffect(() => {
@@ -186,11 +235,20 @@ export function Artboard({
     });
   }, [artwork, rig?.previewPaths]);
 
-  // Escape cancels a pin drag by restoring the drag-start position. Capture on
-  // window so this runs before the app-level Escape (clear selection) handler.
+  // Escape cancels a pin drag by restoring the drag-start position, and cancels
+  // an in-progress selection marquee. Capture on window so this runs before the
+  // app-level Escape (clear selection) handler.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return;
+      if (marqueeRef.current !== null) {
+        marqueeRef.current = null;
+        cancelMarqueeFrame();
+        setMarqueeVisible(false);
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const drag = pinDragRef.current;
       if (drag === null) return;
       pinDragRef.current = null;
@@ -237,6 +295,20 @@ export function Artboard({
     };
   };
 
+  const onPinKeyDown = (
+    event: ReactKeyboardEvent<SVGGElement>,
+    pin: Pin,
+  ): void => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.shiftKey || event.ctrlKey || event.metaKey) {
+      onTogglePinSelection(pin.id);
+      return;
+    }
+    onSelectPin(pin.id);
+  };
+
   const beginPinDrag = (
     event: ReactPointerEvent<SVGGElement>,
     pin: Pin,
@@ -244,15 +316,51 @@ export function Artboard({
     if (event.button !== 0 || tool === 'pan' || spacePan) return;
     event.preventDefault();
     event.stopPropagation();
-    onSelectPin(pin.id);
-    if (pin.fixed) return;
+
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+    const selectedIds = rig?.selectedPinIds ?? [];
+    // Shift/Ctrl/Meta click toggles the pin in/out of the selection; it never
+    // starts a drag.
+    if (additive) {
+      onTogglePinSelection(pin.id);
+      return;
+    }
+
+    const alreadySelected = selectedIds.includes(pin.id);
+    // Fixed pins cannot be dragged, so a plain click always selects just them.
+    if (pin.fixed) {
+      onSelectPin(pin.id);
+      return;
+    }
+    // Pointer-down on an unselected pin starts a fresh single selection;
+    // pointer-down on an already-selected pin keeps the group for a group drag.
+    if (!alreadySelected) onSelectPin(pin.id);
+
+    const startPoint = screenToRoot(event.clientX, event.clientY);
+    if (startPoint === null) return;
+
+    const groupIds = alreadySelected ? selectedIds : [pin.id];
+    const startPositions = new Map<string, Vec2>();
+    for (const candidate of rig?.session.pins ?? []) {
+      if (candidate.fixed || !groupIds.includes(candidate.id)) continue;
+      startPositions.set(candidate.id, {
+        x: candidate.position.x,
+        y: candidate.position.y,
+      });
+    }
+    if (!startPositions.has(pin.id)) {
+      startPositions.set(pin.id, { x: pin.position.x, y: pin.position.y });
+    }
 
     onBeginPinDrag(pin.id);
     event.currentTarget.setPointerCapture(event.pointerId);
     pinDragRef.current = {
       pointerId: event.pointerId,
       pinId: pin.id,
-      startPosition: { x: pin.position.x, y: pin.position.y },
+      startPoint,
+      startPositions,
+      groupSize: groupIds.length,
+      moved: false,
     };
     onDragReadout({ x: pin.position.x, y: pin.position.y });
     setPinDragging(pin.id);
@@ -266,8 +374,17 @@ export function Artboard({
     if (drag === null || drag.pointerId !== event.pointerId || drag.pinId !== pin.id) return;
     const point = screenToRoot(event.clientX, event.clientY);
     if (point === null) return;
+    const dx = point.x - drag.startPoint.x;
+    const dy = point.y - drag.startPoint.y;
+    if (!drag.moved && dx === 0 && dy === 0) return;
+    drag.moved = true;
+
+    const positions: Record<string, [number, number]> = {};
+    for (const [id, start] of drag.startPositions) {
+      positions[id] = [start.x + dx, start.y + dy];
+    }
     onDragReadout(point);
-    onMovePin(drag.pinId, point.x, point.y);
+    onMovePins(positions);
   };
 
   const endPinDrag = (
@@ -279,10 +396,163 @@ export function Artboard({
     pinDragRef.current = null;
     setPinDragging(null);
     onDragReadout(null);
+    // A press without movement on an already-selected pin collapses the group
+    // to that single pin (the group is only kept so it can be dragged).
+    if (!drag.moved && drag.groupSize > 1) onSelectPin(drag.pinId);
     onEndPinDrag();
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
+  };
+
+  /**
+   * The marquee is an HTML overlay, not an SVG child. Mutating a rect inside the
+   * artwork SVG invalidates the whole SVG tree; on heavy imported artwork that
+   * made dragging visibly slow. Updates are also coalesced to one per frame.
+   */
+  const applyMarqueeOverlay = (drag: MarqueeDrag): void => {
+    const element = marqueeRectRef.current;
+    if (element === null) return;
+    const x = Math.min(drag.startClient.x, drag.currentClient.x);
+    const y = Math.min(drag.startClient.y, drag.currentClient.y);
+    const width = Math.abs(drag.currentClient.x - drag.startClient.x);
+    const height = Math.abs(drag.currentClient.y - drag.startClient.y);
+    element.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    element.style.width = `${width}px`;
+    element.style.height = `${height}px`;
+  };
+
+  const cancelMarqueeFrame = (): void => {
+    if (marqueeFrameRef.current === null) return;
+    cancelAnimationFrame(marqueeFrameRef.current);
+    marqueeFrameRef.current = null;
+  };
+
+  const scheduleMarqueeOverlay = (): void => {
+    if (marqueeFrameRef.current !== null) return;
+    marqueeFrameRef.current = requestAnimationFrame(() => {
+      marqueeFrameRef.current = null;
+      const drag = marqueeRef.current;
+      if (drag !== null) applyMarqueeOverlay(drag);
+    });
+  };
+
+  useEffect(() => cancelMarqueeFrame, []);
+
+  const rootPointForClient = (
+    drag: MarqueeDrag,
+    clientX: number,
+    clientY: number,
+  ): Vec2 | null => {
+    const point =
+      drag.inverseMatrix === null
+        ? screenToRoot(clientX, clientY)
+        : new DOMPoint(clientX, clientY).matrixTransform(drag.inverseMatrix);
+    if (point === null || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+      return null;
+    }
+    return { x: point.x, y: point.y };
+  };
+
+  const marqueeViewportKey = `${camera.x}|${camera.y}|${camera.width}|${camera.height}|${effectiveViewport.zoom}`;
+
+  const beginMarquee = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const point = screenToRoot(event.clientX, event.clientY);
+    if (point === null) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const surfaceRect = event.currentTarget.getBoundingClientRect();
+    const clientPoint = {
+      x: event.clientX - surfaceRect.left,
+      y: event.clientY - surfaceRect.top,
+    };
+    const screenMatrix = canvasRef.current?.getScreenCTM() ?? null;
+    marqueeRef.current = {
+      pointerId: event.pointerId,
+      start: point,
+      current: point,
+      startClient: clientPoint,
+      currentClient: clientPoint,
+      surfaceLeft: surfaceRect.left,
+      surfaceTop: surfaceRect.top,
+      inverseMatrix: screenMatrix === null ? null : screenMatrix.inverse(),
+      viewportKey: marqueeViewportKey,
+    };
+    setMarqueeVisible(true);
+  };
+
+  const marqueeViewportChanged = (drag: MarqueeDrag): boolean =>
+    drag.viewportKey !== marqueeViewportKey;
+
+  const updateMarquee = (event: ReactPointerEvent<HTMLDivElement>): boolean => {
+    const drag = marqueeRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return false;
+    // A wheel/keyboard zoom, fit, or resize changes the screen→root mapping.
+    // Discard the marquee rather than mixing coordinate spaces.
+    if (marqueeViewportChanged(drag)) {
+      marqueeRef.current = null;
+      cancelMarqueeFrame();
+      setMarqueeVisible(false);
+      return true;
+    }
+    const point = rootPointForClient(drag, event.clientX, event.clientY);
+    if (point === null) return true;
+    drag.current = point;
+    drag.currentClient = {
+      x: event.clientX - drag.surfaceLeft,
+      y: event.clientY - drag.surfaceTop,
+    };
+    scheduleMarqueeOverlay();
+    return true;
+  };
+
+  /** Add every pin whose centre falls inside the marquee to the selection. */
+  const finishMarquee = (drag: MarqueeDrag): void => {
+    if (rig === null) return;
+    const { x, y, width, height } = marqueeRect(drag.start, drag.current);
+    const inside = rig.session.pins
+      .filter(
+        (pin) =>
+          pin.position.x >= x &&
+          pin.position.x <= x + width &&
+          pin.position.y >= y &&
+          pin.position.y <= y + height,
+      )
+      .map((pin) => pin.id);
+    if (inside.length === 0) return;
+    const next = [...rig.selectedPinIds];
+    for (const id of inside) {
+      if (!next.includes(id)) next.push(id);
+    }
+    onSelectPins(next);
+  };
+
+  const endMarquee = (event: ReactPointerEvent<HTMLDivElement>): boolean => {
+    const drag = marqueeRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return false;
+    const point = rootPointForClient(drag, event.clientX, event.clientY);
+    if (point !== null) drag.current = point;
+    marqueeRef.current = null;
+    cancelMarqueeFrame();
+    setMarqueeVisible(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (!marqueeViewportChanged(drag)) finishMarquee(drag);
+    return true;
+  };
+
+  /** Pointer cancellation discards the marquee instead of committing it. */
+  const cancelMarquee = (event: ReactPointerEvent<HTMLDivElement>): boolean => {
+    const drag = marqueeRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return false;
+    marqueeRef.current = null;
+    cancelMarqueeFrame();
+    setMarqueeVisible(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    return true;
   };
 
   const beginPan = (event: ReactPointerEvent<HTMLDivElement>): void => {
@@ -315,7 +585,29 @@ export function Artboard({
       return;
     }
 
-    if (tool === 'select') onSelectPin(null);
+    if (tool === 'select') {
+      // Shift+drag on empty canvas draws a marquee that adds to the selection.
+      if (event.shiftKey) {
+        beginMarquee(event);
+        return;
+      }
+      onSelectPin(null);
+    }
+  };
+
+  const onSurfacePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (updateMarquee(event)) return;
+    movePan(event);
+  };
+
+  const onSurfacePointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (endMarquee(event)) return;
+    endPan(event);
+  };
+
+  const onSurfacePointerCancel = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (cancelMarquee(event)) return;
+    endPan(event);
   };
 
   const movePan = (event: ReactPointerEvent<HTMLDivElement>): void => {
@@ -425,10 +717,10 @@ export function Artboard({
           className={surfaceClass}
           data-testid="artboard-surface"
           onPointerDown={onSurfacePointerDown}
-          onPointerMove={movePan}
-          onPointerUp={endPan}
-          onPointerCancel={endPan}
-          onLostPointerCapture={endPan}
+          onPointerMove={onSurfacePointerMove}
+          onPointerUp={onSurfacePointerUp}
+          onPointerCancel={onSurfacePointerCancel}
+          onLostPointerCapture={onSurfacePointerCancel}
           onWheel={wheelZoom}
         >
           <svg
@@ -439,15 +731,6 @@ export function Artboard({
             aria-label={`Artboard showing ${artwork.fileName}`}
             ref={canvasRef}
           >
-            <rect
-              className="artboard-page"
-              data-testid="artboard-page"
-              x={artwork.workingViewBox.x}
-              y={artwork.workingViewBox.y}
-              width={artwork.workingViewBox.width}
-              height={artwork.workingViewBox.height}
-              vectorEffect="non-scaling-stroke"
-            />
             <g
               className="artwork-layer"
               data-testid="artwork-layer"
@@ -467,17 +750,29 @@ export function Artboard({
             {rig !== null && (
               <PinLayer
                 pins={rig.session.pins}
-                selectedPinId={rig.selectedPinId}
+                selectedPinIds={rig.selectedPinIds}
                 zoom={effectiveViewport.zoom}
                 interactive={!panMode}
                 draggingPinId={pinDragging}
                 onPinPointerDown={beginPinDrag}
                 onPinPointerMove={movePinDrag}
                 onPinPointerEnd={endPinDrag}
+                onPinKeyDown={onPinKeyDown}
               />
             )}
           </svg>
-
+          {marqueeVisible && (
+            <div
+              ref={(element) => {
+                marqueeRectRef.current = element;
+                const drag = marqueeRef.current;
+                if (element !== null && drag !== null) applyMarqueeOverlay(drag);
+              }}
+              className="selection-marquee"
+              data-testid="selection-marquee"
+              aria-hidden="true"
+            />
+          )}
         </div>
       )}
     </div>

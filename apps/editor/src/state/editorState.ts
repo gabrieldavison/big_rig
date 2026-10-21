@@ -59,7 +59,13 @@ export interface RigEditorState {
   readonly pathOrdinals: readonly number[];
   /** Last solved field; `null` while the pose is at rest/identity. */
   readonly field: DeformationField | null;
+  /**
+   * Primary/last-selected pin. Details, status readouts, and single-pin fields
+   * read this; multi-pin selection adds {@link selectedPinIds}.
+   */
   readonly selectedPinId: string | null;
+  /** Every selected pin id; empty when nothing is selected. */
+  readonly selectedPinIds: readonly string[];
   /** Preview `d` per path record; `null` means "use originalPathData exactly". */
   readonly previewPaths: readonly (string | null)[];
   /** Wall-clock duration of the last session solve, in milliseconds. */
@@ -178,12 +184,21 @@ export interface EditorStore {
   /** Discard a pending mismatch; the current document stays untouched. */
   cancelLoad(): void;
 
-  /** Select a pin by id, or clear the selection with `null`. */
+  /** Select one pin by id (resets the selection), or clear with `null`. */
   selectPin(id: string | null): void;
+  /** Replace the selection with the given pins; the last id becomes primary. */
+  selectPins(ids: readonly string[]): void;
+  /** Add/remove one pin from the current selection; it becomes primary when added. */
+  togglePinSelection(id: string): void;
   /** Add a pin at a click in current (posed) root coordinates. Returns `null` on rejection. */
   addPinAt(x: number, y: number): Pin | null;
   /** Move one movable pin to a root-space position and schedule a preview solve. */
   movePin(id: string, x: number, y: number): boolean;
+  /**
+   * Move several pins at once through the session bulk API (fixed pins and
+   * unknown ids are skipped). Coalesces into the pending drag transaction.
+   */
+  movePins(positions: Readonly<Record<string, readonly [number, number]>>): void;
   /** Lock/unlock a pin; locking returns its position to rest. */
   setPinFixed(id: string, fixed: boolean): void;
   toggleSelectedPinFixed(): void;
@@ -202,7 +217,7 @@ export interface EditorStore {
   endPinDrag(): void;
   /** Restore the exact drag-start snapshot and drop the pending history entry. */
   cancelPinDrag(): void;
-  /** Nudge the selected pin by a root-space delta (no-op for fixed pins). */
+  /** Nudge every selected movable pin by a root-space delta. */
   nudgeSelectedPin(dx: number, dy: number): void;
   /** Return every pin to rest and restore the original `d` exactly. */
   resetPose(): void;
@@ -354,6 +369,7 @@ function formatBytes(bytes: number): string {
 interface HistoryEntry {
   readonly snapshot: SessionSnapshot;
   readonly selectedPinId: string | null;
+  readonly selectedPinIds: readonly string[];
 }
 
 interface PendingTransaction {
@@ -454,7 +470,11 @@ export function createEditorStore(
   const captureEntry = (): HistoryEntry | null => {
     const rig = state.rig;
     if (rig === null) return null;
-    return { snapshot: rig.session.snapshot(), selectedPinId: rig.selectedPinId };
+    return {
+      snapshot: rig.session.snapshot(),
+      selectedPinId: rig.selectedPinId,
+      selectedPinIds: [...rig.selectedPinIds],
+    };
   };
 
   const pushEntry = (entry: HistoryEntry): void => {
@@ -482,6 +502,7 @@ export function createEditorStore(
         snapshot: rig.session.snapshot(),
         selectedPinId:
           selectedPinId === undefined ? rig.selectedPinId : selectedPinId,
+        selectedPinIds: [...rig.selectedPinIds],
       },
       changed: false,
     };
@@ -600,6 +621,7 @@ export function createEditorStore(
     selectedPinId: string | null,
     statusMessage: string | undefined,
     markDirty: boolean,
+    selectedPinIds: readonly string[] = rig.selectedPinIds,
   ): void => {
     const posed = pinPoseChanged(rig.session.pins);
     if (!posed) cancelScheduledPreview();
@@ -608,6 +630,7 @@ export function createEditorStore(
       {
         ...rig,
         selectedPinId,
+        selectedPinIds,
         field: null,
         previewPaths: posed ? rig.previewPaths : restPreviewPaths(rig),
         solveMs: posed ? rig.solveMs : null,
@@ -622,6 +645,55 @@ export function createEditorStore(
     if (posed) schedulePreview();
   };
 
+  /** Keep known ids only, preserving order and dropping duplicates. */
+  const normalizeSelection = (
+    rig: RigEditorState,
+    ids: readonly string[],
+  ): string[] => {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      if (!rig.session.pins.some((pin) => pin.id === id)) continue;
+      seen.add(id);
+      result.push(id);
+    }
+    return result;
+  };
+
+  const sameSelection = (a: readonly string[], b: readonly string[]): boolean =>
+    a.length === b.length && a.every((id, index) => id === b[index]);
+
+  /** Replace the selection without touching history or dirty state. */
+  const applySelection = (rig: RigEditorState, ids: readonly string[]): void => {
+    const next = normalizeSelection(rig, ids);
+    const selectedPinId =
+      next.length === 0 ? null : (next[next.length - 1] ?? null);
+    if (
+      rig.selectedPinId === selectedPinId &&
+      sameSelection(rig.selectedPinIds, next)
+    ) {
+      return;
+    }
+    commitRig({ ...rig, selectedPinId, selectedPinIds: next }, undefined, false);
+  };
+
+  /**
+   * Restore a selection captured in history: unknown pins are dropped and the
+   * captured primary is kept only when it is still selected.
+   */
+  const restoredSelection = (
+    rig: RigEditorState,
+    entry: Pick<HistoryEntry, 'selectedPinId' | 'selectedPinIds'>,
+  ): { selectedPinId: string | null; selectedPinIds: string[] } => {
+    const selectedPinIds = normalizeSelection(rig, entry.selectedPinIds);
+    const selectedPinId =
+      entry.selectedPinId !== null && selectedPinIds.includes(entry.selectedPinId)
+        ? entry.selectedPinId
+        : (selectedPinIds[selectedPinIds.length - 1] ?? null);
+    return { selectedPinId, selectedPinIds };
+  };
+
   const selectedPin = (): Pin | null => {
     const rig = state.rig;
     if (rig === null || rig.selectedPinId === null) return null;
@@ -632,8 +704,8 @@ export function createEditorStore(
     const rig = state.rig;
     if (rig === null) return null;
     if (!rig.session.pins.some((pin) => pin.id === id)) return null;
-    if (rig.selectedPinId === id) return rig;
-    const next = { ...rig, selectedPinId: id };
+    if (rig.selectedPinId === id && sameSelection(rig.selectedPinIds, [id])) return rig;
+    const next = { ...rig, selectedPinId: id, selectedPinIds: [id] };
     commitRig(next, undefined, false);
     return state.rig;
   };
@@ -644,11 +716,7 @@ export function createEditorStore(
     cancelScheduledPreview();
     rig.session.restore(entry.snapshot);
 
-    const pins = rig.session.pins;
-    const selectedPinId =
-      entry.selectedPinId !== null && pins.some((pin) => pin.id === entry.selectedPinId)
-        ? entry.selectedPinId
-        : null;
+    const selection = restoredSelection(rig, entry);
 
     const rendered = renderPose(rig);
     if (rendered.error !== null) {
@@ -657,7 +725,7 @@ export function createEditorStore(
     commitRig(
       {
         ...applyRenderedPose(rig, rendered),
-        selectedPinId,
+        ...selection,
       },
       label,
       true,
@@ -704,6 +772,7 @@ export function createEditorStore(
       pathOrdinals: prepared.artwork.pathOrdinals,
       field: null,
       selectedPinId: null,
+      selectedPinIds: [],
       previewPaths: prepared.artwork.parsed.paths.map(() => null),
       solveMs: null,
       previewMs: null,
@@ -820,6 +889,7 @@ export function createEditorStore(
           pathOrdinals: artwork.pathOrdinals,
           field: null,
           selectedPinId: null,
+          selectedPinIds: [],
           previewPaths: artwork.parsed.paths.map(() => null),
           solveMs: null,
           previewMs: null,
@@ -1064,14 +1134,37 @@ export function createEditorStore(
       const rig = state.rig;
       if (rig === null) return;
       if (id !== null && !rig.session.pins.some((pin) => pin.id === id)) return;
-      if (rig.selectedPinId === id) return;
-      commitRig({ ...rig, selectedPinId: id }, undefined, false);
+      applySelection(rig, id === null ? [] : [id]);
+    },
+
+    selectPins(ids) {
+      const rig = state.rig;
+      if (rig === null) return;
+      applySelection(rig, ids);
+    },
+
+    togglePinSelection(id) {
+      const rig = state.rig;
+      if (rig === null) return;
+      if (!rig.session.pins.some((pin) => pin.id === id)) return;
+      const current = rig.selectedPinIds;
+      applySelection(
+        rig,
+        current.includes(id)
+          ? current.filter((candidate) => candidate !== id)
+          : [...current, id],
+      );
     },
 
     beginPinDrag(id) {
-      const rig = selectPinInState(id);
+      // The pointer-down path already applied the intended selection (single
+      // or group); a drag must not collapse an existing multi-selection.
+      const rig = state.rig;
       if (rig === null) return;
-      beginTransaction(id);
+      if (!rig.session.pins.some((pin) => pin.id === id)) return;
+      // Pointer-down already set the selection. Capture the current primary so
+      // dragging a secondary pin cannot silently re-primary the group.
+      beginTransaction();
     },
 
     endPinDrag() {
@@ -1090,18 +1183,13 @@ export function createEditorStore(
       if (rig === null) return;
       cancelScheduledPreview();
       rig.session.restore(pending.entry.snapshot);
-      const pins = rig.session.pins;
-      const selectedPinId =
-        pending.entry.selectedPinId !== null &&
-        pins.some((pin) => pin.id === pending.entry.selectedPinId)
-          ? pending.entry.selectedPinId
-          : null;
+      const selection = restoredSelection(rig, pending.entry);
       const rendered = renderPose(rig);
       if (rendered.error !== null) {
         appendOperationWarning('solver-failed', `Solve failed: ${rendered.error}`);
       }
       commitRig(
-        { ...applyRenderedPose(rig, rendered), selectedPinId },
+        { ...applyRenderedPose(rig, rendered), ...selection },
         'Drag cancelled; the pose was restored.',
         false,
       );
@@ -1135,6 +1223,7 @@ export function createEditorStore(
             {
               ...rig,
               selectedPinId: pin.id,
+              selectedPinIds: [pin.id],
               field: null,
               previewPaths: restPreviewPaths(rig),
               solveMs: null,
@@ -1161,6 +1250,7 @@ export function createEditorStore(
           {
             ...rig,
             selectedPinId: pin.id,
+            selectedPinIds: [pin.id],
             field,
             previewPaths,
             solveMs: fieldMs > 0.5 ? fieldMs : rig.solveMs,
@@ -1187,24 +1277,51 @@ export function createEditorStore(
       if (rig === null) return false;
       const pin = rig.session.pins.find((candidate) => candidate.id === id);
       if (pin === undefined) return false;
+      const selection = rig.selectedPinIds.includes(id)
+        ? { selectedPinId: rig.selectedPinId, selectedPinIds: rig.selectedPinIds }
+        : { selectedPinId: id, selectedPinIds: [id] };
       if (pin.fixed) {
         commitRig(
-          { ...rig, selectedPinId: id },
+          { ...rig, ...selection },
           `${pin.name} is fixed; unlock it to move it.`,
           false,
         );
         return false;
       }
       if (pin.position.x === x && pin.position.y === y) {
-        if (rig.selectedPinId !== id) commitRig({ ...rig, selectedPinId: id }, undefined, false);
+        if (rig.selectedPinId !== selection.selectedPinId) {
+          commitRig({ ...rig, ...selection }, undefined, false);
+        }
         return true;
       }
 
       const entry = captureBeforeEdit();
       rig.session.setPinPosition(id, x, y);
       commitEdit(entry);
-      publishPinEdit(rig, id, undefined, true);
+      publishPinEdit(
+        rig,
+        selection.selectedPinId,
+        undefined,
+        true,
+        selection.selectedPinIds,
+      );
       return true;
+    },
+
+    movePins(positions) {
+      const rig = state.rig;
+      if (rig === null) return;
+      const movable = Object.fromEntries(
+        Object.entries(positions).filter(([id]) =>
+          rig.session.pins.some((pin) => pin.id === id && !pin.fixed),
+        ),
+      );
+      if (Object.keys(movable).length === 0) return;
+
+      const entry = captureBeforeEdit();
+      rig.session.setPins(movable);
+      commitEdit(entry);
+      publishPinEdit(rig, rig.selectedPinId, undefined, true);
     },
 
     setPinFixed(id, fixed) {
@@ -1212,17 +1329,21 @@ export function createEditorStore(
       if (rig === null) return;
       const pin = rig.session.pins.find((candidate) => candidate.id === id);
       if (pin === undefined || pin.fixed === fixed) return;
+      const selection = rig.selectedPinIds.includes(id)
+        ? { selectedPinId: rig.selectedPinId, selectedPinIds: rig.selectedPinIds }
+        : { selectedPinId: id, selectedPinIds: [id] };
 
       const entry = captureBeforeEdit();
       rig.session.setPinFixed(id, fixed);
       commitEdit(entry);
       publishPinEdit(
         rig,
-        id,
+        selection.selectedPinId,
         fixed
           ? `${pin.name} locked at its rest position.`
           : `${pin.name} unlocked.`,
         true,
+        selection.selectedPinIds,
       );
     },
 
@@ -1239,7 +1360,7 @@ export function createEditorStore(
       if (pin === undefined) return null;
       const name = pin.name;
       const entry = captureBeforeEdit();
-      const selectedPinId = rig.selectedPinId === id ? null : rig.selectedPinId;
+      const selectionBefore = rig.selectedPinIds;
       rig.session.deletePin(id);
       commitEdit(entry);
 
@@ -1248,7 +1369,12 @@ export function createEditorStore(
       // returned to the caller is the one the delete toast must guard against;
       // a later frame must not invalidate a fresh toast.
       const posed = pinPoseChanged(rig.session.pins);
-      publishPinEdit(rig, selectedPinId, 'Pin deleted.', true);
+      const remaining = selectionBefore.filter((candidate) => candidate !== id);
+      const selectedPinId =
+        rig.selectedPinId === id
+          ? (remaining[remaining.length - 1] ?? null)
+          : rig.selectedPinId;
+      publishPinEdit(rig, selectedPinId, 'Pin deleted.', true, remaining);
       if (posed) flushPreviewNow();
 
       const revision = state.rig?.revision;
@@ -1287,22 +1413,32 @@ export function createEditorStore(
       if (pin === undefined) return;
       const clamped = Math.min(1, Math.max(0, strength));
       if (!Number.isFinite(clamped) || clamped === pin.strength) return;
+      const selection = rig.selectedPinIds.includes(id)
+        ? { selectedPinId: rig.selectedPinId, selectedPinIds: rig.selectedPinIds }
+        : { selectedPinId: id, selectedPinIds: [id] };
 
       const entry = captureBeforeEdit();
       rig.session.updatePin(id, { strength: clamped });
       commitEdit(entry);
       publishPinEdit(
         rig,
-        id,
+        selection.selectedPinId,
         `${pin.name} strength ${clamped.toFixed(2)}.`,
         true,
+        selection.selectedPinIds,
       );
     },
 
     nudgeSelectedPin(dx, dy) {
-      const pin = selectedPin();
-      if (pin === null || pin.fixed) return;
-      store.movePin(pin.id, pin.position.x + dx, pin.position.y + dy);
+      const rig = state.rig;
+      if (rig === null) return;
+      const positions: Record<string, [number, number]> = {};
+      for (const pin of rig.session.pins) {
+        if (pin.fixed || !rig.selectedPinIds.includes(pin.id)) continue;
+        positions[pin.id] = [pin.position.x + dx, pin.position.y + dy];
+      }
+      if (Object.keys(positions).length === 0) return;
+      store.movePins(positions);
     },
 
     resetPose() {

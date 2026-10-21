@@ -246,7 +246,15 @@ describe('M3 pose visual and structural fidelity', () => {
     expect(result.svg).not.toMatch(/NaN|Infinity/);
     expect((result.svg.match(/<path\b/g) ?? []).length).toBe(8);
 
-    const sourceRaster = rasterizeSvg(source, { width: RASTER_WIDTH });
+    // Compare the pose against the source within the export's expanded
+    // viewport, so the diff measures drawing motion rather than framing.
+    const sourceAligned = svgWithPreviewPathData(
+      parsed,
+      identityFieldForViewBox(parsed),
+      {},
+      output.root,
+    );
+    const sourceRaster = rasterizeSvg(sourceAligned, { width: RASTER_WIDTH });
     const poseRaster = rasterizeSvg(result.svg, { width: RASTER_WIDTH });
     expect(poseRaster.width).toBe(sourceRaster.width);
     expect(poseRaster.height).toBe(sourceRaster.height);
@@ -415,9 +423,13 @@ describe('M3 preview versus export consistency', () => {
     const parsed = parseSvg(readFixture());
     const field = fixturePoseField(parsed);
 
-    const previewSvg = svgWithPreviewPathData(parsed, field);
     const exported = exportSvg(parsed, field);
-    const exportedPaths = parseSvg(exported.svg).paths;
+    const exportedParsed = parseSvg(exported.svg);
+    const exportedPaths = exportedParsed.paths;
+    // Export may widen the root viewport to avoid cropping the pose; use that
+    // same viewport for preview rasterization so the comparison is about
+    // geometry, not framing.
+    const previewSvg = svgWithPreviewPathData(parsed, field, {}, exportedParsed.root);
 
     const previewPaths = parseSvg(previewSvg).paths;
     expect(previewPaths).toHaveLength(exportedPaths.length);
@@ -429,9 +441,12 @@ describe('M3 preview versus export consistency', () => {
     const exportRaster = rasterizeSvg(exported.svg, { width: RASTER_WIDTH });
     const finalDiff = compareRasters(previewRaster.png, exportRaster.png);
 
-    const dragPreviewSvg = svgWithPreviewPathData(parsed, field, {
-      curveTolerance: 0.05,
-    });
+    const dragPreviewSvg = svgWithPreviewPathData(
+      parsed,
+      field,
+      { curveTolerance: 0.05 },
+      exportedParsed.root,
+    );
     const dragRaster = rasterizeSvg(dragPreviewSvg, { width: RASTER_WIDTH });
     const dragDiff = compareRasters(dragRaster.png, exportRaster.png);
 
@@ -468,15 +483,32 @@ describe('M3 fixture export checklist', () => {
     expect((result.svg.match(/<image\b/g) ?? []).length).toBe(0);
     expect(result.svg).not.toMatch(/\b(?:href|src|srcset)\s*=\s*["'](?!#)/i);
     expect(result.svg).toMatch(/^<svg\b/);
-    expect(result.svg).toMatch(
-      /viewBox="11\.969478988647461 -0\.8742710113525392 55\.97249526977539 81\.67250747680664"/,
-    );
 
+    const originalViewBox = parsed.viewBox;
+    expect(originalViewBox).not.toBeNull();
     const viewBox = output.viewBox;
     expect(viewBox).not.toBeNull();
-    if (viewBox !== null) {
-      expect(viewBox.x).toBeCloseTo(11.969478988647461, COORDINATE_TOLERANCE);
-      expect(viewBox.width).toBeCloseTo(55.97249526977539, COORDINATE_TOLERANCE);
+    if (originalViewBox !== null && viewBox !== null) {
+      // The review pose leaves the source box, so export expands rather than
+      // cropping. The original viewport must remain fully contained.
+      expect(viewBox.x).toBeLessThanOrEqual(
+        originalViewBox.x + COORDINATE_TOLERANCE,
+      );
+      expect(viewBox.y).toBeLessThanOrEqual(
+        originalViewBox.y + COORDINATE_TOLERANCE,
+      );
+      expect(viewBox.x + viewBox.width).toBeGreaterThanOrEqual(
+        originalViewBox.x + originalViewBox.width - COORDINATE_TOLERANCE,
+      );
+      expect(viewBox.y + viewBox.height).toBeGreaterThanOrEqual(
+        originalViewBox.y + originalViewBox.height - COORDINATE_TOLERANCE,
+      );
+      expect(
+        viewBox.width > originalViewBox.width + COORDINATE_TOLERANCE ||
+          viewBox.height > originalViewBox.height + COORDINATE_TOLERANCE ||
+          viewBox.x < originalViewBox.x - COORDINATE_TOLERANCE ||
+          viewBox.y < originalViewBox.y - COORDINATE_TOLERANCE,
+      ).toBe(true);
     }
   });
 });

@@ -4,9 +4,11 @@ import { expect, test } from '@playwright/test';
 
 import {
   INK_GESTURE,
+  addPinAt,
   captureConsoleErrors,
   closeDetails,
   detailsNumber,
+  dragPin,
   expectImported,
   expectWarningsBadgeAbsent,
   fixturePath,
@@ -32,7 +34,8 @@ test('imports ink-gesture.svg through the file input and renders artwork with a 
   const artwork = page.getByTestId('artwork-root');
   await expect(artwork).toBeVisible();
   await expect(artwork.locator('path')).toHaveCount(8);
-  await expect(page.getByTestId('artboard-page')).toBeVisible();
+  // The canvas is infinite: there is deliberately no page/background rectangle.
+  await expect(page.getByTestId('artboard-page')).toHaveCount(0);
 
   const vertices = await detailsNumber(page, 'status-vertices');
   const triangles = await detailsNumber(page, 'status-triangles');
@@ -49,21 +52,102 @@ test('imports ink-gesture.svg through the file input and renders artwork with a 
   await expect(page.getByTestId('import-timing')).toHaveCount(0);
   await expect(page.getByText('History covers pin add/delete')).toHaveCount(0);
 
-  // The mesh must occupy most of the drawing, not just the page bounds: at the
-  // defaults it is the dilated ink silhouette. Compare screen boxes as a coarse
-  // shape-following check.
-  const pageBox = await page.getByTestId('artboard-page').boundingBox();
+  // The mesh must follow the drawing itself, not a page rectangle: at the
+  // defaults it is the dilated ink silhouette. Compare the mesh screen box to
+  // the union of the mounted path boxes as a coarse shape-following check.
+  const inkBox = await page.evaluate(() => {
+    const paths = Array.from(
+      document.querySelectorAll('[data-testid="artwork-root"] path'),
+    );
+    let left = Number.POSITIVE_INFINITY;
+    let top = Number.POSITIVE_INFINITY;
+    let right = Number.NEGATIVE_INFINITY;
+    let bottom = Number.NEGATIVE_INFINITY;
+    for (const path of paths) {
+      const rect = path.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) continue;
+      left = Math.min(left, rect.left);
+      top = Math.min(top, rect.top);
+      right = Math.max(right, rect.right);
+      bottom = Math.max(bottom, rect.bottom);
+    }
+    if (!Number.isFinite(left)) return null;
+    return { width: right - left, height: bottom - top };
+  });
   const meshBox = await page.getByTestId('mesh-wireframe').boundingBox();
-  expect(pageBox).not.toBeNull();
+  expect(inkBox).not.toBeNull();
   expect(meshBox).not.toBeNull();
-  if (pageBox !== null && meshBox !== null) {
-    expect(meshBox.width).toBeGreaterThan(pageBox.width * 0.5);
-    expect(meshBox.height).toBeGreaterThan(pageBox.height * 0.5);
-    expect(meshBox.width).toBeLessThanOrEqual(pageBox.width + 2);
-    expect(meshBox.height).toBeLessThanOrEqual(pageBox.height + 2);
+  if (inkBox !== null && meshBox !== null) {
+    // The dilated silhouette covers the ink and stays close to it.
+    expect(meshBox.width).toBeGreaterThan(inkBox.width * 0.9);
+    expect(meshBox.height).toBeGreaterThan(inkBox.height * 0.9);
+    expect(meshBox.width).toBeLessThanOrEqual(inkBox.width + 12);
+    expect(meshBox.height).toBeLessThanOrEqual(inkBox.height + 12);
   }
 
   await page.screenshot({ path: 'test-results/task-07-ink-gesture.png', fullPage: true });
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+test('deformed artwork is not clipped to the original source viewport', async ({ page }) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+
+  const artwork = page.getByTestId('artwork-root');
+  await expect(artwork).toHaveAttribute('overflow', 'visible');
+  const originalRootBox = await artwork.boundingBox();
+  expect(originalRootBox).not.toBeNull();
+  if (originalRootBox === null) return;
+  expect(
+    await artwork.evaluate((element) => getComputedStyle(element).overflow),
+  ).toBe('visible');
+
+  // Add a pin at the rightmost point of the drawing, then pull it outward so the
+  // warp leaves the source viewBox. The geometry must extend past the nested SVG
+  // viewport instead of being clipped at the old page edge.
+  const rightPoint = await artwork.locator('path').evaluateAll((elements) => {
+    let best = { x: Number.NEGATIVE_INFINITY, y: 0 };
+    for (const element of elements) {
+      const path = element as SVGPathElement;
+      const matrix = path.getScreenCTM();
+      if (matrix === null) continue;
+      const length = path.getTotalLength();
+      if (!Number.isFinite(length) || length <= 0) continue;
+      for (let sample = 0; sample <= 200; sample += 1) {
+        const point = path.getPointAtLength((length * sample) / 200);
+        const screen = point.matrixTransform(matrix);
+        if (screen.x > best.x) best = { x: screen.x, y: screen.y };
+      }
+    }
+    return best;
+  });
+  expect(Number.isFinite(rightPoint.x)).toBe(true);
+  await addPinAt(page, rightPoint, { expectPin: 'pin-pin-1' });
+  await dragPin(page, 'pin-pin-1', 220, 0);
+
+  // `getBoundingClientRect()` is itself clipped to the nested SVG viewport, so
+  // combine the unclipped `getBBox()` with the screen CTM to measure geometry.
+  const pathRight = await artwork.locator('path').evaluateAll((elements) =>
+    elements.reduce((right, element) => {
+      const path = element as SVGPathElement;
+      const matrix = path.getScreenCTM();
+      if (matrix === null) return right;
+      const box = path.getBBox();
+      const corners = [
+        [box.x, box.y],
+        [box.x + box.width, box.y],
+        [box.x, box.y + box.height],
+        [box.x + box.width, box.y + box.height],
+      ] as const;
+      for (const [x, y] of corners) {
+        const screen = new DOMPoint(x, y).matrixTransform(matrix);
+        right = Math.max(right, screen.x);
+      }
+      return right;
+    }, Number.NEGATIVE_INFINITY),
+  );
+  expect(pathRight).toBeGreaterThan(originalRootBox.x + originalRootBox.width + 1);
+
   expect(consoleCapture.errors).toEqual([]);
 });
 
@@ -364,7 +448,7 @@ test('wheel zoom, pan, and fit-to-view keep viewBox coordinates authoritative', 
   await page.getByTestId('tool-pan').click();
   await expect(page.getByTestId('tool-pan')).toHaveAttribute('aria-pressed', 'true');
 
-  const beforePan = await page.getByTestId('artboard-page').boundingBox();
+  const beforePan = await page.getByTestId('artwork-root').boundingBox();
   const surface = page.getByTestId('artboard-surface');
   const surfaceBox = await surface.boundingBox();
   expect(surfaceBox).not.toBeNull();
@@ -377,7 +461,7 @@ test('wheel zoom, pan, and fit-to-view keep viewBox coordinates authoritative', 
     await page.mouse.up();
   }
 
-  const afterPan = await page.getByTestId('artboard-page').boundingBox();
+  const afterPan = await page.getByTestId('artwork-root').boundingBox();
   expect(beforePan).not.toBeNull();
   expect(afterPan).not.toBeNull();
   if (beforePan !== null && afterPan !== null) {
@@ -389,17 +473,56 @@ test('wheel zoom, pan, and fit-to-view keep viewBox coordinates authoritative', 
   if (beforePan !== null) {
     await expect
       .poll(async () => {
-        const box = await page.getByTestId('artboard-page').boundingBox();
+        const box = await page.getByTestId('artwork-root').boundingBox();
         return box === null ? Number.POSITIVE_INFINITY : Math.abs(box.x - beforePan.x);
       })
       .toBeLessThan(1);
     await expect
       .poll(async () => {
-        const box = await page.getByTestId('artboard-page').boundingBox();
+        const box = await page.getByTestId('artwork-root').boundingBox();
         return box === null ? Number.POSITIVE_INFINITY : Math.abs(box.y - beforePan.y);
       })
       .toBeLessThan(1);
   }
+});
+
+test('the canvas is infinite: no page rectangle and panning has no boundary', async ({
+  page,
+}) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await page.goto('/');
+  await importFile(page, INK_GESTURE);
+  await expectImported(page);
+
+  // The page rectangle used to bound the drawing; it is deliberately gone.
+  await expect(page.getByTestId('artboard-page')).toHaveCount(0);
+
+  await page.getByTestId('tool-pan').click();
+  const surface = page.getByTestId('artboard-surface');
+  const surfaceBox = await surface.boundingBox();
+  expect(surfaceBox).not.toBeNull();
+  if (surfaceBox === null) return;
+
+  const before = await page.getByTestId('artwork-root').boundingBox();
+  expect(before).not.toBeNull();
+
+  // Pan past the fitted artwork bounds: nothing clips it to a page region.
+  const startX = surfaceBox.x + surfaceBox.width / 2;
+  const startY = surfaceBox.y + surfaceBox.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 320, startY + 180, { steps: 8 });
+  await page.mouse.up();
+
+  const after = await page.getByTestId('artwork-root').boundingBox();
+  expect(after).not.toBeNull();
+  if (before !== null && after !== null) {
+    expect(after.x - before.x).toBeGreaterThan(200);
+    expect(after.y - before.y).toBeGreaterThan(100);
+  }
+  await expect(page.getByTestId('artboard-page')).toHaveCount(0);
+  await expect(page.getByTestId('artwork-root')).toBeVisible();
+  expect(consoleCapture.errors).toEqual([]);
 });
 
 test('unsupported content imports with inspectable, dismissible warnings', async ({ page }) => {

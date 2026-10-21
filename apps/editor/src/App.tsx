@@ -61,6 +61,7 @@ export function App() {
     state.rig === null
       ? null
       : (state.rig.session.pins.find((pin) => pin.id === state.rig?.selectedPinId) ?? null);
+  const selectedPinCount = state.rig?.selectedPinIds.length ?? 0;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rigFileInputRef = useRef<HTMLInputElement>(null);
   const importTokenRef = useRef(0);
@@ -83,6 +84,45 @@ export function App() {
   // The next collapse/expand transition moves focus deliberately; normal
   // renders and mount must not steal it.
   const inspectorFocusTargetRef = useRef<'open' | 'tab' | null>(null);
+
+  /**
+   * Commit an active inline rename before the editor switches to another pin.
+   * The input can unmount as soon as selection changes, so waiting for a native
+   * blur would silently discard the draft.
+   */
+  const commitActiveRename = useCallback(() => {
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active.closest('[data-testid^="pin-name-input-"]') !== null
+    ) {
+      active.blur();
+    }
+  }, []);
+
+  const selectPin = useCallback(
+    (id: string | null) => {
+      commitActiveRename();
+      store.selectPin(id);
+    },
+    [commitActiveRename, store],
+  );
+
+  const selectPins = useCallback(
+    (ids: readonly string[]) => {
+      commitActiveRename();
+      store.selectPins(ids);
+    },
+    [commitActiveRename, store],
+  );
+
+  const togglePinSelection = useCallback(
+    (id: string) => {
+      commitActiveRename();
+      store.togglePinSelection(id);
+    },
+    [commitActiveRename, store],
+  );
 
   const beginPinRename = useCallback(
     (id: string) => {
@@ -194,6 +234,15 @@ export function App() {
   useEffect(() => {
     setEditingPinId(null);
   }, [artwork]);
+
+  // The inline rename field belongs to the single selected pin; a selection
+  // change ends the session instead of leaving a stale editor for another pin.
+  const selectedPinIds = state.rig?.selectedPinIds;
+  useEffect(() => {
+    if (editingPinId === null) return;
+    if (selectedPinIds?.length === 1 && selectedPinIds[0] === editingPinId) return;
+    setEditingPinId(null);
+  }, [editingPinId, selectedPinIds]);
 
   // The drag readout is local UI state: no store commit, no history entry.
   useEffect(() => {
@@ -378,10 +427,13 @@ export function App() {
         if (inDialog) return;
         const renameField =
           target instanceof HTMLElement &&
-          target.closest('[data-testid^="pin-row-name-input-"]') !== null;
+          target.closest('[data-testid^="pin-name-input-"]') !== null;
         if (isEditingField(target) && !renameField) return;
-        const selectedPinId = store.getState().rig?.selectedPinId ?? null;
-        if (selectedPinId === null) return;
+        const rig = store.getState().rig;
+        // Rename edits exactly one pin; a multi-selection has no single name.
+        if (rig === null || rig.selectedPinIds.length !== 1) return;
+        const selectedPinId = rig.selectedPinIds[0];
+        if (selectedPinId === undefined) return;
         event.preventDefault();
         beginPinRename(selectedPinId);
         return;
@@ -417,7 +469,7 @@ export function App() {
       }
       if (key === 'escape') {
         const current = store.getState();
-        if (current.rig !== null && current.rig.selectedPinId !== null) {
+        if (current.rig !== null && current.rig.selectedPinIds.length > 0) {
           store.selectPin(null);
           return;
         }
@@ -524,16 +576,16 @@ export function App() {
             inspectorCollapsed={inspectorCollapsed}
             inspectorOpenButtonRef={inspectorOpenButtonRef}
             onOpenInspector={openInspector}
-            onSelectPin={(id) => store.selectPin(id)}
+            onSelectPin={selectPin}
+            onSelectPins={selectPins}
+            onTogglePinSelection={togglePinSelection}
             onAddPin={(x, y) => {
               const pin = store.addPinAt(x, y);
               // Adding a pin is the only action that switches inspector tabs.
               if (pin !== null) setInspectorTab('pins');
             }}
             onBeginPinDrag={(id) => store.beginPinDrag(id)}
-            onMovePin={(id, x, y) => {
-              store.movePin(id, x, y);
-            }}
+            onMovePins={(positions) => store.movePins(positions)}
             onEndPinDrag={() => store.endPinDrag()}
             onCancelPinDrag={() => store.cancelPinDrag()}
           />
@@ -541,6 +593,7 @@ export function App() {
             artwork={state.artwork}
             rig={state.rig}
             selectedPin={selectedPin}
+            selectedPinCount={selectedPinCount}
             warnings={state.warnings}
             busy={state.busy}
             activeTab={inspectorTab}
@@ -556,7 +609,6 @@ export function App() {
             onActivateAddPin={() => activateTool('add-pin')}
             onDismissWarning={(id) => store.dismissWarning(id)}
             onWarningsFocusExit={focusDetailsButton}
-            onSelectPin={(id) => store.selectPin(id)}
             onRenamePin={(id, name) => store.renamePin(id, name)}
             onSetPinFixed={(id, fixed) => store.setPinFixed(id, fixed)}
             onSetPinStrength={(id, strength) => store.setPinStrength(id, strength)}

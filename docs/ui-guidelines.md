@@ -17,7 +17,7 @@ restrained accent, and no ornament that competes with the artwork.
 
 There is no fake window chrome: no title-bar close square, menu bar, window widgets, simulated
 inset shading, gradients, or textures. Panels, the header, the tool rail, the status bar, and
-the artboard page are flat; only detached overlays (popovers, dialogs, the delete toast, the
+the canvas are flat; only detached overlays (popovers, dialogs, the delete toast, the
 collapsed-inspector restore button) carry a shadow. The artwork is the document and stays
 visually dominant at every supported width.
 
@@ -49,7 +49,8 @@ visually dominant at every supported width.
 - **Artboard — the flexible main region.** A floating canvas toolbar sits at the artboard's
   top-right: `Undo`, `Redo`, `Reset Pose`, a separator, then `Mesh` (overlay toggle, pressed
   state), `Fit`, and `100%`. The toolbar floats inside the artboard's top-right corner, above
-  the artwork layer.
+  the artwork layer. The canvas is visually infinite: there is no page rectangle, border, or
+  background fill, and pan/zoom are unbounded.
 - **Inspector — docked right.** 296px at wide sizes, 264px at 1180px and below. It has a fixed
   heading and tab header; each tab panel scrolls independently. The heading is an uppercase
   “Inspector” label, a busy notice when working, a tab list (`Pins` / `Document`), and a
@@ -86,10 +87,10 @@ Final tokens live in `apps/editor/src/styles/tokens.css`.
 | `--font-size-secondary` | 12px (controls, list rows, status bar) |
 | `--font-size-meta` | 11px (non-essential labels: dirty state, units, pin state, rail labels) |
 | `--text-1` / `--text-2` / `--text-3` | `#1c1c1b` / `#5f5f5b` / `#6c6c67` |
-| `--surface-0` / `--surface-1` / `--surface-2` / `--surface-3` | `#f1f1ef` app / `#fafaf9` panels and header / `#ffffff` inputs and artboard page / `#ececea` hover and pressed |
-| `--border-1` / `--border-2` / `--border-strong` | `#d4d4d0` separators / `#a8a8a2` overlay outlines and separators / `#6f6f6a` hover outline and artboard-page outline |
+| `--surface-0` / `--surface-1` / `--surface-2` / `--surface-3` | `#f1f1ef` app and infinite canvas / `#fafaf9` panels and header / `#ffffff` inputs and pin strokes / `#ececea` hover and pressed |
+| `--border-1` / `--border-2` / `--border-strong` | `#d4d4d0` separators / `#a8a8a2` overlay outlines and separators / `#6f6f6a` hover outline and strong separators |
 | `--border-control` | `#92928c` control outlines (3.13:1 on white, 3.00:1 on `--surface-1`) |
-| `--accent` / `--accent-soft` | `#2456a6` / `#e6edf8` (selection, focus, primary action, selected pin row) |
+| `--accent` / `--accent-soft` | `#2456a6` / `#e6edf8` (selection, focus, primary action, selected pins and marquee) |
 | `--warning-ink` / `--warning-bg` | `#6b4b00` / `#fff8dc` |
 | `--danger-ink` / `--danger-bg` | `#8a1f1f` / `#fff0f0` |
 | `--radius-sm` / `--radius-md` | 3px controls / 4px panels, popovers, dialogs |
@@ -98,8 +99,8 @@ Final tokens live in `apps/editor/src/styles/tokens.css`.
 | `--motion-duration` | 120ms (background and border transitions only) |
 | `--shadow-modal` | `0 8px 24px rgba(28, 28, 27, 0.16)` |
 
-**Controls.** Standard buttons are 28px high; compact actions (canvas toolbar, tabs, pin rows,
-status controls, toast actions) are 24px. Buttons have a 1px `--border-control` outline, 3px
+**Controls.** Standard buttons are 28px high; compact actions (canvas toolbar, tabs,
+editor actions, status controls, toast actions) are 24px. Buttons have a 1px `--border-control` outline, 3px
 radius, white face, and `cursor: pointer`. Hover darkens to `--surface-3` with a
 `--border-strong` outline. Pressed and `aria-pressed` use `--surface-3` with an inset 1px
 outline and never invert the border colours. Disabled controls are muted but keep their box and
@@ -124,7 +125,7 @@ accent rule. The active tab adds an accent underline plus weight. Dirty state is
 
 **Overlays and motion.** `--shadow-modal` is the single shared overlay shadow, used by popovers
 and modal dialogs. The delete toast and the floating `Inspector` restore button use a lighter
-elevation shadow; panels, header, rail, status bar, artboard page, and controls carry none.
+elevation shadow; panels, header, rail, status bar, canvas, and controls carry none.
 Transitions are limited to 120ms background/border changes; there is no layout animation or
 decorative movement. `prefers-reduced-motion: reduce` collapses every animation and transition
 to near-zero.
@@ -150,21 +151,30 @@ Placement is inverse-mapped: a click while posed is mapped through the current d
 back to rest before insertion. A posed click the field cannot invert is rejected with a warning
 and a status message (“Cannot add pin: …”). Adding a pin selects it; it never changes the pose.
 
-**Selection is shared.** The selected pin is the same pin in the artboard, the Pins list, and the
-selected-pin editor. Pressing a pin selects it in any tool except Pan (and temporary pan);
-`Rename` and `F2` also select the pin. Clicking empty canvas deselects only in Select. Selecting
-a fixed pin shows its editor state; dragging it does not move it and the status message explains
-that it is fixed.
+**Selection lives on the canvas.** Pressing a pin selects it in any tool except Pan (and
+temporary pan); `Rename` and `F2` also select the pin and target the inspector editor. Clicking
+empty canvas deselects only in Select. Selecting a fixed pin shows its editor state; dragging it
+does not move it and the status message explains that it is fixed.
+
+**Multi-selection.** `Shift`/`Ctrl`/`Cmd`+click a pin toggles it in or out of the selection
+without starting a drag. With the Select tool, `Shift`+drag on empty canvas draws a marquee and
+adds every pin whose centre falls inside it; `Escape` cancels the marquee. Dragging any selected
+movable pin moves all selected movable pins by the same root-coordinate delta (fixed pins are
+skipped) as one undo step, and a press-and-release without movement collapses the group to that
+pin. `Escape` clears a multi-selection; arrow nudges move every selected movable pin.
 
 **Pin rendering.** Pins are drawn in root viewBox coordinates with radii divided by the current
 zoom and non-scaling strokes, so they keep a constant screen size.
 
 | State | Treatment |
 | --- | --- |
-| Movable | Circular accent ring with a centre dot; 7px visual radius, 13px hit radius (26px target). |
-| Fixed | Square anchor with a cross in neutral ink; same hit size. |
+| Movable | Accent ring with a centre dot; 7px visual radius, 13px hit radius (26px target). |
+| Fixed | Neutral square with a cross; same hit size. |
 | Selected | Dashed accent focus ring plus a thicker (2px) state stroke. |
-| Hover / drag | Movable ring thickens on hover; dragging switches the cursor to grabbing. |
+| Hover / drag | Movable ring stroke thickens on hover; dragging switches the cursor to grabbing. |
+
+Fixed/movable state is conveyed by shape as well as colour and is also exposed as
+`data-pin-fixed` and `pin--fixed`/`pin--movable`; selection is exposed as `data-pin-selected`.
 
 Deleting a pin removes its constraint. Its inserted mesh vertex may remain as an unused Steiner
 vertex; that is deterministic and does not alter the rest mesh retroactively.
@@ -175,8 +185,10 @@ vertex; that is deterministic and does not alter the rest mesh retroactively.
 | --- | --- | --- |
 | Tools | Select / Add Pin / Pan | `V` / `P` / `H` |
 | Tools | Temporary pan | hold `Space` (outside text fields and buttons) |
-| Pins | Cycle pin rows | `Tab` / `Shift+Tab` while focus is in a pin-row button |
-| Pins | Rename selected pin | `F2` |
+| Pins | Toggle pin in multi-selection | `Shift`/`Ctrl`/`Cmd`+click a pin |
+| Pins | Marquee multi-selection | `Shift`+drag on empty canvas (Select tool) |
+| Pins | Select focused pin | `Enter` / `Space` |
+| Pins | Rename selected pin | `F2` (exactly one pin selected) |
 | Pins | Nudge selected pin | Arrows (1 unit), `Shift`+arrows (5 units) |
 | Pins | Lock / unlock selected pin | `L` |
 | Pins | Delete selected pin | `Delete` / `Backspace` |
@@ -188,25 +200,26 @@ vertex; that is deterministic and does not alter the rest mesh retroactively.
 | History | Reset pose | `Cmd/Ctrl+Shift+R` |
 | Help | Keyboard shortcuts | `?` (or `Shift+/`) |
 
-**Tab cycling is scoped** to focus that is already on a pin-row button, so native `Tab`
-navigation still reaches the tab list, inspector fields, and dialogs. With two or more pins,
-`Tab`/`Shift+Tab` selects the adjacent row, but cycling stops at the list ends: at the first row
-`Shift+Tab` and at the last row `Tab` fall through to the browser, so focus leaves the pin list
-and reaches the tab list or the selected-pin editor. Focus is never wrapped or trapped; with a
-single row the list does not intercept `Tab` at all. The inline rename field is never hijacked.
+**Selection lives on the canvas.** Click to select one pin, `Shift`/`Ctrl`/`Cmd`+click to toggle
+pins, or `Shift`+drag a marquee on empty canvas. Pins are focusable buttons: native `Tab` reaches
+them in canvas order, and `Enter`/`Space` selects the focused pin (add `Shift`/`Ctrl`/`Cmd` to
+toggle). The rest of the native `Tab` order reaches the tab list, inspector fields, and dialogs
+without interception; there is no pin row list and no custom `Tab` cycling.
 
-**`F2`** opens the inline rename for the selected pin, switching to the Pins tab and reopening a
-collapsed inspector; pressing it while the field is already open re-focuses and re-selects the
-text without discarding the draft. `L`, arrow nudges, and `Delete`/`Backspace` act on the current
-selection and are no-ops without one.
+**`F2`** opens the inline rename for the selected pin (only when exactly one pin is selected),
+switching to the Pins tab and reopening a collapsed inspector; pressing it while the field is
+already open re-focuses and re-selects the text without discarding the draft. `L` and
+`Delete`/`Backspace` act on the primary (last-selected) pin; arrow nudges move every selected
+movable pin and are no-ops without a selection.
 
 **Escape precedence** (with no modal surface open):
 
-1. An active pin drag is cancelled: the drag-start pose is restored, the selection is kept, the
+1. An active marquee is cancelled and the selection is left unchanged.
+2. An active pin drag is cancelled: the drag-start pose is restored, the selection is kept, the
    pending history entry is dropped, and the live readout clears.
-2. Otherwise a selected pin is cleared.
-3. Otherwise Add Pin or Pan returns to Select, with the Select status message.
-4. Otherwise Escape is a no-op in Select with nothing selected.
+3. Otherwise any pin selection (single or multi) is cleared.
+4. Otherwise Add Pin or Pan returns to Select, with the Select status message.
+5. Otherwise Escape is a no-op in Select with nothing selected.
 
 Open dialogs and popovers consume Escape first (they listen in the capture phase and stop
 propagation), close, and restore focus to their trigger. That includes the Details and
@@ -225,14 +238,16 @@ Two tabs share one docked inspector: `Pins` (default) and `Document`. Tabs use
 keys, `Home`, and `End` move between them. Both panels stay mounted and the inactive one is
 `hidden`, so an in-progress draft and scroll position survive a switch.
 
-**Pins tab.** A `Pins (n)` heading over a compact list, then the selected-pin editor.
+**Pins tab.** A `Pins (n)` heading with the import/empty states, then the selected-pin editor.
+There is no pin row list; selection happens on the canvas.
 
-- **Pin list.** Each row selects its pin, shows the name and `Movable · 100%` or `Fixed · 100%`,
-  and uses the selected treatment described above. There are no per-row lock/delete actions.
-- **Inline rename.** Double-click the name, press `F2`, or use `Rename`. `Enter` or blur commits
-  one history entry; `Escape` reverts; an empty or whitespace-only name is rejected (the stored
-  name is unchanged, no entry is added). Duplicate names are allowed.
-- **Selected-pin editor.** Read-only heading (name + `Movable`/`Fixed`) with a `Rename` action;
+- **Multi-selection summary.** With several pins selected the panel shows `N pins selected` and
+  a hint that dragging any selected pin moves the group; single-pin fields stay hidden.
+- **Inline rename.** Double-click the selected-pin name, press `F2`, or use `Rename`. `Enter` or
+  blur commits one history entry; `Escape` reverts; an empty or whitespace-only name is rejected
+  (the stored name is unchanged, no entry is added). Duplicate names are allowed.
+- **Selected-pin editor.** Read-only heading (name + `Movable · 100%`/`Fixed · 100%`) with a
+  `Rename` action;
   `Fixed (locked at rest)` checkbox; `Strength` slider plus numeric input (`0–1`, step 0.01,
   synchronized, clamped to 0–1); `Position X`/`Position Y` numeric inputs (step 0.001, root
   viewBox units, disabled for fixed pins with a visible reason); a `Rest` readout; and
@@ -242,7 +257,7 @@ keys, `Home`, and `End` move between them. Both panels stay mounted and the inac
   outside the mesh or viewBox; the UI invents no new warning. Unfocused fields follow store
   updates from drags and nudges without overwriting a draft in progress.
 - **Empty states.** No artwork: “Import an SVG to add pins” with `Import…`. No pins: “No pins
-  yet” with `Add Pin`. No selection: “Select a pin” plus a short explanation.
+  yet” with `Add Pin`. No selection: “No pin selected” plus a hint to select a pin on the canvas.
 
 **Document tab.**
 
@@ -352,7 +367,7 @@ removed silently.
 - **Keyboard operation.** Every command has a visible control; shortcuts are supplementary. Pin
   selection, rename, lock, strength, position, nudge, delete, undo/redo, tabs, Details, save
   options, Help, and dialogs are keyboard-operable. Canvas pin placement remains a pointer
-  surface (the Pins list is the keyboard path to every pin).
+  surface; selection, nudge, rename, and delete are the keyboard follow-ups.
 - **Focus.** Visible on every interactive control, never removed. Dialogs trap focus and restore
   it on close; popovers restore focus to their trigger without trapping. Collapsing/expanding
   the inspector deliberately moves focus to the restore button or the active tab.

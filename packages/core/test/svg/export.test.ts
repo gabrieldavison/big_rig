@@ -202,6 +202,97 @@ describe('exportSvg identity and structure preservation', () => {
     expect(path.subpaths[1]!.move.to.y).toBeCloseTo(8, 6);
     expect(path.subpaths[0]!.closed).toBe(true);
     expect(path.subpaths[1]!.closed).toBe(false);
+    // Geometry stayed inside the source viewport, so the viewport is untouched.
+    expect(output.viewBox).toEqual(parsed.viewBox);
+  });
+
+  it('expands the root viewBox and viewport when a pose leaves the source bounds', () => {
+    const parsed = parseSvg(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" ` +
+        `viewBox="0 0 20 20">` +
+        `<path id="p" fill="#000" d="M2 2 H8 V8 H2 Z"/></svg>`,
+    );
+    const field = fieldFor(parsed, 15, 0);
+    expect(field.isIdentity).toBe(false);
+
+    const result = exportSvg(parsed, field);
+    const output = parseSvg(result.svg);
+    // The path now reaches x=23; y still fits the original 0–20 range.
+    expect(output.viewBox).toEqual({ x: 0, y: 0, width: 23, height: 20 });
+    expect(output.root.getAttribute('width')).toBe('23');
+    expect(output.root.getAttribute('height')).toBe('20');
+
+    const path = parsePathData(output.paths[0]!.originalPathData);
+    expect(path.subpaths[0]!.move.to.x).toBeCloseTo(17, 6);
+    expect(path.subpaths[0]!.move.to.y).toBeCloseTo(2, 6);
+    expect(path.subpaths[0]!.segments[0]?.to.x).toBeCloseTo(23, 6);
+  });
+
+  it('expands the exported viewport left/up as well as right/down', () => {
+    const parsed = parseSvg(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">` +
+        `<path id="p" fill="#000" d="M2 2 H8 V8 H2 Z"/></svg>`,
+    );
+    const field = fieldFor(parsed, -5, -5);
+    const output = parseSvg(exportSvg(parsed, field).svg);
+    // The path's top-left moves from (2,2) to (-3,-3); the original viewBox
+    // still contributes 0–20 on both axes.
+    expect(output.viewBox).toEqual({ x: -3, y: -3, width: 23, height: 23 });
+    // Without explicit width/height attributes there is nothing to rescale.
+    expect(output.root.getAttribute('width')).toBeNull();
+    expect(output.root.getAttribute('height')).toBeNull();
+  });
+
+  it('derives a viewport from width/height when the root has no viewBox', () => {
+    const parsed = parseSvg(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">` +
+        `<path id="p" fill="#000" d="M2 2 H8 V8 H2 Z"/></svg>`,
+    );
+    const field = fieldFor(parsed, 15, 0);
+    const output = parseSvg(exportSvg(parsed, field).svg);
+    expect(output.viewBox).toEqual({ x: 0, y: 0, width: 23, height: 20 });
+    expect(output.root.getAttribute('width')).toBe('23');
+    expect(output.root.getAttribute('height')).toBe('20');
+  });
+
+  it('scales absolute-unit width/height but leaves relative units alone', () => {
+    const absolute = parseSvg(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" ` +
+        `viewBox="0 0 20 20"><path fill="#000" d="M2 2 H8 V8 H2 Z"/></svg>`,
+    );
+    const absoluteOutput = parseSvg(
+      exportSvg(absolute, fieldFor(absolute, 15, 0)).svg,
+    );
+    expect(absoluteOutput.root.getAttribute('width')).toBe('23mm');
+    expect(absoluteOutput.root.getAttribute('height')).toBe('20mm');
+
+    const relative = parseSvg(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" ` +
+        `viewBox="0 0 20 20"><path fill="#000" d="M2 2 H8 V8 H2 Z"/></svg>`,
+    );
+    const relativeOutput = parseSvg(
+      exportSvg(relative, fieldFor(relative, 15, 0)).svg,
+    );
+    expect(relativeOutput.root.getAttribute('width')).toBe('100%');
+    expect(relativeOutput.root.getAttribute('height')).toBe('100%');
+    expect(relativeOutput.viewBox).toEqual({ x: 0, y: 0, width: 23, height: 20 });
+  });
+
+  it('includes transformed cubic extrema when expanding the viewport', () => {
+    const parsed = parseSvg(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">` +
+        `<g transform="translate(1 2) scale(2)">` +
+        `<path fill="#000" d="M0 0 C2 10 4 10 6 0"/></g></svg>`,
+    );
+    const output = parseSvg(exportSvg(parsed, fieldFor(parsed, 10, 10)).svg);
+    expect(output.viewBox).not.toBeNull();
+    if (output.viewBox === null) return;
+    // Root-space curve: (1,2) -> (13,2), control y=22, peak y=17.
+    // Translation by (10,10) makes the true extrema x=23, y=27.
+    expect(output.viewBox.x).toBeCloseTo(0, 6);
+    expect(output.viewBox.y).toBeCloseTo(0, 6);
+    expect(output.viewBox.width).toBeCloseTo(23, 2);
+    expect(output.viewBox.height).toBeCloseTo(27, 2);
   });
 
   it('keeps a transformed group transform and deforms geometry in group-local space', () => {

@@ -49,7 +49,9 @@ test('inspector defaults to Pins with semantic, keyboard-operable tabs and both 
     'Import an SVG to add pins',
   );
   await expect(page.getByTestId('pins-empty-import')).toBeVisible();
-  await expect(page.getByTestId('inspector-selected-empty')).toContainText('Select a pin');
+  await expect(page.getByTestId('inspector-selected-empty')).toContainText(
+    'No pin selected',
+  );
 
   // Mouse switching.
   await documentTab.click();
@@ -113,12 +115,9 @@ test('adding a pin activates Pins while canvas selection leaves the tab unchange
   await addPinAt(page, center, { expectPin: 'pin-pin-1' });
   await expect(page.getByTestId('pins-tab')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('pins-panel')).toBeVisible();
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Pin 1');
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Movable · 100%');
-  await expect(page.getByTestId('pin-row-select-pin-1')).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Pin 1');
+  await expect(page.getByTestId('selected-pin-state')).toHaveText('Movable · 100%');
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
 
   const centers = await meshCenters(page, 8);
   const second = centers[7];
@@ -138,16 +137,13 @@ test('adding a pin activates Pins while canvas selection leaves the tab unchange
   expect(await detailsText(page, 'status-selected-pin')).toBe('Pin 1');
 
   await showInspectorTab(page, 'pins');
-  await expect(page.getByTestId('pin-row-select-pin-1')).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
-  await expect(page.getByTestId('pin-row-select-pin-2')).toHaveAttribute(
-    'aria-pressed',
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
+  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute(
+    'data-pin-selected',
     'false',
   );
-  await expect(page.getByTestId('selected-pin-heading')).toContainText('Pin 1');
-  await expect(page.getByTestId('selected-pin-heading')).toContainText('Movable');
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Pin 1');
+  await expect(page.getByTestId('selected-pin-state')).toHaveText('Movable · 100%');
 
   expect(consoleCapture.errors).toEqual([]);
 });
@@ -163,11 +159,12 @@ test('inline rename focuses and selects the name, commits on Enter/blur, and rev
   if (center === undefined) return;
   await addPinAt(page, center, { expectPin: 'pin-pin-1' });
 
-  const row = page.getByTestId('pin-row-pin-1');
-  const input = page.getByTestId('pin-row-name-input-pin-1');
+  const name = page.getByTestId('selected-pin-name');
+  const input = page.getByTestId('pin-name-input-pin-1');
 
-  // Double-clicking the name opens the inline field, focused with the text selected.
-  await page.getByTestId('pin-row-name-pin-1').dblclick();
+  // Double-clicking the selected pin's name opens the inline field, focused
+  // with the text selected.
+  await name.dblclick();
   await expect(input).toBeFocused();
   await expect(input).toHaveAttribute('aria-label', 'Pin name');
   expect(
@@ -179,33 +176,32 @@ test('inline rename focuses and selects the name, commits on Enter/blur, and rev
 
   // Blur commits, and one committed edit is one history entry.
   await input.fill('Blurred');
-  await page.getByTestId('selected-pin-heading').click();
+  await page.getByRole('heading', { name: 'Selected pin', exact: true }).click();
   await expect(input).toHaveCount(0);
-  await expect(row).toContainText('Blurred');
-  await expect(page.getByTestId('selected-pin-heading')).toContainText('Blurred');
+  await expect(name).toHaveText('Blurred');
   await page.getByTestId('undo-button').click();
-  await expect(row).toContainText('Pin 1');
+  await expect(name).toHaveText('Pin 1');
   await page.getByTestId('redo-button').click();
-  await expect(row).toContainText('Blurred');
+  await expect(name).toHaveText('Blurred');
 
   // Escape reverts the draft and adds no history entry.
-  await page.getByTestId('pin-row-name-pin-1').dblclick();
+  await name.dblclick();
   await expect(input).toBeFocused();
   await input.fill('Discarded');
   await page.keyboard.press('Escape');
   await expect(input).toHaveCount(0);
-  await expect(row).toContainText('Blurred');
+  await expect(name).toHaveText('Blurred');
   await page.getByTestId('undo-button').click();
-  await expect(row).toContainText('Pin 1');
+  await expect(name).toHaveText('Pin 1');
   await page.getByTestId('redo-button').click();
-  await expect(row).toContainText('Blurred');
+  await expect(name).toHaveText('Blurred');
 
   // Empty names are rejected: the field closes and the stored name stands.
-  await page.getByTestId('pin-row-name-pin-1').dblclick();
+  await name.dblclick();
   await input.fill('   ');
   await page.keyboard.press('Enter');
   await expect(input).toHaveCount(0);
-  await expect(row).toContainText('Blurred');
+  await expect(name).toHaveText('Blurred');
 
   // The editor Rename action selects the pin and starts the inline edit.
   await page.getByTestId('pin-rename').click();
@@ -213,13 +209,14 @@ test('inline rename focuses and selects the name, commits on Enter/blur, and rev
   await input.fill('Wrist');
   await page.keyboard.press('Enter');
   await expect(input).toHaveCount(0);
-  await expect(row).toContainText('Wrist');
+  await expect(name).toHaveText('Wrist');
   expect(await detailsText(page, 'status-selected-pin')).toBe('Wrist');
 
-  // Selecting a pin, locking it via the editor, and deleting it keeps working.
-  await page.getByTestId('pin-row-select-pin-1').click();
+  // Locking the selected pin via the editor keeps working.
+  await page.getByTestId('pin-pin-1').click();
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
   await page.getByTestId('inspector-pin-fixed').check();
-  await expect(row).toContainText('Fixed · 100%');
+  await expect(page.getByTestId('selected-pin-state')).toHaveText('Fixed · 100%');
   await expect(page.getByTestId('selected-pin-heading')).toContainText('Fixed');
   await expect(page.getByTestId('inspector-pin-fixed')).toBeChecked();
 
@@ -227,7 +224,7 @@ test('inline rename focuses and selects the name, commits on Enter/blur, and rev
   await expect(input).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(input).toHaveCount(0);
-  await expect(row).toContainText('Wrist');
+  await expect(name).toHaveText('Wrist');
 
   expect(consoleCapture.errors).toEqual([]);
 });
@@ -247,33 +244,40 @@ test('inline rename rejects empty input and allows duplicate names', async ({ pa
   await addPinAt(page, second);
   await expect(page.getByTestId('pin-pin-2')).toBeVisible();
 
-  const input = page.getByTestId('pin-row-name-input-pin-2');
-  await page.getByTestId('pin-row-name-pin-2').dblclick();
+  const name = page.getByTestId('selected-pin-name');
+  const input = page.getByTestId('pin-name-input-pin-2');
+  await name.dblclick();
   await expect(input).toBeFocused();
   await input.fill('Same');
   await page.keyboard.press('Enter');
-  await expect(page.getByTestId('pin-row-pin-2')).toContainText('Same');
+  await expect(name).toHaveText('Same');
 
-  // Duplicate names are allowed: no new rule, no warning.
-  await page.getByTestId('pin-row-name-pin-1').dblclick();
-  await expect(page.getByTestId('pin-row-name-input-pin-1')).toBeFocused();
-  await page.getByTestId('pin-row-name-input-pin-1').fill('Same');
+  // Duplicate names are allowed: no new rule, no warning. Select pin 1 first
+  // because inline rename lives in the selected-pin editor.
+  await page.getByTestId('pin-pin-1').click();
+  await expect(name).toHaveText('Pin 1');
+  await name.dblclick();
+  await expect(page.getByTestId('pin-name-input-pin-1')).toBeFocused();
+  await page.getByTestId('pin-name-input-pin-1').fill('Same');
   await page.keyboard.press('Enter');
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Same');
-  await expect(page.getByTestId('pin-row-pin-2')).toContainText('Same');
+  await expect(name).toHaveText('Same');
+  await page.getByTestId('pin-pin-2').click();
+  await expect(name).toHaveText('Same');
+  await page.getByTestId('pin-pin-1').click();
   await expectWarningsBadgeAbsent(page);
   await expect(page.getByTestId('status-pins')).toHaveText('2');
 
   // An empty draft is rejected without a history entry: undo reverts the last
   // real rename only.
-  await page.getByTestId('pin-row-name-pin-1').dblclick();
-  await page.getByTestId('pin-row-name-input-pin-1').fill('');
+  await name.dblclick();
+  await page.getByTestId('pin-name-input-pin-1').fill('');
   await page.keyboard.press('Enter');
-  await expect(page.getByTestId('pin-row-name-input-pin-1')).toHaveCount(0);
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Same');
+  await expect(page.getByTestId('pin-name-input-pin-1')).toHaveCount(0);
+  await expect(name).toHaveText('Same');
   await page.getByTestId('undo-button').click();
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Pin 1');
-  await expect(page.getByTestId('pin-row-pin-2')).toContainText('Same');
+  await expect(name).toHaveText('Pin 1');
+  await page.getByTestId('pin-pin-2').click();
+  await expect(name).toHaveText('Same');
 
   expect(consoleCapture.errors).toEqual([]);
 });

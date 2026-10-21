@@ -2,17 +2,16 @@ import type { Pin } from '@big-rig/core';
 
 import type { ImportedArtwork } from '../state/editorState';
 import { PinEditor } from './PinEditor';
-import { PinList } from './PinList';
 
 export interface PinsPanelProps {
   active: boolean;
   artwork: ImportedArtwork | null;
   pins: readonly Pin[];
   selectedPin: Pin | null;
+  selectedPinCount: number;
   disabled: boolean;
   editingPinId: string | null;
   renameRequest: number;
-  onSelectPin: (id: string) => void;
   onRenamePin: (id: string, name: string) => void;
   onBeginPinRename: (id: string) => void;
   onEndPinRename: () => void;
@@ -26,16 +25,19 @@ export interface PinsPanelProps {
   onDeletePin: (id: string) => void;
 }
 
-/** Pins tab: compact pin list plus the selected-pin editor. */
+/**
+ * Pins tab: pin count plus import/empty states, then the selected-pin editor.
+ * Selection now lives on the canvas, so there is no pin row list.
+ */
 export function PinsPanel({
   active,
   artwork,
   pins,
   selectedPin,
+  selectedPinCount,
   disabled,
   editingPinId,
   renameRequest,
-  onSelectPin,
   onRenamePin,
   onBeginPinRename,
   onEndPinRename,
@@ -85,24 +87,18 @@ export function PinsPanel({
               Add Pin
             </button>
           </div>
-        ) : (
-          <PinList
-            pins={pins}
-            selectedPinId={selectedPin?.id ?? null}
-            editingPinId={editingPinId}
-            renameRequest={renameRequest}
-            onSelectPin={onSelectPin}
-            onRenamePin={onRenamePin}
-            onBeginPinRename={onBeginPinRename}
-            onEndPinRename={onEndPinRename}
-          />
-        )}
+        ) : null}
       </section>
 
       <PinEditor
         pin={selectedPin}
+        selectedPinCount={selectedPinCount}
         disabled={disabled}
+        editingPinId={editingPinId}
+        renameRequest={renameRequest}
         onRename={onBeginPinRename}
+        onRenamePin={onRenamePin}
+        onEndPinRename={onEndPinRename}
         onSetFixed={onSetPinFixed}
         onSetStrength={onSetPinStrength}
         onBeginStrengthEdit={onBeginStrengthEdit}

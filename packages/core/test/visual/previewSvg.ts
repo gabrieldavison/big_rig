@@ -22,12 +22,14 @@ function pathElements(root: ParsedSvg['root']): ParsedSvg['root'][] {
 /**
  * Return the parsed document with every supported path `d` replaced by the same
  * preview geometry the editor mounts. Non-path markup and the root viewBox are
- * untouched, so this can be rasterized 1:1 against the exported document.
+ * untouched by default. Pass `viewportSource` to copy an export's expanded
+ * root viewport so geometry can be rasterized 1:1 against that export.
  */
 export function svgWithPreviewPathData(
   parsed: ParsedSvg,
   field: DeformationField,
   options: ReconstructOptions = {},
+  viewportSource?: ParsedSvg['root'],
 ): string {
   const document = parsed.document.cloneNode(true) as typeof parsed.document;
   const root = document.documentElement;
@@ -48,6 +50,14 @@ export function svgWithPreviewPathData(
     }
     target.setAttribute('d', computeDeformedPathData(record, field, options));
   });
+
+  if (viewportSource !== undefined) {
+    for (const name of ['viewBox', 'width', 'height', 'preserveAspectRatio']) {
+      const value = viewportSource.getAttribute(name);
+      if (value === null) root.removeAttribute(name);
+      else root.setAttribute(name, value);
+    }
+  }
 
   return serializeXmlDocument(document);
 }

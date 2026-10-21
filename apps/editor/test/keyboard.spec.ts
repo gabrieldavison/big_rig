@@ -149,40 +149,54 @@ test('Escape cancels a drag, clears selection, exits a tool, then no-ops in Sele
   expect(consoleCapture.errors).toEqual([]);
 });
 
-test('Tab cycles adjacent pin rows without wrapping and releases focus at the list ends', async ({
+test('native Tab moves through the selected-pin editor without a pin row list', async ({
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
   await importFixture(page);
   await addTwoPins(page);
 
-  // Interior rows still cycle in both directions and select the focused row.
-  await page.getByTestId('pin-row-select-pin-1').focus();
-  await page.keyboard.press('Tab');
-  await expect(page.getByTestId('pin-row-select-pin-2')).toBeFocused();
-  await expect(page.getByTestId('pin-row-select-pin-2')).toHaveAttribute('aria-pressed', 'true');
+  // There is no pin row list anymore; selection is canvas-only.
+  await expect(page.getByTestId('pin-list')).toHaveCount(0);
+  await expect(page.locator('.pin-row__select')).toHaveCount(0);
+  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'true');
 
-  await page.keyboard.press('Shift+Tab');
-  await expect(page.getByTestId('pin-row-select-pin-1')).toBeFocused();
-  await expect(page.getByTestId('pin-row-select-pin-1')).toHaveAttribute('aria-pressed', 'true');
-
-  // At the first row, Shift+Tab is native: focus leaves the list (to the active
-  // tab) instead of wrapping to the last row.
-  await page.keyboard.press('Shift+Tab');
-  await expect(page.getByTestId('pins-tab')).toBeFocused();
-  await expect(page.locator('.pin-row__select:focus')).toHaveCount(0);
-
-  // At the last row, Tab is native: focus leaves the list and reaches the
-  // selected-pin editor instead of wrapping to the first row.
-  await page.getByTestId('pin-row-select-pin-2').focus();
+  // Tab from the active Pins tab enters the selected-pin editor naturally.
+  await page.getByTestId('pins-tab').focus();
   await page.keyboard.press('Tab');
   await expect(page.getByTestId('pin-rename')).toBeFocused();
-  await expect(page.locator('.pin-row__select:focus')).toHaveCount(0);
-
-  // Outside the pin list, Tab keeps the browser's normal focus order.
-  await page.getByTestId('import-button').focus();
   await page.keyboard.press('Tab');
-  await expect(page.getByTestId('load-rig')).toBeFocused();
+  await expect(page.getByTestId('inspector-pin-fixed')).toBeFocused();
+
+  // Shift+Tab is the browser's native reverse order, not a list cycle.
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByTestId('pin-rename')).toBeFocused();
+
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Pin 2');
+  await expect(page.getByTestId('selected-pin-state')).toHaveText('Movable · 100%');
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+test('focused pins can be selected and toggled from the keyboard', async ({ page }) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+
+  const [center] = await meshCenters(page, 1);
+  expect(center).toBeDefined();
+  if (center === undefined) return;
+  await addPinAt(page, center, { expectPin: 'pin-pin-1' });
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'false');
+
+  const pin = page.getByTestId('pin-pin-1');
+  await pin.focus();
+  await page.keyboard.press('Enter');
+  await expect(pin).toHaveAttribute('data-pin-selected', 'true');
+  await page.keyboard.press('Shift+Enter');
+  await expect(pin).toHaveAttribute('data-pin-selected', 'false');
+  await page.keyboard.press(' ');
+  await expect(pin).toHaveAttribute('data-pin-selected', 'true');
+
   expect(consoleCapture.errors).toEqual([]);
 });
 
@@ -200,10 +214,10 @@ test('tab arrow navigation switches tabs without nudging the selected pin', asyn
   await expect(page.getByTestId('status-message')).toContainText(/Loaded .*\.rig\.json/);
   await expect(page.getByTestId('status-pins')).toHaveText('6');
 
-  // The loaded rig is clean; select a movable pin without editing it.
-  await page.getByTestId('pin-row-select-pin-3').click();
-  await expect(page.getByTestId('pin-row-select-pin-3')).toHaveAttribute(
-    'aria-pressed',
+  // The loaded rig is clean; select a movable pin on the canvas without editing it.
+  await page.getByTestId('pin-pin-3').click();
+  await expect(page.getByTestId('pin-pin-3')).toHaveAttribute(
+    'data-pin-selected',
     'true',
   );
   const xInput = page.getByTestId('inspector-pin-x');
@@ -231,39 +245,12 @@ test('tab arrow navigation switches tabs without nudging the selected pin', asyn
   await expect(xInput).toHaveValue(xBefore);
   await expect(yInput).toHaveValue(yBefore);
   expect(await allPathData(page)).toEqual(pathsBefore);
-  await expect(page.getByTestId('pin-row-select-pin-3')).toHaveAttribute(
-    'aria-pressed',
+  await expect(page.getByTestId('pin-pin-3')).toHaveAttribute(
+    'data-pin-selected',
     'true',
   );
   await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'false');
   await expect(page.getByTestId('undo-button')).toBeDisabled();
-  expect(consoleCapture.errors).toEqual([]);
-});
-
-test('a single pin row lets native Tab leave the list instead of trapping focus', async ({
-  page,
-}) => {
-  const consoleCapture = captureConsoleErrors(page);
-  await importFixture(page);
-
-  const [center] = await meshCenters(page, 1);
-  expect(center).toBeDefined();
-  if (center === undefined) return;
-  await addPinAt(page, center, { expectPin: 'pin-pin-1' });
-
-  const row = page.getByTestId('pin-row-select-pin-1');
-  await expect(page.getByTestId('pin-list').locator('li')).toHaveCount(1);
-
-  await row.focus();
-  await page.keyboard.press('Tab');
-  await expect(row).not.toBeFocused();
-  await expect(page.getByTestId('pin-rename')).toBeFocused();
-
-  await row.focus();
-  await page.keyboard.press('Shift+Tab');
-  await expect(row).not.toBeFocused();
-  await expect(page.locator('.pin-row__select:focus')).toHaveCount(0);
-
   expect(consoleCapture.errors).toEqual([]);
 });
 
@@ -281,7 +268,7 @@ test('F2 switches to Pins and focuses/re-focuses the inline rename field', async
   await showInspectorTab(page, 'document');
   await page.keyboard.press('F2');
   await expect(page.getByTestId('pins-tab')).toHaveAttribute('aria-selected', 'true');
-  const input = page.getByTestId('pin-row-name-input-pin-1');
+  const input = page.getByTestId('pin-name-input-pin-1');
   await expect(input).toBeVisible();
   await expect(input).toBeFocused();
   await expect(input).toHaveValue('Pin 1');
@@ -295,7 +282,7 @@ test('F2 switches to Pins and focuses/re-focuses the inline rename field', async
   // Escape reverts the inline rename rather than clearing the pin selection.
   await page.keyboard.press('Escape');
   await expect(input).toHaveCount(0);
-  await expect(page.getByTestId('pin-row-name-pin-1')).toHaveText('Pin 1');
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Pin 1');
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
   expect(consoleCapture.errors).toEqual([]);
 });
@@ -320,7 +307,11 @@ test('? opens grouped shortcut help, blocks global keys, and Escape restores Hel
   await expect(page.getByTestId('shortcut-help-tools')).toContainText('Select');
   await expect(page.getByTestId('shortcut-help-tools')).toContainText('Space');
   await expect(page.getByTestId('shortcut-help-pins')).toContainText('Pins');
-  await expect(page.getByTestId('shortcut-help-pins')).toContainText('Shift+Tab');
+  await expect(page.getByTestId('shortcut-help-pins')).toContainText(
+    'Select multiple pins',
+  );
+  await expect(page.getByTestId('shortcut-help-pins')).toContainText('Shift');
+  await expect(page.getByTestId('shortcut-help-pins')).toContainText('drag');
   await expect(page.getByTestId('shortcut-help-view')).toContainText('View');
   await expect(page.getByTestId('shortcut-help-history')).toContainText('History');
 

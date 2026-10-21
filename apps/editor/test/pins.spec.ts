@@ -10,6 +10,7 @@ import {
   maxTokenDelta,
   meshCenters,
   waitForPose,
+  waitForRest,
 } from './editorHelpers';
 
 /**
@@ -188,10 +189,11 @@ test('a locked pin cannot be dragged and the artwork returns to rest', async ({ 
   if (center === undefined) return;
   await addPinAt(page, center);
 
-  await page.getByTestId('pin-row-select-pin-1').click();
+  await page.getByTestId('pin-pin-1').click();
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
   await page.getByTestId('inspector-pin-fixed').check();
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-fixed', 'true');
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Fixed · 100%');
+  await expect(page.getByTestId('selected-pin-state')).toHaveText('Fixed · 100%');
 
   const before = await page.getByTestId('pin-pin-1').boundingBox();
   await dragPin(page, 'pin-pin-1', 55, -30);
@@ -221,8 +223,10 @@ test('Delete/Backspace removes the selected pin', async ({ page }) => {
   await expect(page.getByTestId('pin-pin-1')).toHaveCount(0);
   await expect(page.getByTestId('status-pins')).toHaveText('0');
   expect(await detailsText(page, 'status-selected-pin')).toBe('—');
-  await expect(page.getByTestId('pin-row-pin-1')).toHaveCount(0);
-  await expect(page.getByTestId('inspector-selected-empty')).toContainText('Select a pin');
+  await expect(page.getByTestId('selected-pin-name')).toHaveCount(0);
+  await expect(page.getByTestId('inspector-selected-empty')).toContainText(
+    'No pin selected',
+  );
   await expect(page.getByTestId('inspector-pin-delete')).toHaveCount(0);
 
   await addPinAt(page, center);
@@ -366,5 +370,180 @@ test('clicking outside the mesh is rejected with a warning', async ({ page }) =>
   await expect(page.getByTestId('pin-layer').locator('[data-testid^="pin-"]')).toHaveCount(0);
   await expect(page.getByTestId('status-message')).toContainText(/Cannot add pin|outside/i);
   await expect(page.getByTestId('status-warnings')).toHaveText(/^Warnings: [1-9]\d*$/);
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+/** Two far-apart mesh centroids, for pins that do not overlap on screen. */
+async function twoSeparatedCenters(
+  page: Page,
+): Promise<[{ x: number; y: number }, { x: number; y: number }] | null> {
+  const centers = await meshCenters(page, 20);
+  for (let index = 0; index < centers.length; index += 1) {
+    for (let other = index + 1; other < centers.length; other += 1) {
+      const a = centers[index];
+      const b = centers[other];
+      if (a === undefined || b === undefined) continue;
+      if (Math.hypot(a.x - b.x, a.y - b.y) > 80) return [a, b];
+    }
+  }
+  return null;
+}
+
+test('shift-click selects two pins and dragging one moves the group as one undo entry', async ({
+  page,
+}) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+  const original = await allPathData(page);
+
+  const centers = await twoSeparatedCenters(page);
+  expect(centers).not.toBeNull();
+  if (centers === null) return;
+  const [first, second] = centers;
+  await addPinAt(page, first, { expectPin: 'pin-pin-1' });
+  await addPinAt(page, second, { expectPin: 'pin-pin-2' });
+
+  // Adding selects the newest pin; shift-click adds the other one.
+  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'true');
+  await page.getByTestId('pin-pin-1').click({ modifiers: ['Shift'] });
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
+  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'true');
+
+  // The editor collapses single-pin fields into a group summary.
+  await expect(page.getByTestId('inspector-selected-multi')).toBeVisible();
+  await expect(page.getByTestId('selected-pins-summary')).toHaveText('2 pins selected');
+  await expect(page.getByTestId('inspector-pin-fixed')).toHaveCount(0);
+  await expect(page.getByTestId('selected-pin-name')).toHaveCount(0);
+
+  const beforeFirst = await page.getByTestId('pin-pin-1').boundingBox();
+  const beforeSecond = await page.getByTestId('pin-pin-2').boundingBox();
+  expect(beforeFirst).not.toBeNull();
+  expect(beforeSecond).not.toBeNull();
+  if (beforeFirst === null || beforeSecond === null) return;
+
+  // Shift-click leaves both pins on the tool's select path; a plain drag on an
+  // already-selected pin now drags the whole selection.
+  await page.getByTestId('tool-select').click();
+  await dragPin(page, 'pin-pin-1', 44, 26);
+  await waitForPose(page, original);
+
+  const afterFirst = await page.getByTestId('pin-pin-1').boundingBox();
+  const afterSecond = await page.getByTestId('pin-pin-2').boundingBox();
+  expect(afterFirst).not.toBeNull();
+  expect(afterSecond).not.toBeNull();
+  if (afterFirst === null || afterSecond === null) return;
+
+  // Both pins are still selected and moved by the same root/screen delta.
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
+  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'true');
+  expect(afterFirst.x - beforeFirst.x).toBeGreaterThan(20);
+  expect(afterFirst.y - beforeFirst.y).toBeGreaterThan(10);
+  expect(Math.abs(afterFirst.x - beforeFirst.x - (afterSecond.x - beforeSecond.x))).toBeLessThan(1.5);
+  expect(Math.abs(afterFirst.y - beforeFirst.y - (afterSecond.y - beforeSecond.y))).toBeLessThan(1.5);
+
+  // One drag is one history entry: a single undo restores both pins.
+  await page.getByTestId('undo-button').click();
+  await waitForRest(page, original);
+  await expect
+    .poll(async () => {
+      const box = await page.getByTestId('pin-pin-1').boundingBox();
+      return box === null ? Number.POSITIVE_INFINITY : Math.abs(box.x - beforeFirst.x);
+    })
+    .toBeLessThan(1);
+  await expect
+    .poll(async () => {
+      const box = await page.getByTestId('pin-pin-2').boundingBox();
+      return box === null ? Number.POSITIVE_INFINITY : Math.abs(box.x - beforeSecond.x);
+    })
+    .toBeLessThan(1);
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
+  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'true');
+
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+test('cancelling a group drag keeps the original primary selected pin', async ({ page }) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+
+  const centers = await twoSeparatedCenters(page);
+  expect(centers).not.toBeNull();
+  if (centers === null) return;
+  const [first, second] = centers;
+  await addPinAt(page, first, { expectPin: 'pin-pin-1' });
+  await addPinAt(page, second, { expectPin: 'pin-pin-2' });
+
+  // Make pin 1 primary while both are selected, then drag the secondary pin.
+  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'true');
+  await page.getByTestId('pin-pin-1').click({ modifiers: ['Shift'] });
+  const box = await page.getByTestId('pin-pin-2').boundingBox();
+  expect(box).not.toBeNull();
+  if (box === null) return;
+  const startX = box.x + box.width / 2;
+  const startY = box.y + box.height / 2;
+  await page.getByTestId('tool-select').click();
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 28, startY + 16, { steps: 3 });
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+
+  // Escape restores the whole selection, including its original primary. L acts
+  // on that primary, so pin 1 must lock rather than the dragged pin 2.
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
+  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'true');
+  await page.keyboard.press('l');
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-fixed', 'true');
+  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-fixed', 'false');
+
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+test('shift-drag on empty canvas draws a marquee and selects the enclosed pins', async ({
+  page,
+}) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+
+  const centers = await twoSeparatedCenters(page);
+  expect(centers).not.toBeNull();
+  if (centers === null) return;
+  const [first, second] = centers;
+  await addPinAt(page, first, { expectPin: 'pin-pin-1' });
+  await addPinAt(page, second, { expectPin: 'pin-pin-2' });
+
+  // Clear the newest pin's selection and return to Select.
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'false');
+  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'false');
+  await expect(page.getByTestId('inspector-selected-empty')).toContainText(
+    'No pin selected',
+  );
+
+  const box1 = await page.getByTestId('pin-pin-1').boundingBox();
+  const box2 = await page.getByTestId('pin-pin-2').boundingBox();
+  expect(box1).not.toBeNull();
+  expect(box2).not.toBeNull();
+  if (box1 === null || box2 === null) return;
+  const left = Math.min(box1.x, box2.x);
+  const top = Math.min(box1.y, box2.y);
+  const right = Math.max(box1.x + box1.width, box2.x + box2.width);
+  const bottom = Math.max(box1.y + box1.height, box2.y + box2.height);
+
+  await page.keyboard.down('Shift');
+  await page.mouse.move(left - 40, top - 40);
+  await page.mouse.down();
+  await page.mouse.move(right + 40, bottom + 40, { steps: 6 });
+  await expect(page.getByTestId('selection-marquee')).toBeVisible();
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+
+  await expect(page.getByTestId('selection-marquee')).toHaveCount(0);
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
+  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'true');
+  await expect(page.getByTestId('selected-pins-summary')).toHaveText('2 pins selected');
+
   expect(consoleCapture.errors).toEqual([]);
 });

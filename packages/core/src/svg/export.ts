@@ -5,8 +5,11 @@
  * a re-authoring of it. A deep copy is made, the `d` attribute of each rendered
  * `<path>` is replaced with the task-15 adaptive reconstruction, and everything
  * else — element order, groups, nested `<svg>` elements, transforms, styles,
- * classes, fill/clip rules, filters/masks/clip paths, unsupported safe content,
- * and the root `viewBox`/`width`/`height` — is left byte-for-byte in the clone.
+ * classes, fill/clip rules, filters/masks/clip paths, and unsupported safe
+ * content — is left byte-for-byte in the clone. The root `viewBox`, `width`, and
+ * `height` are preserved when the deformation stays inside the source viewport;
+ * otherwise they expand to the deformed content bounds so export never crops a
+ * wider or taller pose.
  *
  * Paths inside definition-only containers (`defs`, `clipPath`, `mask`, `filter`,
  * `pattern`, `marker`, `symbol`, `foreignObject`) are preserved but not deformed:
@@ -25,9 +28,17 @@
 
 import type { Document, Element } from '@xmldom/xmldom';
 
+import { applyToPoint } from '../geometry/affine.js';
+import {
+  cubicBoundingBox,
+  quadraticBoundingBox,
+  type Bounds,
+} from '../geometry/bezier.js';
+import { parsePathData } from '../geometry/pathData.js';
+import type { Vec2 } from '../geometry/point.js';
 import type { DeformationField } from '../session/field.js';
 import type { Warning } from '../types.js';
-import type { ParsedSvg } from './document.js';
+import type { ParsedSvg, PathElementRecord } from './document.js';
 import { parseSvg } from './document.js';
 import {
   computeDeformedPathData,
@@ -36,6 +47,7 @@ import {
   RECONSTRUCT_DEFAULT_PRECISION,
   type ReconstructOptions,
 } from './reconstruct.js';
+import { parseSvgLength } from './units.js';
 import {
   allElements,
   elementName,
@@ -298,6 +310,156 @@ function assertNoIntroducedRaster(outputRoot: Element, sourceRoot: Element): voi
   }
 }
 
+function mergeBounds(target: Bounds | null, source: Bounds): Bounds {
+  if (target === null) return { ...source };
+  return {
+    minX: Math.min(target.minX, source.minX),
+    minY: Math.min(target.minY, source.minY),
+    maxX: Math.max(target.maxX, source.maxX),
+    maxY: Math.max(target.maxY, source.maxY),
+  };
+}
+
+/** Deformed path bounds in root viewBox space (including curve extrema). */
+function deformedRootBounds(
+  record: PathElementRecord,
+  pathData: string,
+): Bounds | null {
+  const path = parsePathData(pathData);
+  let bounds: Bounds | null = null;
+
+  const includePoint = (point: Vec2): void => {
+    const root = applyToPoint(record.ctm, point);
+    if (!Number.isFinite(root.x) || !Number.isFinite(root.y)) return;
+    bounds = mergeBounds(bounds, {
+      minX: root.x,
+      minY: root.y,
+      maxX: root.x,
+      maxY: root.y,
+    });
+  };
+
+  for (const subpath of path.subpaths) {
+    includePoint(subpath.move.to);
+    let current = subpath.move.to;
+
+    for (const segment of subpath.segments) {
+      switch (segment.type) {
+        case 'L':
+          includePoint(segment.to);
+          break;
+        case 'C':
+          bounds = mergeBounds(
+            bounds,
+            cubicBoundingBox({
+              p0: applyToPoint(record.ctm, current),
+              p1: applyToPoint(record.ctm, segment.control1),
+              p2: applyToPoint(record.ctm, segment.control2),
+              p3: applyToPoint(record.ctm, segment.to),
+            }),
+          );
+          break;
+        case 'Q':
+          bounds = mergeBounds(
+            bounds,
+            quadraticBoundingBox({
+              p0: applyToPoint(record.ctm, current),
+              p1: applyToPoint(record.ctm, segment.control),
+              p2: applyToPoint(record.ctm, segment.to),
+            }),
+          );
+          break;
+      }
+      current = segment.to;
+    }
+  }
+
+  return bounds;
+}
+
+const NUMBER = '[+-]?(?:(?:\\d+\\.?\\d*)|(?:\\.\\d+))(?:[eE][+-]?\\d+)?';
+const LENGTH = new RegExp(`^(\\s*)(${NUMBER})(\\s*)([a-zA-Z%]*)(\\s*)$`);
+const SCALABLE_LENGTH_UNITS = new Set(['', 'px', 'in', 'cm', 'mm', 'q', 'pt', 'pc']);
+
+function formatViewBoxNumber(value: number): string {
+  // Preserve the exact double rather than rounding, so an expanded viewBox can
+  // never crop by a fraction of a unit due to decimal shortening.
+  return String(Object.is(value, -0) ? 0 : value);
+}
+
+function scaleLengthAttribute(value: string | null, factor: number): string | null {
+  if (value === null) return null;
+  const match = LENGTH.exec(value);
+  if (match === null) return null;
+  const unit = (match[4] ?? '').toLowerCase();
+  if (!SCALABLE_LENGTH_UNITS.has(unit)) return null;
+  const number = Number(match[2]);
+  if (!Number.isFinite(number)) return null;
+  return `${match[1] ?? ''}${formatViewBoxNumber(number * factor)}${match[4] ?? ''}${
+    match[5] ?? ''
+  }`;
+}
+
+/**
+ * The source viewport. A missing/invalid viewBox can still be resolved from
+ * numeric root width/height, which is the same coordinate space in that case.
+ */
+function sourceViewport(root: Element, viewBox: ParsedSvg['viewBox']) {
+  if (viewBox !== null) return viewBox;
+  const width = parseSvgLength(root.getAttribute('width'));
+  const height = parseSvgLength(root.getAttribute('height'));
+  if (width === null || height === null || width <= 0 || height <= 0) return null;
+  return { x: 0, y: 0, width, height };
+}
+
+/** Expand the root viewport when non-identity deformation leaves it. */
+function expandRootViewport(
+  root: Element,
+  originalViewBox: NonNullable<ParsedSvg['viewBox']>,
+  contentBounds: Bounds,
+): void {
+  const originalMaxX = originalViewBox.x + originalViewBox.width;
+  const originalMaxY = originalViewBox.y + originalViewBox.height;
+  const outside =
+    contentBounds.minX < originalViewBox.x ||
+    contentBounds.minY < originalViewBox.y ||
+    contentBounds.maxX > originalMaxX ||
+    contentBounds.maxY > originalMaxY;
+  if (!outside) return;
+
+  const minX = Math.min(originalViewBox.x, contentBounds.minX);
+  const minY = Math.min(originalViewBox.y, contentBounds.minY);
+  const maxX = Math.max(originalMaxX, contentBounds.maxX);
+  const maxY = Math.max(originalMaxY, contentBounds.maxY);
+  const width = maxX - minX;
+  const height = maxY - minY;
+  if (
+    ![minX, minY, width, height].every(Number.isFinite) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    throw new RangeError(
+      'Export produced non-finite or empty root viewport bounds; the deformation field may be invalid.',
+    );
+  }
+
+  root.setAttribute(
+    'viewBox',
+    [minX, minY, width, height].map(formatViewBoxNumber).join(' '),
+  );
+
+  const widthAttribute = scaleLengthAttribute(
+    root.getAttribute('width'),
+    width / originalViewBox.width,
+  );
+  if (widthAttribute !== null) root.setAttribute('width', widthAttribute);
+  const heightAttribute = scaleLengthAttribute(
+    root.getAttribute('height'),
+    height / originalViewBox.height,
+  );
+  if (heightAttribute !== null) root.setAttribute('height', heightAttribute);
+}
+
 function sumSubpaths(parsed: ParsedSvg): number {
   return parsed.paths.reduce(
     (count, record) =>
@@ -373,7 +535,8 @@ function validateExportOutput(svgText: string, source: ParsedSvg): void {
  * For a non-identity field, each rendered `<path>` record is deformed in root
  * viewBox space, inverse-mapped back to local space by task 15, and only its
  * `d` attribute is replaced in a deep copy of the sanitized document. Definition
- * paths and unsupported safe content stay exactly as they were.
+ * paths and unsupported safe content stay exactly as they were. The root
+ * viewport is widened/tallened only when the posed geometry leaves it.
  *
  * An identity field returns `parsed.svgText` unchanged and reports only
  * unsupported-content warnings (never a warning for a supported path).
@@ -415,6 +578,7 @@ export function exportSvg(
 
   const sourcePathIndex = elementIndexMap(sourcePaths);
   const reconstruct = reconstructOptions(resolved);
+  let contentBounds: Bounds | null = null;
 
   for (const record of parsed.paths) {
     if (isInsideNonRenderedContainer(record.element, parsed.root)) continue;
@@ -435,7 +599,15 @@ export function exportSvg(
       );
     }
 
-    target.setAttribute('d', computeDeformedPathData(record, field, reconstruct));
+    const pathData = computeDeformedPathData(record, field, reconstruct);
+    target.setAttribute('d', pathData);
+    const bounds = deformedRootBounds(record, pathData);
+    if (bounds !== null) contentBounds = mergeBounds(contentBounds, bounds);
+  }
+
+  const viewport = sourceViewport(outputRoot, parsed.viewBox);
+  if (viewport !== null && contentBounds !== null) {
+    expandRootViewport(outputRoot, viewport, contentBounds);
   }
 
   const svg = serializeXmlDocument(outputDocument);

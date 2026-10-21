@@ -3,8 +3,9 @@ import type { ImportedArtwork } from '../state/editorState';
 /**
  * Insert the DOMPurify-cleaned SVG as a nested `<svg>` inside the editor-owned
  * artboard SVG. The nested root keeps its own viewBox/contents, while width,
- * height, x, and y are set to the working viewBox so it maps 1:1 onto the page
- * rectangle and the mesh overlay's user coordinates.
+ * height, x, and y are set to the working viewBox so it maps 1:1 onto the mesh
+ * overlay's user coordinates. Overflow is forced visible so deformed geometry
+ * can leave the source viewport instead of being clipped at the old page edge.
  *
  * This changes rendering attributes on an imported clone only. `canonicalSource`
  * and the original file are never mutated.
@@ -36,7 +37,11 @@ export function mountArtwork(
   root.setAttribute('width', String(viewBox.width));
   root.setAttribute('height', String(viewBox.height));
   root.setAttribute('preserveAspectRatio', artwork.preserveAspectRatio);
-  root.setAttribute('overflow', 'hidden');
+  // The artwork viewport is still the source viewBox, but it must not clip
+  // warped paths to that original rectangle. Inline style beats any preserved
+  // `style="overflow: hidden"` from the imported document.
+  root.setAttribute('overflow', 'visible');
+  root.style.overflow = 'visible';
   root.setAttribute('data-testid', 'artwork-root');
 
   const mounted = document.importNode(root, true) as unknown as SVGSVGElement;

@@ -21,6 +21,7 @@ interface InspectorProps {
   artwork: ImportedArtwork | null;
   rig: RigEditorState | null;
   selectedPin: Pin | null;
+  selectedPinCount: number;
   warnings: EditorWarning[];
   busy: string | null;
   activeTab: InspectorTabId;
@@ -36,7 +37,6 @@ interface InspectorProps {
   onActivateAddPin: () => void;
   onDismissWarning: (id: string) => void;
   onWarningsFocusExit: () => void;
-  onSelectPin: (id: string | null) => void;
   onRenamePin: (id: string, name: string) => void;
   onSetPinFixed: (id: string, fixed: boolean) => void;
   onSetPinStrength: (id: string, strength: number) => void;
@@ -58,6 +58,7 @@ export function Inspector({
   artwork,
   rig,
   selectedPin,
+  selectedPinCount,
   warnings,
   busy,
   activeTab,
@@ -73,7 +74,6 @@ export function Inspector({
   onActivateAddPin,
   onDismissWarning,
   onWarningsFocusExit,
-  onSelectPin,
   onRenamePin,
   onSetPinFixed,
   onSetPinStrength,
@@ -131,10 +131,10 @@ export function Inspector({
         artwork={artwork}
         pins={pins}
         selectedPin={selectedPin}
+        selectedPinCount={selectedPinCount}
         disabled={disabled}
         editingPinId={editingPinId}
         renameRequest={renameRequest}
-        onSelectPin={onSelectPin}
         onRenamePin={onRenamePin}
         onBeginPinRename={onBeginPinRename}
         onEndPinRename={onEndPinRename}

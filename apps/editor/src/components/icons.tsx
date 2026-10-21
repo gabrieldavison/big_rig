@@ -45,8 +45,7 @@ export function SelectIcon(props: IconProps) {
 export function AddPinIcon(props: IconProps) {
   return (
     <IconBase {...props}>
-      <circle cx="10" cy="13" r="3.25" />
-      <path d="M10 3v5M7.5 5.5h5" />
+      <circle cx="10" cy="10" r="5.5" />
     </IconBase>
   );
 }

@@ -272,7 +272,8 @@ reconstruction, so they agree.
 reconstruction above, inverse-maps with each record's CTM, and sets only `d`. It preserves:
 
 - element order, groups, transforms, and nested `<svg>`;
-- root `viewBox`, `width`, and `height`;
+- root `viewBox`, `width`, and `height` (preserved when the pose fits; expanded to the
+  deformed content bounds when it does not so export never crops a wider/taller pose);
 - styles, classes, fill rules, clip rules, filters, masks, and comments;
 - unsupported safe content (text, images, filters, masks, clip paths, `<use>`, sanitized
   `foreignObject`) with one `unsupported-content` warning per kind.

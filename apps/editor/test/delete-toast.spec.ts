@@ -71,8 +71,8 @@ test('inspector delete shows the named toast; toast Undo restores the pin', asyn
   await addPinAt(page, center, { expectPin: 'pin-pin-1' });
 
   // Rename first so the toast proves it captured the name before deletion.
-  await page.getByTestId('pin-row-name-pin-1').dblclick();
-  const nameInput = page.getByTestId('pin-row-name-input-pin-1');
+  await page.getByTestId('selected-pin-name').dblclick();
+  const nameInput = page.getByTestId('pin-name-input-pin-1');
   await expect(nameInput).toBeFocused();
   await nameInput.fill('Wrist');
   await nameInput.press('Enter');
@@ -91,15 +91,16 @@ test('inspector delete shows the named toast; toast Undo restores the pin', asyn
   await page.getByTestId('toast-undo').click();
   await expect(toast).toHaveCount(0);
   await expect(page.getByTestId('pin-pin-1')).toBeVisible();
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Wrist');
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Wrist');
 
   // The toast Undo used the same history stack as the toolbar: the next undo
   // reverts the rename, and redo re-applies it with the pin still present.
   await page.getByTestId('undo-button').click();
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Pin 1');
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Pin 1');
   await expect(page.getByTestId('pin-pin-1')).toBeVisible();
   await page.getByTestId('redo-button').click();
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Wrist');
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Wrist');
   await expect(page.getByTestId('pin-pin-1')).toBeVisible();
   await expect(page.getByTestId('delete-toast')).toHaveCount(0);
 
@@ -254,7 +255,7 @@ test('selection change after deletion dismisses the approved toast guard', async
   await expect(toast).toBeVisible();
   await expect(page.getByTestId('pin-pin-2')).toHaveCount(0);
 
-  await page.getByTestId('pin-row-select-pin-1').click();
+  await page.getByTestId('pin-pin-1').click();
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
   await expect(toast).toHaveCount(0);
 

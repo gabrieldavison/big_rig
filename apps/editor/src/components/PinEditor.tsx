@@ -16,10 +16,90 @@ function parseDraft(raw: string): number | null {
 const FIXED_POSITION_REASON =
   'Fixed pins are locked at rest. Unlock the pin to edit its position.';
 
+function pinStateLabel(pin: Pin): string {
+  return `${pin.fixed ? 'Fixed' : 'Movable'} · ${Math.round(pin.strength * 100)}%`;
+}
+
+interface PinNameInputProps {
+  pinId: string;
+  name: string;
+  renameRequest: number;
+  onCommit: (name: string) => void;
+  onExit: () => void;
+}
+
+/**
+ * Inline pin-name field.
+ *
+ * The component is mounted per edit session (keyed by pin id) and focused on
+ * mount. `renameRequest` bumps re-focus an already editing field without
+ * discarding the draft. Exactly one terminal event commits: `Enter` and blur
+ * commit, `Escape` reverts; the first terminal event wins so an unmount-related
+ * blur cannot produce a second history entry.
+ */
+function PinNameInput({
+  pinId,
+  name,
+  renameRequest,
+  onCommit,
+  onExit,
+}: PinNameInputProps) {
+  const [draft, setDraft] = useState(name);
+  const finished = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (input === null) return;
+    input.focus();
+    input.select();
+  }, [renameRequest]);
+
+  const finish = (commit: boolean): void => {
+    if (finished.current) return;
+    finished.current = true;
+    const trimmed = draft.trim();
+    // Empty/whitespace names are rejected: the stored name is left untouched.
+    if (commit && trimmed !== '') onCommit(trimmed);
+    onExit();
+  };
+
+  return (
+    <input
+      ref={inputRef}
+      className="text-input pin-editor__input"
+      type="text"
+      value={draft}
+      onChange={(event) => setDraft(event.currentTarget.value)}
+      onBlur={() => finish(true)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          finish(true);
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          finish(false);
+        }
+      }}
+      autoComplete="off"
+      spellCheck={false}
+      data-testid={`pin-name-input-${pinId}`}
+      aria-label="Pin name"
+    />
+  );
+}
+
 export interface PinEditorProps {
   pin: Pin | null;
+  /** Number of selected pins; drives the empty, single, and multi states. */
+  selectedPinCount: number;
   disabled: boolean;
+  editingPinId: string | null;
+  renameRequest: number;
+  /** Begin/restart the inline rename for a pin. */
   onRename: (id: string) => void;
+  onRenamePin: (id: string, name: string) => void;
+  onEndPinRename: () => void;
   onSetFixed: (id: string, fixed: boolean) => void;
   onSetStrength: (id: string, strength: number) => void;
   onBeginStrengthEdit: (id: string) => void;
@@ -29,16 +109,23 @@ export interface PinEditorProps {
 }
 
 /**
- * Selected-pin editor. Strength has a synchronized slider and numeric field;
- * movable pins also get editable root-space X/Y fields. Numeric fields commit
- * once on Enter/blur, revert on Escape or invalid input, and never overwrite an
- * in-progress draft with store updates (drag/nudge updates the display while a
- * field is not focused).
+ * Selected-pin editor. With exactly one selected pin it edits name, locked
+ * state, strength, and position. With several selected pins it shows a concise
+ * group summary instead of single-pin fields. Strength has a synchronized
+ * slider and numeric field; movable pins also get editable root-space X/Y
+ * fields. Numeric fields commit once on Enter/blur, revert on Escape or invalid
+ * input, and never overwrite an in-progress draft with store updates
+ * (drag/nudge updates the display while a field is not focused).
  */
 export function PinEditor({
   pin,
+  selectedPinCount,
   disabled,
+  editingPinId,
+  renameRequest,
   onRename,
+  onRenamePin,
+  onEndPinRename,
   onSetFixed,
   onSetStrength,
   onBeginStrengthEdit,
@@ -121,6 +208,7 @@ export function PinEditor({
 
   const positionDisabled = disabled || pin?.fixed === true;
   const positionReason = pin?.fixed === true ? FIXED_POSITION_REASON : undefined;
+  const editing = pin !== null && editingPinId === pin.id;
 
   return (
     <section
@@ -130,22 +218,48 @@ export function PinEditor({
       <h3 className="panel__subheading" id="inspector-selected-heading">
         Selected pin
       </h3>
-      {pin === null ? (
-        <div className="panel__empty" data-testid="inspector-selected-empty">
-          <p className="panel__hint">Select a pin</p>
-          <p className="panel__hint">
-            Select a pin in the list or on the artwork to edit its locked state, strength, and
-            position.
-          </p>
-        </div>
+      {pin === null || selectedPinCount > 1 ? (
+        selectedPinCount > 1 ? (
+          <div className="panel__empty" data-testid="inspector-selected-multi">
+            <p data-testid="selected-pins-summary">{selectedPinCount} pins selected</p>
+            <p className="panel__hint">
+              Dragging any selected pin moves the group; fixed pins stay locked at rest.
+            </p>
+          </div>
+        ) : (
+          <div className="panel__empty" data-testid="inspector-selected-empty">
+            <p className="panel__hint">No pin selected</p>
+            <p className="panel__hint">
+              Select a pin on the canvas to edit its locked state, strength, and position.
+            </p>
+          </div>
+        )
       ) : (
         <>
           <div className="pin-editor__heading">
             <p className="pin-editor__title" data-testid="selected-pin-heading">
-              <span className="pin-editor__name" title={pin.name}>
-                {pin.name}
+              {editing ? (
+                <PinNameInput
+                  key={pin.id}
+                  pinId={pin.id}
+                  name={pin.name}
+                  renameRequest={renameRequest}
+                  onCommit={(name) => onRenamePin(pin.id, name)}
+                  onExit={onEndPinRename}
+                />
+              ) : (
+                <span
+                  className="pin-editor__name"
+                  data-testid="selected-pin-name"
+                  title={pin.name}
+                  onDoubleClick={() => onRename(pin.id)}
+                >
+                  {pin.name}
+                </span>
+              )}
+              <span className="pin-editor__state" data-testid="selected-pin-state">
+                {pinStateLabel(pin)}
               </span>
-              <span className="pin-editor__state">{pin.fixed ? 'Fixed' : 'Movable'}</span>
             </p>
             <button
               type="button"
@@ -153,7 +267,7 @@ export function PinEditor({
               onClick={() => onRename(pin.id)}
               data-testid="pin-rename"
               aria-label={`Rename ${pin.name}`}
-              title={`Rename ${pin.name} in the pin list`}
+              title="Rename the selected pin"
             >
               Rename
             </button>

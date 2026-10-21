@@ -94,7 +94,21 @@ async function compareInBrowser(
         }
       }
 
-      const first = await rasterize(preview);
+      // Export may expand the root viewport to avoid cropping. Copy that
+      // viewport onto the preview so this comparison measures geometry, not
+      // framing differences.
+      const previewDocument = new DOMParser().parseFromString(preview, 'image/svg+xml');
+      const exportDocument = new DOMParser().parseFromString(exported, 'image/svg+xml');
+      const previewRoot = previewDocument.documentElement;
+      const exportRoot = exportDocument.documentElement;
+      for (const name of ['viewBox', 'width', 'height', 'preserveAspectRatio']) {
+        const value = exportRoot.getAttribute(name);
+        if (value === null) previewRoot.removeAttribute(name);
+        else previewRoot.setAttribute(name, value);
+      }
+      const alignedPreview = new XMLSerializer().serializeToString(previewDocument);
+
+      const first = await rasterize(alignedPreview);
       const second = await rasterize(exported);
       let changedPixels = 0;
       let maxChannelDelta = 0;

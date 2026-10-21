@@ -37,7 +37,9 @@ function shortcutGroups(modifier: string): readonly ShortcutGroup[] {
       id: 'pins',
       title: 'Pins',
       items: [
-        { action: 'Cycle pins', keys: ['Tab', 'Shift+Tab'] },
+        { action: 'Add or remove pin from selection', keys: ['Shift', 'Ctrl', '⌘', 'click'] },
+        { action: 'Select multiple pins (marquee)', keys: ['Shift', 'drag'] },
+        { action: 'Select focused pin', keys: ['Enter', 'Space'] },
         { action: 'Rename pin', keys: ['F2'] },
         { action: 'Nudge 1 unit', keys: ['Arrow keys'] },
         { action: 'Nudge 5 units', keys: ['Shift+Arrow keys'] },

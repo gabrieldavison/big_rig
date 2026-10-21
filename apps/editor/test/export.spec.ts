@@ -60,7 +60,6 @@ test('Export SVG downloads a valid deformed vector document after moving a pin',
 
   const svg = readFileSync(downloadPath, 'utf8');
   expect(svg).toMatch(/^<svg\b/);
-  expect(svg).toMatch(/viewBox="11\.969478988647461 -0\.8742710113525392 /);
   expect((svg.match(/<path\b/g) ?? []).length).toBe(8);
   expect(svg).not.toMatch(/<script\b/i);
   expect(svg).not.toMatch(/<image\b/i);
@@ -90,9 +89,24 @@ test('Export SVG downloads a valid deformed vector document after moving a pin',
   expect(browser.imageCount).toBe(0);
   expect(browser.firstPathData).toContain('M');
   expect(browser.firstPathData).not.toMatch(/NaN|Infinity/);
-  expect(browser.viewBox).toBe(
-    '11.969478988647461 -0.8742710113525392 55.97249526977539 81.67250747680664',
-  );
+  // The pose leaves the source viewport, so export must expand it rather than
+  // cropping. The original source box remains fully contained.
+  expect(browser.viewBox).not.toBeNull();
+  const viewBox = (browser.viewBox ?? '').trim().split(/\s+/).map(Number);
+  expect(viewBox).toHaveLength(4);
+  expect(viewBox.every((value) => Number.isFinite(value))).toBe(true);
+  const [x = 0, y = 0, width = 0, height = 0] = viewBox;
+  const sourceViewBox = [
+    11.969478988647461,
+    -0.8742710113525392,
+    55.97249526977539,
+    81.67250747680664,
+  ] as const;
+  expect(x).toBeLessThanOrEqual(sourceViewBox[0]);
+  expect(y).toBeLessThanOrEqual(sourceViewBox[1]);
+  expect(x + width).toBeGreaterThanOrEqual(sourceViewBox[0] + sourceViewBox[2]);
+  expect(y + height).toBeGreaterThanOrEqual(sourceViewBox[1] + sourceViewBox[3]);
+  expect(width > sourceViewBox[2] + 1 || height > sourceViewBox[3] + 1).toBe(true);
 
   await expect(page.getByTestId('status-message')).toContainText(/Exported ink-gesture-deformed\.svg/);
   expect(consoleCapture.errors).toEqual([]);

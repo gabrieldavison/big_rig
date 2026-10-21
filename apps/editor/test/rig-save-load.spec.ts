@@ -384,7 +384,7 @@ test('a mismatched SVG requires explicit confirmation and never applies silently
   // The rig's stored pin position is restored even though the artwork differs.
   await expect(page.getByTestId('status-pins')).toHaveText('1');
   await showInspectorTab(page, 'pins');
-  await page.getByTestId('pin-row-select-pin-1').click();
+  await page.getByTestId('pin-pin-1').click();
   const [pinX, pinY] = savedPinPosition ?? [0, 0];
   const format = (value: number): string => Number(value.toFixed(3)).toString();
   await expect(page.getByTestId('inspector-pin-x')).toHaveValue(format(pinX));

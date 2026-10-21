@@ -125,7 +125,7 @@ export function AppHeader({
             onClick={onExport}
             disabled={!canExport || working}
             data-testid="export-svg"
-            title="Download the current pose as vector SVG; groups, transforms, styles, unsupported content, and the source viewBox are preserved"
+            title="Download the current pose as vector SVG; groups, transforms, styles, and unsupported content are preserved, and the viewport expands if the pose would otherwise be cropped"
           >
             Export SVG
           </button>

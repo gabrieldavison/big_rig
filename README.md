@@ -16,7 +16,8 @@ saved rig and posed export are included beside it.
 - a pose editor: move pins to produce one static, editable SVG pose;
 - a shape-aware warp: the rest mesh follows the ink silhouette, not its bounding box;
 - a vector pipeline: export rewrites real `<path>` data and preserves groups, transforms,
-  fill rules, compound paths, styles, unsupported content, and the root viewBox;
+  fill rules, compound paths, styles, unsupported content, and the root viewBox (expanded
+  only when the pose would otherwise be cropped);
 - a portable engine: `@big-rig/core` has no React or editor-state dependency and is used by
   both the editor and the runtime example;
 - deterministic: the same source, mesh options, pins, and pose produce the same geometry.
@@ -127,19 +128,23 @@ see [`apps/runtime-example/README.md`](apps/runtime-example/README.md).
    safe content is preserved and warns.
 3. **Pins** — Add pins by clicking the artwork. A pin is inserted into the rest mesh at the
    inverse-mapped rest position, so constraints are exact and a posed click does not jump.
-   The `Pins` tab lists every pin and edits the selected one: inline rename (double-click,
+   The `Pins` tab shows the pin count and edits the selected pin: inline rename (double-click,
    `F2`, or **Rename**; `Enter`/blur commits, `Escape` reverts, empty names are rejected),
    **Fixed (locked at rest)**, a strength slider with a synchronized numeric value (`0–1`),
-   numeric **Position X/Y** for movable pins, a rest readout, and **Delete Pin**. Selection is
-   shared between the artboard, the list, and the editor.
+   numeric **Position X/Y** for movable pins, a rest readout, and **Delete Pin**. Select pins on
+   the canvas: click selects one, `Shift`/`Ctrl`/`Cmd`+click toggles pins, and `Shift`+drag on
+   empty canvas draws a marquee that adds every pin inside it. With several selected the Pins tab
+   shows `N pins selected` instead of single-pin fields.
 4. **Document tab** — **Artwork** (file, path count, working viewBox, source-space note),
    **Mesh** (vertices, triangles, dilation/density, last rebuild, advanced settings), **Solver**
    (advanced settings, disabled while rebuilding), and **Warnings** (severity, code, message,
    per-warning **Dismiss**). The mesh-overlay toggle lives on the canvas toolbar.
-5. **Pose** — Drag movable pins. The artwork deforms live from the immutable rest mesh and the
-   status bar shows the live X/Y readout on wide layouts. Fixed pins stay at rest and cannot be
-   dragged. Arrow keys nudge by 1 unit, `Shift`+arrows by 5; `Escape` cancels a drag (restoring
-   the drag-start pose) or clears selection.
+5. **Pose** — Drag movable pins. Dragging any selected pin moves the whole selected group by the
+   same delta (fixed pins are skipped) as one undo step. The artwork deforms live from the
+   immutable rest mesh and the status bar shows the live X/Y readout on wide layouts. Fixed pins
+   stay at rest and cannot be dragged. Arrow keys nudge every selected movable pin by 1 unit,
+   `Shift`+arrows by 5; `Escape` cancels a marquee or drag (restoring the drag-start pose) or
+   clears the selection.
 6. **Delete and recover** — `Delete`/`Backspace` or **Delete Pin** removes the pin and shows an
    undo toast with the pin name. Any other edit or a document replacement dismisses the toast
    so **Undo** can never revert the wrong action; toolbar **Undo** remains available.
@@ -170,9 +175,11 @@ widths under 1024px are not a supported layout (see [Known limitations](#known-l
 | Add Pin tool (sticky) | `P` |
 | Pan tool | `H` |
 | Temporary pan | `Space` (hold, outside text fields and buttons) |
-| Cycle pin rows | `Tab` / `Shift+Tab` while focus is in a pin-row button |
-| Rename selected pin | `F2` |
-| Nudge selected pin | Arrow keys (`1` viewBox unit) |
+| Toggle pin in multi-selection | `Shift`/`Ctrl`/`Cmd` + click a pin |
+| Marquee multi-selection | `Shift` + drag on empty canvas (Select tool) |
+| Select focused pin | `Enter` / `Space` |
+| Rename selected pin | `F2` (exactly one pin selected) |
+| Nudge selected pins | Arrow keys (`1` viewBox unit) |
 | Nudge ×5 | `Shift` + Arrow keys |
 | Delete selected pin | `Delete` / `Backspace` |
 | Lock / unlock selected pin | `L` |
@@ -186,11 +193,11 @@ widths under 1024px are not a supported layout (see [Known limitations](#known-l
 | Keyboard-shortcut help | `?` |
 
 Shortcuts are supplementary and are listed in the **Help** dialog, not permanently in the shell.
-`Tab` pin cycling is scoped to focus already in the pin list. With two or more pins it selects
-the adjacent row, but cycling stops at the list ends: at the first row `Shift+Tab` and at the
-last row `Tab` fall through to the browser, so focus leaves the pin list and reaches the tab
-list or the selected-pin editor. Focus is never wrapped or trapped, native Tab navigation still
-reaches the inspector fields and dialogs, and the inline rename field is never hijacked. Global
+Selection lives on the canvas: there is no pin row list, but native `Tab` navigation still
+reaches each pin, then the tab list, inspector fields, and dialogs without interception.
+`Enter`/`Space` selects the focused pin, `Shift`/`Ctrl`/`Cmd`+click toggles a pin in the
+selection, and `Shift`+drag on empty canvas with the Select tool draws a marquee.
+Focus is never wrapped or trapped, and the inline rename field is never hijacked. Global
 shortcuts are suppressed while typing in an input, textarea, select, or contenteditable element,
 and while a dialog or popover is open. Wheel/trackpad zoom is supported; the canvas toolbar also
 provides Fit/100% controls.

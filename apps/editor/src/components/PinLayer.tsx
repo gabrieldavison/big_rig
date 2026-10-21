@@ -1,4 +1,7 @@
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  PointerEvent as ReactPointerEvent,
+} from 'react';
 
 import type { Pin } from '@big-rig/core';
 
@@ -8,7 +11,8 @@ export const PIN_HIT_RADIUS_PX = 13;
 
 interface PinLayerProps {
   pins: readonly Pin[];
-  selectedPinId: string | null;
+  /** Every selected pin id (multi-selection aware). */
+  selectedPinIds: readonly string[];
   /** Current screen pixels per root viewBox unit. */
   zoom: number;
   /** False in pan mode so the layer does not steal background drags. */
@@ -17,6 +21,7 @@ interface PinLayerProps {
   onPinPointerDown(event: ReactPointerEvent<SVGGElement>, pin: Pin): void;
   onPinPointerMove(event: ReactPointerEvent<SVGGElement>, pin: Pin): void;
   onPinPointerEnd(event: ReactPointerEvent<SVGGElement>, pin: Pin): void;
+  onPinKeyDown(event: ReactKeyboardEvent<SVGGElement>, pin: Pin): void;
 }
 
 /**
@@ -25,18 +30,19 @@ interface PinLayerProps {
  * Radii are divided by the viewport zoom so the targets stay the same visual
  * size at every zoom level; strokes also use `vector-effect: non-scaling-stroke`.
  * Movable pins are circles/target rings, fixed pins are squares with a cross so
- * state is conveyed by shape as well as color. The selected pin gets an outer
+ * state is conveyed by shape as well as color. Every selected pin gets an outer
  * focus ring and `data-pin-selected`.
  */
 export function PinLayer({
   pins,
-  selectedPinId,
+  selectedPinIds,
   zoom,
   interactive,
   draggingPinId,
   onPinPointerDown,
   onPinPointerMove,
   onPinPointerEnd,
+  onPinKeyDown,
 }: PinLayerProps) {
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const radius = PIN_RADIUS_PX / safeZoom;
@@ -52,7 +58,7 @@ export function PinLayer({
       style={{ pointerEvents: interactive ? 'auto' : 'none' }}
     >
       {pins.map((pin) => {
-        const selected = pin.id === selectedPinId;
+        const selected = selectedPinIds.includes(pin.id);
         const dragging = pin.id === draggingPinId;
         const className = [
           'pin',
@@ -73,8 +79,10 @@ export function PinLayer({
             data-pin-selected={selected}
             transform={`translate(${pin.position.x} ${pin.position.y})`}
             role="button"
+            tabIndex={0}
             aria-label={`${pin.name} (${pin.fixed ? 'fixed' : 'movable'})`}
             aria-pressed={selected}
+            onKeyDown={(event) => onPinKeyDown(event, pin)}
             onPointerDown={(event) => onPinPointerDown(event, pin)}
             onPointerMove={(event) => onPinPointerMove(event, pin)}
             onPointerUp={(event) => onPinPointerEnd(event, pin)}

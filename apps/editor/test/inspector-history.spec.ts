@@ -18,6 +18,37 @@ import {
   waitForRest,
 } from './editorHelpers';
 
+test('inline rename commits when the selection moves to another pin', async ({ page }) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+
+  const [first, second] = await meshCenters(page, 2);
+  expect(first).toBeDefined();
+  expect(second).toBeDefined();
+  if (first === undefined || second === undefined) return;
+  await addPinAt(page, first, { expectPin: 'pin-pin-1' });
+  await addPinAt(page, second, { expectPin: 'pin-pin-2' });
+
+  // Pin 2 is selected. Start a rename and switch selection without pressing
+  // Enter: the selection change must blur/commit instead of dropping the draft.
+  await page.getByTestId('selected-pin-name').dblclick();
+  const input = page.getByTestId('pin-name-input-pin-2');
+  await expect(input).toBeFocused();
+  await input.fill('Committed');
+  await page.getByTestId('pin-pin-1').click();
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Pin 1');
+  await page.getByTestId('pin-pin-2').click();
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Committed');
+
+  // The commit is one history entry routed through the normal rename action.
+  await page.getByTestId('undo-button').click();
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Pin 2');
+  await page.getByTestId('redo-button').click();
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Committed');
+
+  expect(consoleCapture.errors).toEqual([]);
+});
+
 test('inspector pin list renames, locks, changes strength and deletes with undo/redo', async ({
   page,
 }) => {
@@ -29,75 +60,74 @@ test('inspector pin list renames, locks, changes strength and deletes with undo/
   if (center === undefined) return;
   await addPinAt(page, center, { expectPin: 'pin-pin-1' });
 
-  const row = page.getByTestId('pin-row-pin-1');
-  const nameInput = page.getByTestId('pin-row-name-input-pin-1');
-  await expect(row).toContainText('Pin 1');
-  await expect(row).toContainText('Movable · 100%');
-  await expect(page.getByTestId('pin-row-select-pin-1')).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
+  const name = page.getByTestId('selected-pin-name');
+  const state = page.getByTestId('selected-pin-state');
+  const nameInput = page.getByTestId('pin-name-input-pin-1');
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
+  await expect(name).toHaveText('Pin 1');
+  await expect(state).toHaveText('Movable · 100%');
 
-  // Inline rename via double-clicking the name.
-  await page.getByTestId('pin-row-name-pin-1').dblclick();
+  // Inline rename via double-clicking the selected pin's name.
+  await name.dblclick();
   await expect(nameInput).toBeFocused();
   await nameInput.fill('Wrist');
   await page.keyboard.press('Enter');
   await expect(nameInput).toHaveCount(0);
-  await expect(row).toContainText('Wrist');
+  await expect(name).toHaveText('Wrist');
   expect(await detailsText(page, 'status-selected-pin')).toBe('Wrist');
 
   // Exactly one history entry per committed rename.
   await page.getByTestId('undo-button').click();
-  await expect(row).toContainText('Pin 1');
+  await expect(name).toHaveText('Pin 1');
   expect(await detailsText(page, 'status-selected-pin')).toBe('Pin 1');
   await page.getByTestId('redo-button').click();
-  await expect(row).toContainText('Wrist');
+  await expect(name).toHaveText('Wrist');
 
   // Escape reverts the draft and exits the field without a history entry.
-  await page.getByTestId('pin-row-name-pin-1').dblclick();
+  await name.dblclick();
   await expect(nameInput).toBeFocused();
   await nameInput.fill('Discarded');
   await page.keyboard.press('Escape');
   await expect(nameInput).toHaveCount(0);
-  await expect(row).toContainText('Wrist');
+  await expect(name).toHaveText('Wrist');
 
   // Empty and whitespace-only names are rejected.
-  await page.getByTestId('pin-row-name-pin-1').dblclick();
+  await name.dblclick();
   await expect(nameInput).toBeFocused();
   await nameInput.fill('   ');
   await page.keyboard.press('Enter');
   await expect(nameInput).toHaveCount(0);
-  await expect(row).toContainText('Wrist');
+  await expect(name).toHaveText('Wrist');
 
   // Neither cancelled edit added an entry: undo still returns to the first name.
   await page.getByTestId('undo-button').click();
-  await expect(row).toContainText('Pin 1');
+  await expect(name).toHaveText('Pin 1');
   await page.getByTestId('redo-button').click();
-  await expect(row).toContainText('Wrist');
+  await expect(name).toHaveText('Wrist');
 
   // The editor Rename action selects the pin and focuses the inline field.
   await page.getByTestId('pin-rename').click();
   await expect(nameInput).toBeFocused();
   await nameInput.fill('Finger');
   await page.keyboard.press('Enter');
-  await expect(row).toContainText('Finger');
+  await expect(name).toHaveText('Finger');
   expect(await detailsText(page, 'status-selected-pin')).toBe('Finger');
   await page.getByTestId('undo-button').click();
-  await expect(row).toContainText('Wrist');
+  await expect(name).toHaveText('Wrist');
   await page.getByTestId('redo-button').click();
-  await expect(row).toContainText('Finger');
+  await expect(name).toHaveText('Finger');
 
-  // Lock from the selected-pin editor after selecting the row.
-  await page.getByTestId('pin-row-select-pin-1').click();
+  // Lock the selected pin from the editor.
+  await page.getByTestId('pin-pin-1').click();
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
   await page.getByTestId('inspector-pin-fixed').check();
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-fixed', 'true');
-  await expect(row).toContainText('Fixed · 100%');
+  await expect(state).toHaveText('Fixed · 100%');
   await expect(page.getByTestId('selected-pin-heading')).toContainText('Fixed');
 
   await page.getByTestId('undo-button').click();
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-fixed', 'false');
-  await expect(row).toContainText('Movable · 100%');
+  await expect(state).toHaveText('Movable · 100%');
   await page.getByTestId('redo-button').click();
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-fixed', 'true');
 
@@ -106,7 +136,7 @@ test('inspector pin list renames, locks, changes strength and deletes with undo/
   await setRangeValue(page, 'inspector-pin-strength', 0.35);
   await expect(strengthInput).toHaveValue('0.35');
   await expect(strengthSlider).toHaveValue('0.35');
-  await expect(row).toContainText('Fixed · 35%');
+  await expect(state).toHaveText('Fixed · 35%');
 
   await page.getByTestId('undo-button').click();
   await expect(strengthInput).toHaveValue('1');
@@ -120,7 +150,7 @@ test('inspector pin list renames, locks, changes strength and deletes with undo/
   await strengthInput.press('Enter');
   await expect(strengthInput).toHaveValue('0.6');
   await expect(strengthSlider).toHaveValue('0.6');
-  await expect(row).toContainText('Fixed · 60%');
+  await expect(state).toHaveText('Fixed · 60%');
   await page.getByTestId('undo-button').click();
   await expect(strengthInput).toHaveValue('0.35');
   await page.getByTestId('redo-button').click();
@@ -302,13 +332,13 @@ test('changing mesh density preserves pins and is one undo entry', async ({ page
   expect(center).toBeDefined();
   if (center === undefined) return;
   await addPinAt(page, center, { expectPin: 'pin-pin-1' });
-  await page.getByTestId('pin-row-name-pin-1').dblclick();
-  const nameInput = page.getByTestId('pin-row-name-input-pin-1');
+  await page.getByTestId('selected-pin-name').dblclick();
+  const nameInput = page.getByTestId('pin-name-input-pin-1');
   await expect(nameInput).toBeFocused();
   await nameInput.fill('Keep me');
   await page.keyboard.press('Enter');
   await expect(nameInput).toHaveCount(0);
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Keep me');
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Keep me');
 
   const verticesBefore = await detailsNumber(page, 'status-vertices');
   const trianglesBefore = await detailsNumber(page, 'status-triangles');
@@ -327,9 +357,9 @@ test('changing mesh density preserves pins and is one undo entry', async ({ page
   expect(await detailsText(page, 'status-mesh-time')).not.toBe('—');
   await expect(page.getByTestId('warning-list')).not.toContainText('mesh-rebuild-aborted');
 
-  // The pin list keeps the inline-renamed name across the mesh rebuild.
+  // The selected-pin editor keeps the inline-renamed name across the rebuild.
   await showInspectorTab(page, 'pins');
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Keep me');
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Keep me');
 
   await showInspectorTab(page, 'document');
   await page.getByTestId('undo-button').click();
@@ -341,7 +371,7 @@ test('changing mesh density preserves pins and is one undo entry', async ({ page
   expect(await detailsNumber(page, 'status-triangles')).toBe(trianglesBefore);
 
   await showInspectorTab(page, 'pins');
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Keep me');
+  await expect(page.getByTestId('selected-pin-name')).toHaveText('Keep me');
 
   expect(consoleCapture.errors).toEqual([]);
 });
@@ -361,11 +391,12 @@ test('changing solver type re-solves the current pose', async ({ page }) => {
   await page.getByTestId('tool-add-pin').click();
   await page.mouse.click(anchor.x, anchor.y);
   await expect(page.getByTestId('pin-pin-2')).toBeVisible();
-  // Row-level lock no longer exists: select the row, then use the editor.
-  await page.getByTestId('pin-row-select-pin-2').click();
+  // Lock the second pin from the canvas selection and the editor.
+  await page.getByTestId('pin-pin-2').click();
+  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'true');
   await page.getByTestId('inspector-pin-fixed').check();
   await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-fixed', 'true');
-  await expect(page.getByTestId('pin-row-pin-2')).toContainText('Fixed · 100%');
+  await expect(page.getByTestId('selected-pin-state')).toHaveText('Fixed · 100%');
 
   // The approved M2 default is MLS. A small pose keeps ARAP away from its
   // inversion fallback, so the ARAP and MLS outputs genuinely differ.
