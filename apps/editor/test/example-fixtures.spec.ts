@@ -1,12 +1,20 @@
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 
 import { expect, test, type Page } from '@playwright/test';
 
-const FIXTURE_DIR = fileURLToPath(new URL('../../../fixtures/', import.meta.url));
-const SVG_PATH = `${FIXTURE_DIR}/ink-gesture.svg`;
-const RIG_PATH = `${FIXTURE_DIR}/ink-gesture.rig.json`;
-const POSED_PATH = `${FIXTURE_DIR}/ink-gesture.posed.svg`;
+import {
+  INK_GESTURE,
+  INK_GESTURE_POSED,
+  INK_GESTURE_RIG,
+  allPathData,
+  captureConsoleErrors,
+  detailsNumber,
+  detailsText,
+  expectWarningsBadgeAbsent,
+  filePayload,
+  loadRigFiles,
+  maxTokenDelta,
+} from './editorHelpers';
 
 const EXPECTED_PINS = [
   {
@@ -61,50 +69,26 @@ interface PinElement {
   y: number;
 }
 
-function filePayload(name: string, mimeType: string, path: string) {
-  return { name, mimeType, buffer: readFileSync(path) };
+function filePayloadFromPath(name: string, mimeType: string, path: string) {
+  return filePayload(name, mimeType, readFileSync(path));
 }
 
 async function loadExampleRig(page: Page): Promise<void> {
   await page.goto('/');
-  await page.getByTestId('rig-file-input').setInputFiles([
-    filePayload('ink-gesture.rig.json', 'application/json', RIG_PATH),
-    filePayload('ink-gesture.svg', 'image/svg+xml', SVG_PATH),
+  await loadRigFiles(page, [
+    filePayloadFromPath('ink-gesture.rig.json', 'application/json', INK_GESTURE_RIG),
+    filePayloadFromPath('ink-gesture.svg', 'image/svg+xml', INK_GESTURE),
   ]);
   await expect(page.getByTestId('status-message')).toContainText(
     /Loaded ink-gesture\.rig\.json/,
   );
   await expect(page.getByTestId('artwork-root')).toBeVisible();
-  await expect(page.getByTestId('status-rig-file')).toContainText('paired · hash match');
-}
-
-async function allPathData(page: Page): Promise<string[]> {
-  return page
-    .getByTestId('artwork-root')
-    .locator('path')
-    .evaluateAll((paths) => paths.map((path) => path.getAttribute('d') ?? ''));
+  expect(await detailsText(page, 'status-rig-file')).toContain('paired · hash match');
 }
 
 function committedPathData(): string[] {
-  const svg = readFileSync(POSED_PATH, 'utf8');
+  const svg = readFileSync(INK_GESTURE_POSED, 'utf8');
   return Array.from(svg.matchAll(/<path\b[^>]*\sd="([^"]*)"/g), (match) => match[1] ?? '');
-}
-
-function numericTokens(d: string): number[] {
-  return (d.match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi) ?? []).map(Number);
-}
-
-function maxTokenDelta(first: readonly string[], second: readonly string[]): number {
-  let worst = 0;
-  for (let pathIndex = 0; pathIndex < Math.max(first.length, second.length); pathIndex += 1) {
-    const a = numericTokens(first[pathIndex] ?? '');
-    const b = numericTokens(second[pathIndex] ?? '');
-    if (a.length !== b.length) return Number.POSITIVE_INFINITY;
-    for (let index = 0; index < a.length; index += 1) {
-      worst = Math.max(worst, Math.abs((a[index] ?? 0) - (b[index] ?? 0)));
-    }
-  }
-  return worst;
 }
 
 async function pinElements(page: Page): Promise<PinElement[]> {
@@ -125,32 +109,22 @@ async function pinElements(page: Page): Promise<PinElement[]> {
   );
 }
 
-function statusNumber(page: Page, testId: string): Promise<number> {
-  return page
-    .getByTestId(testId)
-    .textContent()
-    .then((text) => Number((text ?? '').replace(/,/g, '')));
-}
-
 test('the editor loads the committed example rig and reproduces its pose', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') consoleErrors.push(`console: ${message.text()}`);
-  });
-  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+  const consoleCapture = captureConsoleErrors(page);
 
   await loadExampleRig(page);
 
-  await expect(page.getByTestId('status-source-name')).toHaveText('ink-gesture.svg');
-  await expect(page.getByTestId('status-source-hash')).toHaveText(/^68e26c4a…$/);
+  expect(await detailsText(page, 'status-source-name')).toBe('ink-gesture.svg');
+  expect(await detailsText(page, 'status-source-hash')).toMatch(/^68e26c4a…$/);
   await expect(page.getByTestId('status-pins')).toHaveText('6');
-  await expect(page.getByTestId('status-warnings')).toHaveText('0');
+  await expectWarningsBadgeAbsent(page);
+  expect(await detailsNumber(page, 'details-warnings')).toBe(0);
   await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
   await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'false');
-  expect(await statusNumber(page, 'status-vertices')).toBe(1377);
-  expect(await statusNumber(page, 'status-triangles')).toBe(2154);
+  expect(await detailsNumber(page, 'status-vertices')).toBe(1377);
+  expect(await detailsNumber(page, 'status-triangles')).toBe(2154);
 
   const pins = await pinElements(page);
   expect(pins).toHaveLength(6);
@@ -182,8 +156,8 @@ test('the editor loads the committed example rig and reproduces its pose', async
   const downloadPath = await download.path();
   expect(downloadPath).not.toBeNull();
   if (downloadPath !== null) {
-    expect(readFileSync(downloadPath, 'utf8')).toBe(readFileSync(POSED_PATH, 'utf8'));
+    expect(readFileSync(downloadPath, 'utf8')).toBe(readFileSync(INK_GESTURE_POSED, 'utf8'));
   }
 
-  expect(consoleErrors).toEqual([]);
+  expect(consoleCapture.errors).toEqual([]);
 });

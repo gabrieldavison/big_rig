@@ -188,8 +188,8 @@ export interface EditorStore {
   setPinFixed(id: string, fixed: boolean): void;
   toggleSelectedPinFixed(): void;
   /** Delete a pin; selecting `null` after delete. */
-  deletePin(id: string): void;
-  deleteSelectedPin(): void;
+  deletePin(id: string): PinDeletionResult | null;
+  deleteSelectedPin(): PinDeletionResult | null;
   /** Rename a pin (committed once, not per keystroke). */
   renamePin(id: string, name: string): void;
   /** Set a pin's 0–1 soft-constraint strength. */
@@ -220,6 +220,16 @@ export interface EditorStore {
 
 /** Result of a load attempt. */
 export type RigLoadOutcome = 'loaded' | 'mismatch' | 'failed';
+
+/**
+ * Result of deleting one pin: captured name plus the final `rig.revision`
+ * after the deletion and any preview flush it scheduled.
+ */
+export interface PinDeletionResult {
+  id: string;
+  name: string;
+  revision: number;
+}
 
 const DEFAULT_VIEWPORT: ViewportState = {
   zoom: 1,
@@ -1224,19 +1234,32 @@ export function createEditorStore(
 
     deletePin(id) {
       const rig = state.rig;
-      if (rig === null) return;
-      if (!rig.session.pins.some((pin) => pin.id === id)) return;
+      if (rig === null) return null;
+      const pin = rig.session.pins.find((candidate) => candidate.id === id);
+      if (pin === undefined) return null;
+      const name = pin.name;
       const entry = captureBeforeEdit();
       const selectedPinId = rig.selectedPinId === id ? null : rig.selectedPinId;
       rig.session.deletePin(id);
       commitEdit(entry);
+
+      // `publishPinEdit` schedules a coalesced preview when the remaining pins
+      // are still posed. Run that existing flush synchronously so the revision
+      // returned to the caller is the one the delete toast must guard against;
+      // a later frame must not invalidate a fresh toast.
+      const posed = pinPoseChanged(rig.session.pins);
       publishPinEdit(rig, selectedPinId, 'Pin deleted.', true);
+      if (posed) flushPreviewNow();
+
+      const revision = state.rig?.revision;
+      if (revision === undefined) return null;
+      return { id, name, revision };
     },
 
     deleteSelectedPin() {
       const rig = state.rig;
-      if (rig === null || rig.selectedPinId === null) return;
-      store.deletePin(rig.selectedPinId);
+      if (rig === null || rig.selectedPinId === null) return null;
+      return store.deletePin(rig.selectedPinId);
     },
 
     renamePin(id, name) {

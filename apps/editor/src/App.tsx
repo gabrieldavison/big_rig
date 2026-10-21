@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 
-import { CORE_VERSION } from '@big-rig/core';
-
-import { Artboard } from './components/Artboard';
+import { AppHeader } from './components/AppHeader';
+import { ArtboardPane } from './components/ArtboardPane';
 import { Dialog } from './components/Dialog';
-import { Inspector } from './components/Inspector';
+import { Inspector, type InspectorTabId } from './components/Inspector';
+import { ShortcutHelpDialog } from './components/ShortcutHelpDialog';
 import { StatusBar } from './components/StatusBar';
-import { Toolbar } from './components/Toolbar';
-import { ToolPalette } from './components/ToolPalette';
+import { Toast } from './components/Toast';
+import { ToolRail } from './components/ToolRail';
 import { describeImportError, importSvgFile } from './import/importSvg';
 import { readRigSelection, type RigLoadInput } from './import/rigIO';
-import { createEditorStore } from './state/editorState';
+import {
+  createEditorStore,
+  type EditorTool,
+  type ImportedArtwork,
+  type PinDeletionResult,
+} from './state/editorState';
 import { useEditorStore } from './state/useEditorStore';
 import { zoomBy, type ViewportState } from './state/viewport';
 
@@ -26,10 +31,28 @@ function hasFiles(event: DragEvent): boolean {
   return event.dataTransfer?.types.includes('Files') ?? false;
 }
 
+const TOOL_MESSAGES: Record<EditorTool, string> = {
+  select: 'Select: click a pin to select or drag a movable pin.',
+  'add-pin': 'Add Pin: click the artwork.',
+  pan: 'Pan: drag the artboard.',
+};
+
+function isEditingField(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    target.closest('input, textarea, select, [contenteditable="true"]') !== null
+  );
+}
+
 /** A file action deferred until the unsaved-changes prompt is answered. */
 type PendingFileAction =
   | { kind: 'import'; file: File }
   | { kind: 'load'; input: RigLoadInput };
+
+/** Local undo toast: the deletion revision and the document it belongs to. */
+interface DeleteToastState extends Pick<PinDeletionResult, 'name' | 'revision'> {
+  documentRef: ImportedArtwork;
+}
 
 export function App() {
   const [store] = useState(() => createEditorStore());
@@ -44,6 +67,152 @@ export function App() {
   const [dragActive, setDragActive] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingFileAction | null>(null);
   const [promptBusy, setPromptBusy] = useState(false);
+  // Inspector UI state is local, not persisted (plan §4.2).
+  const [inspectorTab, setInspectorTab] = useState<InspectorTabId>('pins');
+  // Default open at every supported width, including 1024px (decision D5).
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [editingPinId, setEditingPinId] = useState<string | null>(null);
+  const [renameRequest, setRenameRequest] = useState(0);
+  const [warningsFocusRequest, setWarningsFocusRequest] = useState(0);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [dragReadout, setDragReadout] = useState<{ x: number; y: number } | null>(null);
+  const [deleteToast, setDeleteToast] = useState<DeleteToastState | null>(null);
+  const helpButtonRef = useRef<HTMLButtonElement>(null);
+  const detailsButtonRef = useRef<HTMLButtonElement>(null);
+  const inspectorOpenButtonRef = useRef<HTMLButtonElement>(null);
+  // The next collapse/expand transition moves focus deliberately; normal
+  // renders and mount must not steal it.
+  const inspectorFocusTargetRef = useRef<'open' | 'tab' | null>(null);
+
+  const beginPinRename = useCallback(
+    (id: string) => {
+      store.selectPin(id);
+      setInspectorTab('pins');
+      setInspectorCollapsed(false);
+      setEditingPinId(id);
+      // A monotonic token re-focuses the inline field even while it is editing.
+      setRenameRequest((value) => value + 1);
+    },
+    [store],
+  );
+
+  const collapseInspector = useCallback(() => {
+    inspectorFocusTargetRef.current = 'open';
+    setInspectorCollapsed(true);
+  }, []);
+
+  const openInspector = useCallback(() => {
+    inspectorFocusTargetRef.current = 'tab';
+    setInspectorCollapsed(false);
+  }, []);
+
+  // Collapsing hides the inspector (it stays mounted); expanding restores the
+  // active tab. Run after the commit so the target is visible and focusable.
+  useEffect(() => {
+    const target = inspectorFocusTargetRef.current;
+    if (target === null) return undefined;
+    inspectorFocusTargetRef.current = null;
+    const frame = requestAnimationFrame(() => {
+      if (target === 'open') {
+        inspectorOpenButtonRef.current?.focus();
+        return;
+      }
+      const tabId = inspectorTab === 'document' ? 'document-tab' : 'pins-tab';
+      document.querySelector<HTMLElement>(`[data-testid="${tabId}"]`)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [inspectorCollapsed, inspectorTab]);
+
+  const endPinRename = useCallback(() => {
+    setEditingPinId(null);
+  }, []);
+
+  /** Badge activation is the only warnings-driven inspector tab switch. */
+  const showWarningsInDocument = useCallback(() => {
+    // The badge is a route to warnings even when the inspector was collapsed;
+    // DocumentPanel owns the final focus request after its panel is unhidden.
+    setInspectorCollapsed(false);
+    setInspectorTab('document');
+    // A monotonic token re-focuses the list even when Document is already active.
+    setWarningsFocusRequest((value) => value + 1);
+  }, []);
+
+  const focusDetailsButton = useCallback(() => {
+    detailsButtonRef.current?.focus();
+  }, []);
+
+  /** Single tool-activation path shared by the rail, V/P/H, and tool exits. */
+  const activateTool = useCallback(
+    (tool: EditorTool) => {
+      store.setTool(tool);
+      store.notify(TOOL_MESSAGES[tool]);
+    },
+    [store],
+  );
+
+  /**
+   * One deletion wrapper for the inspector button and Delete/Backspace. The
+   * store returns the final revision after any deletion-owned preview flush;
+   * the toast is anchored to that revision and the current document identity.
+   */
+  const handleDelete = useCallback(
+    (id?: string) => {
+      const result = id === undefined ? store.deleteSelectedPin() : store.deletePin(id);
+      if (result === null) return;
+      setEditingPinId((current) => (current === result.id ? null : current));
+      const documentRef = store.getState().artwork;
+      if (documentRef === null) return;
+      setDeleteToast({ name: result.name, revision: result.revision, documentRef });
+    },
+    [store],
+  );
+
+  const deleteToastMatchesDocument =
+    deleteToast !== null && state.artwork === deleteToast.documentRef;
+  const deleteToastMatchesRevision =
+    deleteToast !== null && state.rig?.revision === deleteToast.revision;
+  const deleteToastVisible = deleteToastMatchesDocument && deleteToastMatchesRevision;
+
+  // A revision change (edit, selection, undo/redo, preview) or a document
+  // replacement (including an import that resets the revision to 0) dismisses.
+  useEffect(() => {
+    if (deleteToast === null || deleteToastVisible) return;
+    setDeleteToast(null);
+  }, [deleteToast, deleteToastVisible]);
+
+  // No hover pause (D3); replacing the toast restarts the timer, and unmount
+  // clears it because the effect dependency is the toast object itself.
+  useEffect(() => {
+    if (deleteToast === null) return undefined;
+    const timer = window.setTimeout(() => setDeleteToast(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [deleteToast]);
+
+  const artwork = state.artwork;
+  const working = state.phase === 'loading' || state.busy !== null;
+  // A new document discards any inline-rename session from the previous one.
+  useEffect(() => {
+    setEditingPinId(null);
+  }, [artwork]);
+
+  // The drag readout is local UI state: no store commit, no history entry.
+  useEffect(() => {
+    if (state.phase !== 'ready' || state.busy !== null) setDragReadout(null);
+  }, [state.busy, state.phase]);
+
+  // Escape/Close must land on the rail's Help button even when `?` opened the
+  // dialog from an unrelated focused control. Run after the Dialog cleanup.
+  const helpWasOpen = useRef(false);
+  useEffect(() => {
+    if (helpOpen) {
+      helpWasOpen.current = true;
+      return undefined;
+    }
+    if (!helpWasOpen.current) return undefined;
+    helpWasOpen.current = false;
+    const frame = requestAnimationFrame(() => helpButtonRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [helpOpen]);
 
   const runImport = useCallback(
     async (file: File) => {
@@ -59,6 +228,8 @@ export function App() {
         const result = await importSvgFile(file);
         if (token !== importTokenRef.current) return;
         store.completeImport(result.artwork, result.warnings);
+        // Plan §5.1.5: a successful import selects the Pins tab.
+        setInspectorTab('pins');
       } catch (error) {
         if (token !== importTokenRef.current) return;
         store.failImport(describeImportError(error));
@@ -140,6 +311,25 @@ export function App() {
     [store],
   );
 
+  const onFitView = useCallback(() => {
+    store.setViewport({ ...store.getState().viewport, fitted: true });
+  }, [store]);
+
+  const onZoom100 = useCallback(() => {
+    const artwork = store.getState().artwork;
+    if (artwork === null) return;
+    store.setViewport({
+      zoom: 1,
+      centerX: artwork.workingViewBox.x + artwork.workingViewBox.width / 2,
+      centerY: artwork.workingViewBox.y + artwork.workingViewBox.height / 2,
+      fitted: false,
+    });
+  }, [store]);
+
+  const onDismissError = useCallback(() => {
+    store.dismissError();
+  }, [store]);
+
   const onMountError = useCallback(
     (message: string) => {
       store.failImport(message);
@@ -178,14 +368,27 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        target.closest('input, textarea, select, [contenteditable="true"]') !== null
-      ) {
+      // A modal prompt, popover, or help dialog owns keyboard interaction
+      // (Escape is handled by those components before this bubble listener).
+      const inDialog = document.querySelector('[role="dialog"]') !== null;
+
+      // F2 may refocus an already-open inline rename field, but never takes
+      // over other text fields or an open dialog.
+      if (event.key === 'F2') {
+        if (inDialog) return;
+        const renameField =
+          target instanceof HTMLElement &&
+          target.closest('[data-testid^="pin-row-name-input-"]') !== null;
+        if (isEditingField(target) && !renameField) return;
+        const selectedPinId = store.getState().rig?.selectedPinId ?? null;
+        if (selectedPinId === null) return;
+        event.preventDefault();
+        beginPinRename(selectedPinId);
         return;
       }
-      // A modal prompt owns keyboard interaction (Escape is handled by Dialog).
-      if (document.querySelector('[role="dialog"]') !== null) return;
+
+      if (isEditingField(target)) return;
+      if (inDialog) return;
 
       const modifier = event.metaKey || event.ctrlKey;
       if (modifier && event.key.toLowerCase() === 'z') {
@@ -209,11 +412,16 @@ export function App() {
       const key = event.key.toLowerCase();
       if (key === 'delete' || key === 'backspace') {
         event.preventDefault();
-        store.deleteSelectedPin();
+        handleDelete();
         return;
       }
       if (key === 'escape') {
-        store.selectPin(null);
+        const current = store.getState();
+        if (current.rig !== null && current.rig.selectedPinId !== null) {
+          store.selectPin(null);
+          return;
+        }
+        if (current.tool !== 'select') activateTool('select');
         return;
       }
       if (key.startsWith('arrow')) {
@@ -227,12 +435,15 @@ export function App() {
         return;
       }
 
-      if (key === 'v') {
-        store.setTool('select');
+      if (event.key === '?' || (event.shiftKey && event.key === '/')) {
+        event.preventDefault();
+        setHelpOpen(true);
+      } else if (key === 'v') {
+        activateTool('select');
       } else if (key === 'p') {
-        store.setTool('add-pin');
+        activateTool('add-pin');
       } else if (key === 'h') {
-        store.setTool('pan');
+        activateTool('pan');
       } else if (key === 'l') {
         store.toggleSelectedPinFixed();
       } else if (key === 'm') {
@@ -248,7 +459,7 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [store]);
+  }, [activateTool, beginPinRename, handleDelete, store]);
 
   return (
     <div
@@ -257,130 +468,175 @@ export function App() {
         if (event.dataTransfer.types.includes('Files')) setDragActive(true);
       }}
     >
-      <header className="title-bar">
-        <span className="title-bar__close" aria-hidden="true" />
-        <h1 className="title-bar__title" data-testid="app-title">
-          big_rig
-        </h1>
-        <span className="title-bar__note">
-          SVG puppet warp · <span data-testid="core-version">core {CORE_VERSION}</span>
-        </span>
-      </header>
-
-      <Toolbar
-        loading={state.phase === 'loading'}
-        canResetPose={state.artwork !== null}
-        canExport={state.phase === 'ready' && state.artwork !== null}
-        canSaveRig={state.phase === 'ready' && state.artwork !== null && state.rig !== null}
-        embedSource={state.embedSource}
-        canUndo={state.canUndo}
-        canRedo={state.canRedo}
-        onImportClick={() => fileInputRef.current?.click()}
-        onSaveRig={() => {
-          void store.saveRig();
-        }}
-        onLoadRigClick={() => rigFileInputRef.current?.click()}
-        onEmbedSourceChange={(embed) => store.setEmbedSource(embed)}
-        onResetPose={() => store.resetPose()}
-        onExport={() => store.exportSvg()}
-        onUndo={() => store.undo()}
-        onRedo={() => store.redo()}
-      />
-
-      <div className="workspace">
-        <ToolPalette
-          tool={state.tool}
-          hasArtwork={state.artwork !== null}
-          selectedPin={selectedPin}
-          onToolChange={(tool) => store.setTool(tool)}
-          onToggleSelectedFixed={() => store.toggleSelectedPinFixed()}
-          onDeleteSelected={() => store.deleteSelectedPin()}
+      <div className="app-shell">
+        <AppHeader
+          documentName={state.artwork === null ? 'No document' : state.artwork.fileName}
+          dirty={state.dirty}
+          working={working}
+          canExport={state.phase === 'ready' && state.artwork !== null}
+          canSaveRig={state.phase === 'ready' && state.artwork !== null && state.rig !== null}
+          embedSource={state.embedSource}
+          errorMessage={state.artwork === null ? null : state.errorMessage}
+          onImportClick={() => fileInputRef.current?.click()}
+          onLoadRigClick={() => rigFileInputRef.current?.click()}
+          onSaveRig={() => {
+            void store.saveRig();
+          }}
+          onExport={() => store.exportSvg()}
+          onEmbedSourceChange={(embed) => store.setEmbedSource(embed)}
+          onDismissError={onDismissError}
         />
-        <Artboard
-          artwork={state.artwork}
-          phase={state.phase}
-          errorMessage={state.errorMessage}
-          tool={state.tool}
-          meshVisible={state.meshVisible}
-          viewport={state.viewport}
-          rig={state.rig}
-          onViewportChange={onViewportChange}
-          onMountError={onMountError}
-          onSelectPin={(id) => store.selectPin(id)}
-          onAddPin={(x, y) => {
-            store.addPinAt(x, y);
-          }}
-          onBeginPinDrag={(id) => store.beginPinDrag(id)}
-          onMovePin={(id, x, y) => {
-            store.movePin(id, x, y);
-          }}
-          onEndPinDrag={() => store.endPinDrag()}
-          onCancelPinDrag={() => store.cancelPinDrag()}
+
+        <div
+          className={`workspace${
+            inspectorCollapsed ? ' workspace--inspector-collapsed' : ''
+          }`}
+        >
+          <ToolRail
+            tool={state.tool}
+            onToolChange={activateTool}
+            helpOpen={helpOpen}
+            onHelpClick={() => setHelpOpen(true)}
+            helpButtonRef={helpButtonRef}
+          />
+          <ArtboardPane
+            artwork={state.artwork}
+            phase={state.phase}
+            errorMessage={state.errorMessage}
+            tool={state.tool}
+            meshVisible={state.meshVisible}
+            viewport={state.viewport}
+            rig={state.rig}
+            canUndo={state.canUndo && !working}
+            canRedo={state.canRedo && !working}
+            canResetPose={state.artwork !== null && !working}
+            onUndo={() => store.undo()}
+            onRedo={() => store.redo()}
+            onResetPose={() => store.resetPose()}
+            onMeshVisibleChange={(visible) => store.setMeshVisible(visible)}
+            onFitView={onFitView}
+            onZoom100={onZoom100}
+            onViewportChange={onViewportChange}
+            onMountError={onMountError}
+            onOpenSvg={() => fileInputRef.current?.click()}
+            onLoadRig={() => rigFileInputRef.current?.click()}
+            onDragReadout={setDragReadout}
+            inspectorCollapsed={inspectorCollapsed}
+            inspectorOpenButtonRef={inspectorOpenButtonRef}
+            onOpenInspector={openInspector}
+            onSelectPin={(id) => store.selectPin(id)}
+            onAddPin={(x, y) => {
+              const pin = store.addPinAt(x, y);
+              // Adding a pin is the only action that switches inspector tabs.
+              if (pin !== null) setInspectorTab('pins');
+            }}
+            onBeginPinDrag={(id) => store.beginPinDrag(id)}
+            onMovePin={(id, x, y) => {
+              store.movePin(id, x, y);
+            }}
+            onEndPinDrag={() => store.endPinDrag()}
+            onCancelPinDrag={() => store.cancelPinDrag()}
+          />
+          <Inspector
+            artwork={state.artwork}
+            rig={state.rig}
+            selectedPin={selectedPin}
+            warnings={state.warnings}
+            busy={state.busy}
+            activeTab={inspectorTab}
+            editingPinId={editingPinId}
+            renameRequest={renameRequest}
+            warningsFocusRequest={warningsFocusRequest}
+            onTabChange={setInspectorTab}
+            collapsed={inspectorCollapsed}
+            onCollapse={collapseInspector}
+            onBeginPinRename={beginPinRename}
+            onEndPinRename={endPinRename}
+            onImportClick={() => fileInputRef.current?.click()}
+            onActivateAddPin={() => activateTool('add-pin')}
+            onDismissWarning={(id) => store.dismissWarning(id)}
+            onWarningsFocusExit={focusDetailsButton}
+            onSelectPin={(id) => store.selectPin(id)}
+            onRenamePin={(id, name) => store.renamePin(id, name)}
+            onSetPinFixed={(id, fixed) => store.setPinFixed(id, fixed)}
+            onSetPinStrength={(id, strength) => store.setPinStrength(id, strength)}
+            onBeginStrengthEdit={(id) => store.beginPinStrengthEdit(id)}
+            onEndStrengthEdit={() => store.endPinStrengthEdit()}
+            onMovePin={(id, x, y) => {
+              store.movePin(id, x, y);
+            }}
+            onDeletePin={(id) => handleDelete(id)}
+            onMeshOptionChange={(patch) => {
+              void store.updateMeshOptions(patch);
+            }}
+            onSolverChange={(patch) => store.updateSolverOptions(patch)}
+          />
+        </div>
+
+        <StatusBar
+          state={state}
+          dragReadout={dragReadout}
+          detailsButtonRef={detailsButtonRef}
+          onActivateWarnings={showWarningsInDocument}
         />
-        <Inspector
-          artwork={state.artwork}
-          rig={state.rig}
-          selectedPin={selectedPin}
-          warnings={state.warnings}
-          meshVisible={state.meshVisible}
-          busy={state.busy}
-          onMeshVisibleChange={(visible) => store.setMeshVisible(visible)}
-          onDismissWarning={(id) => store.dismissWarning(id)}
-          onSelectPin={(id) => store.selectPin(id)}
-          onRenamePin={(id, name) => store.renamePin(id, name)}
-          onSetPinFixed={(id, fixed) => store.setPinFixed(id, fixed)}
-          onSetPinStrength={(id, strength) => store.setPinStrength(id, strength)}
-          onBeginStrengthEdit={(id) => store.beginPinStrengthEdit(id)}
-          onEndStrengthEdit={() => store.endPinStrengthEdit()}
-          onDeletePin={(id) => store.deletePin(id)}
-          onMeshOptionChange={(patch) => {
-            void store.updateMeshOptions(patch);
-          }}
-          onSolverChange={(patch) => store.updateSolverOptions(patch)}
+
+        {deleteToast !== null && deleteToastVisible && (
+          <div className="delete-toast">
+            <Toast
+              testId="delete-toast"
+              dismissTestId="toast-dismiss"
+              closeTestId="delete-toast-close"
+              onDismiss={() => setDeleteToast(null)}
+              actions={
+                <button
+                  type="button"
+                  className="ui-button ui-button--small"
+                  onClick={() => {
+                    if (!deleteToastMatchesDocument || !deleteToastMatchesRevision) {
+                      setDeleteToast(null);
+                      return;
+                    }
+                    store.undo();
+                    setDeleteToast(null);
+                  }}
+                  data-testid="toast-undo"
+                >
+                  Undo
+                </button>
+              }
+            >
+              Pin “{deleteToast.name}” deleted.
+            </Toast>
+          </div>
+        )}
+
+        <input
+          ref={fileInputRef}
+          className="visually-hidden"
+          type="file"
+          accept=".svg,image/svg+xml"
+          aria-label="Import SVG file"
+          data-testid="file-input"
+          onChange={onFileInputChange}
+        />
+        <input
+          ref={rigFileInputRef}
+          className="visually-hidden"
+          type="file"
+          multiple
+          accept=".json,.svg,application/json,image/svg+xml"
+          aria-label="Select rig JSON and source SVG files"
+          data-testid="rig-file-input"
+          onChange={onRigFileInputChange}
         />
       </div>
-
-      {state.errorMessage !== null && state.artwork !== null && (
-        <div className="error-banner" role="alert" data-testid="error-banner">
-          <span className="error-banner__message">{state.errorMessage}</span>
-          <button
-            type="button"
-            className="ui-button ui-button--small"
-            onClick={() => store.dismissError()}
-            data-testid="dismiss-error"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      <StatusBar state={state} />
-
-      <input
-        ref={fileInputRef}
-        className="visually-hidden"
-        type="file"
-        accept=".svg,image/svg+xml"
-        aria-label="Import SVG file"
-        data-testid="file-input"
-        onChange={onFileInputChange}
-      />
-      <input
-        ref={rigFileInputRef}
-        className="visually-hidden"
-        type="file"
-        multiple
-        accept=".json,.svg,application/json,image/svg+xml"
-        aria-label="Select rig JSON and source SVG files"
-        data-testid="rig-file-input"
-        onChange={onRigFileInputChange}
-      />
 
       {pendingAction !== null && (
         <Dialog
           testId="dirty-dialog"
           title="Unsaved changes"
           onCancel={promptBusy ? undefined : onDirtyCancel}
+          initialFocusTestId="dirty-save"
           actions={
             <>
               <button
@@ -390,7 +646,6 @@ export function App() {
                   void onDirtySave();
                 }}
                 disabled={promptBusy}
-                autoFocus
                 data-testid="dirty-save"
               >
                 Save Rig
@@ -433,6 +688,7 @@ export function App() {
           testId="mismatch-dialog"
           title="Source SVG does not match this rig"
           onCancel={() => store.cancelLoad()}
+          initialFocusTestId="mismatch-cancel"
           actions={
             <>
               <button
@@ -449,7 +705,6 @@ export function App() {
                 type="button"
                 className="ui-button"
                 onClick={() => store.cancelLoad()}
-                autoFocus
                 data-testid="mismatch-cancel"
               >
                 Cancel
@@ -489,6 +744,8 @@ export function App() {
           <div className="drop-overlay__panel">Drop an .svg file to import</div>
         </div>
       )}
+
+      {helpOpen && <ShortcutHelpDialog onClose={() => setHelpOpen(false)} />}
     </div>
   );
 }

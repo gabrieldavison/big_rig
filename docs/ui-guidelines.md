@@ -1,183 +1,405 @@
 # UI guidelines
 
-The editor uses the interaction principles of the 1995 Macintosh Human Interface Guidelines
-where they still serve a modern drawing tool. The visual direction is **classic-Mac-inspired
-but simple**: Platinum-like neutral chrome, 1px borders, square-ish controls, a Geneva-first
-system font stack, and restrained ornamentation. This is a design influence, **not** a claim of
-literal 1995 fidelity or pixel-perfect skeuomorphism.
+This is the implemented interaction and visual contract for the `big_rig` editor. It describes
+what the editor does today; the [refactor plan](../md/features/002_ui_refactor/plan.md) and
+[investigation](../md/features/002_ui_refactor/investigation.md) record why the contract looks
+like this.
 
 Related: [README](../README.md) · [Technical approach](technical-approach.md) ·
-[Investigation §4](../md/features/001_initial_implementation/investigation.md) ·
-[Plan §3.1/§7](../md/features/001_initial_implementation/plan.md).
+[Rig format](rig-format.md) · [Review evidence](../md/features/002_ui_refactor/reviews/assets/)
+(1440px/1024px screenshots).
 
-## HIG principles and how they map to the editor
+## Direction
 
-| Principle | Implementation |
+A contemporary desktop utility with a subtle classic-Mac influence. Structure and restraint
+carry the influence: a system font at 13px, neutral surfaces, 1px rules, small radii, a single
+restrained accent, and no ornament that competes with the artwork.
+
+There is no fake window chrome: no title-bar close square, menu bar, window widgets, simulated
+inset shading, gradients, or textures. Panels, the header, the tool rail, the status bar, and
+the artboard page are flat; only detached overlays (popovers, dialogs, the delete toast, the
+collapsed-inspector restore button) carry a shadow. The artwork is the document and stays
+visually dominant at every supported width.
+
+## Shell and layout
+
+```
+┌───────────────────────────────────────────────────────────────┐
+│ big_rig · ink-gesture.svg · Clean      Import Load Save Export│ 44px header
+├──────┬───────────────────────────────────┬────────────────────┤
+│      │ Undo Redo Reset │ Mesh Fit 100%     │ Pins | Document  ⌄ │
+│ Tool │                                   │                    │
+│ rail │            artboard               │     inspector      │
+│ 64px │                                   │  296px / 264px     │
+├──────┴───────────────────────────────────┴────────────────────┤
+│ status message · Warnings 2 · Zoom · Pins · Solver · Clean    │ 30px status
+│                                             Details            │
+└───────────────────────────────────────────────────────────────┘
+```
+
+- **Header — 44px at desktop widths (two rows at 1024px).** An `h1` “big_rig”, the document name
+  (ellipsised with a full-value title), and `Clean`/`Unsaved` text. One file-command group:
+  `Import…` (the primary filled action), `Load Rig…`, `Save Rig` with a save-options caret, and
+  `Export SVG`. A non-blocking error banner sits directly below the header with a `Dismiss`
+  action.
+- **Tool rail — 64px.** `Select`, `Add Pin`, and `Pan` as icon + label buttons, with `Help` at
+  the bottom. The active tool is a pressed (`aria-pressed`) button with an inset accent rule; it
+  is also signalled by the cursor and by a status message on activation. There is no persistent
+  canvas mode chip.
+- **Artboard — the flexible main region.** A floating canvas toolbar sits at the artboard's
+  top-right: `Undo`, `Redo`, `Reset Pose`, a separator, then `Mesh` (overlay toggle, pressed
+  state), `Fit`, and `100%`. The toolbar floats inside the artboard's top-right corner, above
+  the artwork layer.
+- **Inspector — docked right.** 296px at wide sizes, 264px at 1180px and below. It has a fixed
+  heading and tab header; each tab panel scrolls independently. The heading is an uppercase
+  “Inspector” label, a busy notice when working, a tab list (`Pins` / `Document`), and a
+  `Collapse inspector` control on the right.
+- **Status bar — 30px.** See [Status, Details, and warnings](#status-details-and-warnings).
+
+### Reflow and supported widths
+
+| Width | Behaviour |
 | --- | --- |
-| Metaphors | A tool palette, artboard, pins, and inspector map to familiar drawing-tool concepts. Pins are visible control points, not hidden parameters. |
-| Direct manipulation | Dragging a movable pin deforms the artwork immediately; there is no modal “Apply” step. |
-| See-and-point | Tools and primary actions are visible in the toolbar/palette; shortcuts are secondary and documented in the UI. |
-| Consistency | Pin add/select/move/lock/delete behave the same whether invoked from the artboard, pin list, or selected-pin controls. Terminology stays stable. |
-| WYSIWYG | The editor writes the deformed path data onto the rendered artwork, and the final preview uses the same reconstruction as export. Drag-time tolerance is the only deliberate preview/export difference. |
-| User control | The user chooses pins, fixed vs movable state, strength, mesh visibility/density/dilation, solver settings, and when to reset. |
-| Feedback and dialog | Hover/active/drag states, live deformation, solver/preview/mesh timings, mesh statistics, warning list, busy/disabled states, and actionable error banners. |
-| Forgiveness | Undo/redo, exact Reset Pose, cancelable drags, unsaved-changes prompts, and load validation that leaves the current document untouched. |
-| Perceived stability | Fixed three-pane layout (152px tools / flexible artboard / 232px inspector); unavailable actions are disabled and dimmed, not removed. |
-| Aesthetic integrity | Neutral chrome and restrained accent keep attention on the artwork; no gradients or textures compete with it. |
-| Modelessness | Switching Select/Add Pin/Pan does not block inspector edits; advanced settings are collapsible rather than separate dialogs. |
-| Progressive disclosure | Primary controls stay visible; advanced mesh and solver options are collapsed by default. |
-| Accessibility | Shape + colour for pin state, visible keyboard focus, ARIA labels/pressed states, keyboard operation, and reduced-motion support. |
+| 1281px and wider | 64px rail / flexible artboard / 296px inspector; header on one 44px row. |
+| ≤ 1180px | Inspector becomes 264px; header and status gaps tighten; canvas toolbar inset shrinks. |
+| ≤ 1024px | Header wraps into two rows (identity, then all five file controls, each ≥24px high); inspector stays docked at 264px and scrolls internally; the `Solver` status item and the live drag readout are hidden by CSS (the solver value stays in the DOM and in Details; X/Y remain editable in the pin editor); the status bar stays a single 30px row. |
+| < 1024px | **Unsupported.** The 1024px rules continue to apply, but no smaller layout is claimed or tested. There is no mobile drawer, touch-first layout, or theme switch. |
 
-## Visual tokens
+1440px is the primary review size and 1024px is the narrow supported size. Supported widths have
+no horizontal document overflow; long document names, pin names, and warning text ellipsise or
+wrap (`overflow-wrap: anywhere`) with a `title`/accessible full value.
 
-Tokens live in `apps/editor/src/styles/tokens.css`.
+The inspector can be collapsed at any supported width; it defaults to open, including at 1024px.
+Collapse hides the inspector without unmounting it (`inert`, not `display: none`), keeps its
+tab, selection, local drafts, and scroll position, gives the space to the artboard, and moves
+focus to a floating `Inspector` button. Expanding restores focus to the active tab. Collapse
+state is local UI state and is not persisted.
+
+## Tokens and controls
+
+Final tokens live in `apps/editor/src/styles/tokens.css`.
 
 | Token | Value / role |
 | --- | --- |
-| `--font-system` | `Geneva, "Helvetica Neue", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif` |
-| `--font-size-body` | 12px |
-| `--font-size-small` | 11px |
-| `--font-size-tiny` | 10px |
-| `--chrome-100` … `--chrome-900` | Neutral chrome ramp from `#ffffff` through `#ededed`, `#c0c0c0`, `#767676`, to `#171717`. |
-| `--accent` | `#2456b0` (restrained selection/focus accent) |
-| `--accent-soft` | `#dbe5f7` |
+| `--font-ui` | `-apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif` |
+| `--font-size-body` | 13px (body, headings, selected-pin name) |
+| `--font-size-secondary` | 12px (controls, list rows, status bar) |
+| `--font-size-meta` | 11px (non-essential labels: dirty state, units, pin state, rail labels) |
+| `--text-1` / `--text-2` / `--text-3` | `#1c1c1b` / `#5f5f5b` / `#6c6c67` |
+| `--surface-0` / `--surface-1` / `--surface-2` / `--surface-3` | `#f1f1ef` app / `#fafaf9` panels and header / `#ffffff` inputs and artboard page / `#ececea` hover and pressed |
+| `--border-1` / `--border-2` / `--border-strong` | `#d4d4d0` separators / `#a8a8a2` overlay outlines and separators / `#6f6f6a` hover outline and artboard-page outline |
+| `--border-control` | `#92928c` control outlines (3.13:1 on white, 3.00:1 on `--surface-1`) |
+| `--accent` / `--accent-soft` | `#2456a6` / `#e6edf8` (selection, focus, primary action, selected pin row) |
 | `--warning-ink` / `--warning-bg` | `#6b4b00` / `#fff8dc` |
 | `--danger-ink` / `--danger-bg` | `#8a1f1f` / `#fff0f0` |
-| `--border-width` / `--border` | 1px solid chrome |
-| `--bevel-light` / `--bevel-dark` | `#ffffff` / `#707070` |
-| `--bevel-face` / `--bevel-face-pressed` | `#e4e4e4` / `#cfcfcf` |
-| Spacing | 4 / 8 / 12 / 16px steps |
+| `--radius-sm` / `--radius-md` | 3px controls / 4px panels, popovers, dialogs |
+| `--space-1` … `--space-5` | 4 / 8 / 12 / 16 / 24px |
+| `--control-h` / `--control-h-compact` / `--input-h` | 28px standard / 24px compact / 26px inputs |
+| `--motion-duration` | 120ms (background and border transitions only) |
+| `--shadow-modal` | `0 8px 24px rgba(28, 28, 27, 0.16)` |
 
-**Restrained-ornamentation rule:** no textures, gradients, or decorative noise. Controls use
-simple 1px borders, a small radius, and flat bevel/inset treatment. The accent colour is reserved
-for selection, focus, and primary action emphasis. Pin state must remain legible without colour.
-One flat dialog shadow is used for modal separation; it is not a general ornamental effect.
+**Controls.** Standard buttons are 28px high; compact actions (canvas toolbar, tabs, pin rows,
+status controls, toast actions) are 24px. Buttons have a 1px `--border-control` outline, 3px
+radius, white face, and `cursor: pointer`. Hover darkens to `--surface-3` with a
+`--border-strong` outline. Pressed and `aria-pressed` use `--surface-3` with an inset 1px
+outline and never invert the border colours. Disabled controls are muted but keep their box and
+label.
+The primary variant is filled `--accent` with white text and is used sparingly; the danger
+variant keeps a neutral face with `--danger-ink` text.
 
-## Pin shapes, states, and selection
+Inputs and selects are 26px high, white, 1px outlined, 3px radius, with a hover outline and an
+accent border on focus. The range input and checkboxes use `accent-color: var(--accent)`; their
+label rows and range targets are at least 24px high. The strength field pairs a slider with a
+64px numeric input.
 
-Pins are rendered in root viewBox coordinates, but their radii are divided by the current zoom
-and their strokes use `non-scaling-stroke`, so they stay visually constant while zooming.
+**Focus.** `:focus-visible` is a 2px `--accent` outline with a 2px offset and is never removed.
+Pin rows use the same ring inset (`outline-offset: -2px`) so rows do not clip in the list, and
+the programmatically focusable warnings list shows a visible 2px accent ring.
 
-| State | Shape / treatment |
+**States are never colour-only.** Fixed vs movable pins differ in shape and carry text
+(`Movable · 100%` / `Fixed · 100%`). Selection adds a dashed ring, a thicker pin stroke, an
+accent-soft row with a 2px inset accent rule, and `aria-pressed`. The active tool adds an inset
+accent rule. The active tab adds an accent underline plus weight. Dirty state is always the words
+`Clean`/`Unsaved`. Warnings pair an icon, a count, and text.
+
+**Overlays and motion.** `--shadow-modal` is the single shared overlay shadow, used by popovers
+and modal dialogs. The delete toast and the floating `Inspector` restore button use a lighter
+elevation shadow; panels, header, rail, status bar, artboard page, and controls carry none.
+Transitions are limited to 120ms background/border changes; there is no layout animation or
+decorative movement. `prefers-reduced-motion: reduce` collapses every animation and transition
+to near-zero.
+
+**Icons.** Inline SVG only: 16–20px, 1.5px `currentColor` strokes, `aria-hidden` unless the
+control is icon-only (the save caret, collapse, and toast close have accessible names). Tools use
+icon + label; commands use text labels. No icon font or dependency.
+
+## Tools and selection
+
+| Tool | Shortcut | Behaviour |
+| --- | --- | --- |
+| Select | `V` | Press a pin to select it; drag a movable pin to pose. Press empty canvas to deselect. |
+| Add Pin | `P` | Press the artwork to insert a pin. **Stays active** for repeated placement; the new pin is selected and the Pins tab activates. |
+| Pan | `H` | Drag the artboard. Middle-button drag and held `Space` also pan. |
+| Help | `?` | Opens the grouped keyboard-shortcut dialog. |
+
+Activating a tool writes a status message (“Select: …”, “Add Pin: click the artwork.”, “Pan:
+drag the artboard.”). Add Pin uses a crosshair, panning uses grab/grabbing, movable pins use
+grab/grabbing, fixed pins use the default cursor, and buttons use a pointer.
+
+Placement is inverse-mapped: a click while posed is mapped through the current deformation field
+back to rest before insertion. A posed click the field cannot invert is rejected with a warning
+and a status message (“Cannot add pin: …”). Adding a pin selects it; it never changes the pose.
+
+**Selection is shared.** The selected pin is the same pin in the artboard, the Pins list, and the
+selected-pin editor. Pressing a pin selects it in any tool except Pan (and temporary pan);
+`Rename` and `F2` also select the pin. Clicking empty canvas deselects only in Select. Selecting
+a fixed pin shows its editor state; dragging it does not move it and the status message explains
+that it is fixed.
+
+**Pin rendering.** Pins are drawn in root viewBox coordinates with radii divided by the current
+zoom and non-scaling strokes, so they keep a constant screen size.
+
+| State | Treatment |
 | --- | --- |
-| **Movable** | Circular target ring with a centre dot. Draggable in Select/Move. |
-| **Fixed** | Square anchor with a cross. Constrained to `rest`; dragging does not move it. |
-| **Selected** | Dashed focus ring around the pin, plus a thicker state stroke. The inspector and pin list show the same selection. |
-| **Hover/active/drag** | Pointer feedback and a dragging state; the pose updates live from the immutable rest mesh. |
-
-Additional pin controls:
-
-- the inspector exposes **Name**, **Fixed (locked at rest)**, **Strength** (`0–1`, shown as a
-  percentage), position/rest readouts, and **Delete Pin**;
-- the pin list exposes select, Rename, Lock/Unlock, and Delete per row;
-- the tool palette exposes Lock/Unlock Pin and Delete Pin for the current selection;
-- fixed vs movable is also stated in text, so colour is not the only cue.
+| Movable | Circular accent ring with a centre dot; 7px visual radius, 13px hit radius (26px target). |
+| Fixed | Square anchor with a cross in neutral ink; same hit size. |
+| Selected | Dashed accent focus ring plus a thicker (2px) state stroke. |
+| Hover / drag | Movable ring thickens on hover; dragging switches the cursor to grabbing. |
 
 Deleting a pin removes its constraint. Its inserted mesh vertex may remain as an unused Steiner
-vertex; this is deterministic and does not alter the rest mesh retroactively.
+vertex; that is deterministic and does not alter the rest mesh retroactively.
 
-## Feedback and direct manipulation
+## Keyboard
 
-- **Tool feedback:** the selected tool is a pressed/`aria-pressed` segmented button. Tools can
-  be switched at any time; the inspector remains usable.
-- **Artwork feedback:** the mesh wireframe is optional; the source silhouette is never replaced
-  by a raster preview. The preview is genuine deformed path data.
-- **Status bar:** source name and SHA-256 prefix, rig file/mode/hash status, zoom, vertex and
-  triangle counts, dilation, warning count, pin/selection counts, solver type, last solve/mesh
-  build/preview durations, and clean/unsaved state.
-- **Warnings:** a non-blocking list with stable codes and a per-warning Dismiss action.
-  Unsupported SVG content, solver fallback/inversion, mesh issues, and load/export failures are
-  reported there rather than silently swallowed.
-- **Busy states:** synchronous mesh work shows a busy/disabled state and a status message; the
-  UI yields one paint before generation.
-- **Errors:** actionable banners with a Dismiss action; invalid loads/exports leave the current
-  document unchanged.
-- **No modal Apply:** moving a pin is the edit. The only modal prompts are unsaved-changes and
-  source-hash-mismatch confirmations.
+| Group | Action | Shortcut |
+| --- | --- | --- |
+| Tools | Select / Add Pin / Pan | `V` / `P` / `H` |
+| Tools | Temporary pan | hold `Space` (outside text fields and buttons) |
+| Pins | Cycle pin rows | `Tab` / `Shift+Tab` while focus is in a pin-row button |
+| Pins | Rename selected pin | `F2` |
+| Pins | Nudge selected pin | Arrows (1 unit), `Shift`+arrows (5 units) |
+| Pins | Lock / unlock selected pin | `L` |
+| Pins | Delete selected pin | `Delete` / `Backspace` |
+| Pins | Cancel drag, clear selection, or exit tool | `Escape` |
+| View | Toggle mesh overlay | `M` |
+| View | Fit artwork | `0`, or `Cmd/Ctrl+0` |
+| View | Zoom in / out | `+`/`=` / `-`/`_` |
+| History | Undo / Redo | `Cmd/Ctrl+Z` / `Cmd/Ctrl+Shift+Z` |
+| History | Reset pose | `Cmd/Ctrl+Shift+R` |
+| Help | Keyboard shortcuts | `?` (or `Shift+/`) |
 
-## Undo, reset, and history
+**Tab cycling is scoped** to focus that is already on a pin-row button, so native `Tab`
+navigation still reaches the tab list, inspector fields, and dialogs. With two or more pins,
+`Tab`/`Shift+Tab` selects the adjacent row, but cycling stops at the list ends: at the first row
+`Shift+Tab` and at the last row `Tab` fall through to the browser, so focus leaves the pin list
+and reaches the tab list or the selected-pin editor. Focus is never wrapped or trapped; with a
+single row the list does not intercept `Tab` at all. The inline rename field is never hijacked.
 
-- History is snapshot-based around the core session (mesh + pins + pose + solver + warnings).
-- Every pin add/delete/rename/lock/strength/position edit, nudge, reset, mesh change, and solver
-  change pushes one entry. A pointer drag pushes at drag start and commits at drag end, so a
-  drag is one entry rather than one per move.
-- `Escape` during a drag restores the exact drag-start pose and drops the pending entry.
-  `Escape` otherwise clears the selection.
-- Undo/redo restores mesh/pins/pose and re-solves/re-renders. A selected pin is kept only if it
-  still exists. A new edit invalidates redo.
-- **Reset Pose** returns every pin to its rest position and restores the original path data
-  byte-for-byte. It is an undoable edit.
-- The dirty flag is set by the first real edit. It is deliberately **not** cleared by undo/redo;
-  it clears only on a successful import, save, or load. Import/load while dirty prompts
-  **Save / Discard / Cancel**.
-- Saving keeps history but marks clean; loading starts a fresh document-scoped history and
-  clears selection/viewport. Undo/redo after a save re-marks dirty conservatively.
+**`F2`** opens the inline rename for the selected pin, switching to the Pins tab and reopening a
+collapsed inspector; pressing it while the field is already open re-focuses and re-selects the
+text without discarding the draft. `L`, arrow nudges, and `Delete`/`Backspace` act on the current
+selection and are no-ops without one.
 
-## Progressive disclosure
+**Escape precedence** (with no modal surface open):
 
-- The primary toolbar (Import, Save Rig, Load Rig, Export SVG, Undo, Redo, Reset Pose) and the
-  tool palette are always visible.
-- **Mesh:** show/hide overlay, dilation, and target edge length are primary. Simplify tolerance,
-  raster resolution, minimum hole area, and generator version are inside **Advanced mesh
-  settings** (collapsed by default).
-- **Solver:** advanced type, max iterations, fallback policy, and inversion policy are inside
-  **Advanced solver settings** (collapsed by default), with tolerance/weights as readouts.
-- Unavailable actions are dimmed, not removed. Advanced controls are disabled while a rebuild
-  or import is busy.
-- Named poses are supported by the rig format but intentionally have no editor UI in v1; the
-  inspector footer states this.
+1. An active pin drag is cancelled: the drag-start pose is restored, the selection is kept, the
+   pending history entry is dropped, and the live readout clears.
+2. Otherwise a selected pin is cleared.
+3. Otherwise Add Pin or Pan returns to Select, with the Select status message.
+4. Otherwise Escape is a no-op in Select with nothing selected.
 
-## Keyboard shortcuts
+Open dialogs and popovers consume Escape first (they listen in the capture phase and stop
+propagation), close, and restore focus to their trigger. That includes the Details and
+save-options popovers, so Escape never clears a pin selection while one of them is open.
 
-| Action | Shortcut |
-| --- | --- |
-| Select / Move tool | `V` |
-| Add Pin tool | `P` |
-| Pan tool | `H` |
-| Temporary pan | `Space` (hold) |
-| Nudge selected pin | Arrow keys (`1` viewBox unit) |
-| Nudge ×5 | `Shift` + Arrow keys |
-| Delete selected pin | `Delete` / `Backspace` |
-| Lock / unlock selected pin | `L` |
-| Toggle mesh overlay | `M` |
-| Undo | `Cmd/Ctrl+Z` |
-| Redo | `Cmd/Ctrl+Shift+Z` |
-| Reset pose | `Cmd/Ctrl+Shift+R` |
-| Fit artwork | `0` or `Cmd/Ctrl+0` |
-| Zoom in / out | `+`/`=` / `-`/`_` |
-| Cancel drag / clear selection | `Escape` |
+**Suppression and modifiers.** Global shortcuts are ignored while focus is in an input, textarea,
+select, or contenteditable element, and while any dialog (including an open popover) is present;
+`F2` is the only exception, and only for an already-open pin-name field. Plain-key shortcuts are
+ignored while `Cmd`/`Ctrl`/`Alt` is held. The Help dialog renders `⌘` on macOS and `Ctrl`
+elsewhere. Wheel/trackpad zoom works over the artboard.
 
-Shortcuts are also listed in the tool palette. Global shortcuts are suppressed while typing in
-an input, textarea, select, or contenteditable element, and while a modal dialog is open.
-Wheel/trackpad zoom is supported; the artboard viewport controls also provide Fit/100%
-controls.
+## Inspector
 
-## Accessibility notes
+Two tabs share one docked inspector: `Pins` (default) and `Document`. Tabs use
+`role="tablist"`/`role="tab"`/`role="tabpanel"` with `aria-selected` and `aria-controls`; arrow
+keys, `Home`, and `End` move between them. Both panels stay mounted and the inactive one is
+`hidden`, so an in-progress draft and scroll position survive a switch.
 
-- **Semantics:** the shell uses labeled landmarks (`role="toolbar"`, `nav aria-label="Tools"`,
-  `aside aria-label="Inspector"`, `footer aria-label="Status"`, `role="dialog"`). The tool
-  palette uses `aria-pressed`; pins use buttons with descriptive `aria-label`s and
-  `aria-pressed`; the inspector exposes `aria-busy`, labeled inputs, and `aria-valuetext` for
-  strength.
-- **Focus:** `:focus-visible` uses a 2px accent outline with a 1px offset. Focus is never
-  removed; keyboard focus is visible on buttons, inputs, and modal actions.
-- **Keyboard operation:** tool selection, pin selection/deletion/locking, nudge, undo/redo,
-  reset, and zoom/fit are reachable from the keyboard. Pan uses the `Space` modifier plus a
-  pointer drag (or the `H` tool). `Escape` is handled by the drag capture phase first, then by
-  the app-level deselect handler.
-- **Colour independence:** fixed vs movable uses square-with-cross vs circular target, and the
-  selected state adds a dashed focus ring and thicker stroke. Text labels repeat the state.
-- **Motion:** a `prefers-reduced-motion: reduce` rule collapses animation and transition
-  durations to near-zero.
-- **Contrast and testing:** the palette is designed for sufficient contrast, but a formal WCAG
-  audit and automated contrast measurement were **not** performed in this implementation. Treat
-  that as unverified rather than certified.
-- **Screen-reader testing:** ARIA attributes and labels are present in the code, but no
-  screen-reader session was recorded. That is also unverified.
+**Pins tab.** A `Pins (n)` heading over a compact list, then the selected-pin editor.
 
-## Notable non-goals
+- **Pin list.** Each row selects its pin, shows the name and `Movable · 100%` or `Fixed · 100%`,
+  and uses the selected treatment described above. There are no per-row lock/delete actions.
+- **Inline rename.** Double-click the name, press `F2`, or use `Rename`. `Enter` or blur commits
+  one history entry; `Escape` reverts; an empty or whitespace-only name is rejected (the stored
+  name is unchanged, no entry is added). Duplicate names are allowed.
+- **Selected-pin editor.** Read-only heading (name + `Movable`/`Fixed`) with a `Rename` action;
+  `Fixed (locked at rest)` checkbox; `Strength` slider plus numeric input (`0–1`, step 0.01,
+  synchronized, clamped to 0–1); `Position X`/`Position Y` numeric inputs (step 0.001, root
+  viewBox units, disabled for fixed pins with a visible reason); a `Rest` readout; and
+  `Delete Pin`.
+- **Numeric semantics.** Strength and X/Y drafts commit once on `Enter` or blur, revert on
+  `Escape`, and reject empty/non-finite drafts. A finite X/Y value is committed even when it is
+  outside the mesh or viewBox; the UI invents no new warning. Unfocused fields follow store
+  updates from drags and nudges without overwriting a draft in progress.
+- **Empty states.** No artwork: “Import an SVG to add pins” with `Import…`. No pins: “No pins
+  yet” with `Add Pin`. No selection: “Select a pin” plus a short explanation.
 
-- No literal Platinum/1995 control reproduction, unlicensed bundled fonts, textures, or
-  skeuomorphic chrome.
-- No animation timeline, playback controls, or mobile/touch-first layout in v1.
-- No modal “Apply deformation” workflow; editing is direct and undoable.
+**Document tab.**
+
+- **Artwork:** file name, path count, formatted working viewBox, and the source-space decision
+  with its note. No raw hashes or import timings live in the editor.
+- **Mesh:** vertices, triangles, dilation, density, last rebuild, dilation and target-edge
+  inputs, and a collapsed `Advanced mesh settings` disclosure (simplify tolerance, raster
+  resolution, minimum hole area, generator). The mesh overlay toggle is on the canvas toolbar,
+  not here.
+- **Solver:** a collapsed `Advanced solver settings` disclosure (type, max iterations, fallback
+  policy, inversion policy, current type/tolerance/weights readouts). Advanced sections are
+  collapsed by default and disabled while a rebuild runs.
+- **Warnings:** counted heading and a list with severity, code, message, and a per-warning
+  `Dismiss`. The empty case reads “No warnings.” The list is programmatically focusable but is
+  not auto-focused when the tab is opened normally.
+
+## Status, Details, and warnings
+
+Always visible in the 30px status bar:
+
+- the polite status message (live region, ellipsised with a full-value title);
+- a busy spinner while importing or rebuilding;
+- a live drag readout (`X 0.000 · Y 0.000`) during a pin drag, cleared on release, cancel, or
+  busy;
+- the warnings badge, rendered **only when the count is above zero** (`Warnings: 2` plus icon);
+- `Zoom`, `Pins`, `Solver`, and `Clean`/`Unsaved`;
+- `Details`.
+
+The status bar never carries source hashes, mesh counts, dilation, or timings; those moved to
+Details. At 1024px the `Solver` item and the drag readout are hidden by CSS; the solver value
+remains in the DOM and in Details, and X/Y remain editable in the pin editor.
+
+**Details** is a non-modal, upward-opening popover with labelled groups:
+
+- **Document:** source file, SHA-256 prefix, rig file with mode and hash status;
+- **Mesh:** vertices, triangles, dilation, generator, last rebuild;
+- **Solver:** type, tolerance, weights, last solve, last preview;
+- **Selected pin:** name and position;
+- **Warnings:** the current count (always shown, including zero);
+- **About:** core version and “SVG puppet warp”.
+
+It closes on `Escape`, an outside pointer press, or the trigger, and returns focus to the
+`Details` button. It never changes the document or the selection.
+
+**Warnings.** Activating the badge opens the Document tab (reopening a collapsed inspector) and
+focuses the warnings list; activating it again re-focuses the list. Dismissal removes that
+warning as before; when the dismissed row held focus, focus moves to the stable `Details`
+control. The badge disappears at zero, but the count remains in Details. Warnings are never
+removed silently.
+
+## Save, load, export, and Help
+
+- **Import…** and **Load Rig…** keep the existing hidden file inputs, drag-and-drop import,
+  validation, dirty prompt, and source-hash mismatch dialog. Drag and drop remains window-wide
+  and shows a “Drop an .svg file to import” overlay.
+- **Save Rig** downloads `<source-base>.rig.json` directly. The adjacent caret opens **save
+  options** without saving: an `Embed source` checkbox, the current `Paired source` /
+  `Embedded source` state, and one sentence explaining both modes. Toggling it changes the next
+  save only — it does not save, dirty the document, or add history. Escape, an outside click, and
+  the caret close the popover and restore focus to the caret.
+- **Export SVG** keeps its current naming and structure-preserving output; the status message
+  reports the file name and size.
+- **Unsaved changes** is modal with `Save Rig` (initial focus), `Discard`, and `Cancel`.
+  Cancelling leaves the document unchanged and says so in the status message. A successful save
+  from the dialog continues the deferred import/load.
+- **Source mismatch** is modal, lists the rig name, SVG name, and 12-character expected/actual
+  hash prefixes, and offers `Load anyway` (danger) or `Cancel` (initial focus). Invalid rigs
+  leave the current document untouched.
+- **Help** (rail `?` or the `?` key) opens a modal grouped reference — Tools, Pins, View,
+  History — with platform-aware modifier labels. `Close` is the initial focus; Escape closes and
+  focus returns to the Help button. There is no permanent shortcut reference in the shell.
+
+## Feedback and recovery
+
+- **Delete undo toast.** Deleting from the editor or with `Delete`/`Backspace` shows “Pin “Name”
+  deleted.” with `Undo`, `Dismiss`, and an icon close. It is a polite `role="status"` region above
+  the status bar, has no animation, and auto-dismisses after 8 seconds with no hover pause.
+  It renders only while the deletion is still the latest revision **and** belongs to the current
+  document; any revision change (including a selection-only commit), undo/redo, or document
+  replacement clears it, so Undo can never revert the wrong edit. Toolbar Undo remains the
+  always-available recovery path.
+- **History and dirty state.** History is snapshot-based: every pin add/delete/rename/lock/
+  strength/position edit, nudge, reset, mesh change, and solver change adds one entry; a pointer
+  drag adds one entry committed at drag end. Undo/redo restores mesh, pins, and pose and keeps a
+  selected pin only if it still exists; a new edit invalidates redo. Reset Pose restores the
+  original path data byte-for-byte and is undoable. The dirty flag is set by the first real edit,
+  is **not** cleared by undo/redo, and clears only on a successful import, save, or load.
+- **Loading and busy.** Import shows the loading card (“Importing and meshing…”) and a status
+  spinner; Import/Load/Save/Export, canvas history/pose actions, and inspector fields are
+  disabled. A mesh rebuild reports a busy status, sets `aria-busy` on the inspector with a
+  notice, and yields one paint before the synchronous work.
+- **Errors.** A failed import stays in the canvas as an `alert` with the message and a
+  `Choose another SVG…` recovery action. Load/export/save failures keep the current document and
+  appear in the dismissible error banner below the header and as warnings.
+- **Dialogs.** Unsaved-changes, source-mismatch, and Help are modal: labelled, `aria-modal`,
+  focused on a safe action, Tab/Shift+Tab trapped, background made `inert`, Escape mapped to
+  cancel where one exists, and focus restored to the invoking control on close.
+
+## Accessibility
+
+- **Landmarks and semantics.** `header` with an `h1`; `nav aria-label="Tools"`; `main
+  aria-label="Artboard"`; `aside aria-label="Inspector"` (with `aria-busy` and `inert` while
+  collapsed); `footer aria-label="Status"`. The canvas toolbar is a labelled `toolbar`. Tabs,
+  popovers, dialogs, and toasts use the roles described above; canvas pins are buttons with
+  descriptive names and `aria-pressed`; form controls have labels and the strength slider has an
+  `aria-valuetext` percentage.
+- **Keyboard operation.** Every command has a visible control; shortcuts are supplementary. Pin
+  selection, rename, lock, strength, position, nudge, delete, undo/redo, tabs, Details, save
+  options, Help, and dialogs are keyboard-operable. Canvas pin placement remains a pointer
+  surface (the Pins list is the keyboard path to every pin).
+- **Focus.** Visible on every interactive control, never removed. Dialogs trap focus and restore
+  it on close; popovers restore focus to their trigger without trapping. Collapsing/expanding
+  the inspector deliberately moves focus to the restore button or the active tab.
+- **Targets and labels.** Controls are at least 24px high; the canvas pin hit area is 26px.
+  Icon-only controls have accessible names (and tooltips where useful). No state relies on
+  colour: shape, text, icons, and `aria-pressed`/`aria-selected` repeat it. Long values wrap or
+  ellipsise with full text in a `title`.
+- **Motion.** Reduced-motion mode collapses animations and transitions to near-zero.
+- **Contrast spot checks.** Measured in the task-14 review: body `#1c1c1b` on `#fafaf9` 16.33:1;
+  secondary `#5f5f5b` on `#fafaf9` 6.14:1; meta `#6c6c67` 4.67:1 on `--surface-0` and 5.05:1 on
+  `--surface-1`; white on accent `#2456a6` 7.10:1; warning `#6b4b00` on `#fff8dc` 7.49:1;
+  danger `#8a1f1f` on `#fff0f0` 8.26:1; focus accent on `--surface-1` 6.80:1; control outlines
+  `#92928c` 3.13:1 on white and 3.00:1 on `--surface-1`. `--border-1` rules are decorative
+  separators, not the only boundary of a control.
+
+**Verification status.** Accessibility was checked with automated Playwright coverage, a
+headless keyboard pass, focus/geometry measurements, and the contrast spot checks above. **No
+formal WCAG certification, third-party accessibility audit, or screen-reader session has been
+performed.** Treat assistive-technology behaviour as unverified, not as passing.
+
+## Preservation and non-goals
+
+The refactor is UI-only. Import/sanitisation, warnings, mesh generation, solvers, path
+reconstruction, export output, the rig schema, and the paired/embedded source behaviour are
+unchanged; `@big-rig/core`, `apps/runtime-example`, and `fixtures/` are untouched by the UI
+contract.
+
+Not part of the editor: animation or keyframes, named-pose UI, new pin types or radius
+influence, deformation features beyond pins, mobile/touch layout, dark mode or theme switching,
+custom font loading, design-token sharing across apps, icon/component/CSS/test dependencies,
+and formal accessibility certification.
+
+## Review evidence
+
+- [Plan](../md/features/002_ui_refactor/plan.md) · [Investigation](../md/features/002_ui_refactor/investigation.md) · [Task backlog](../md/features/002_ui_refactor/tasks/entry.md)
+- Screenshots (headless Chromium): [empty, 1440](../md/features/002_ui_refactor/reviews/assets/after-empty-1440.png) ·
+  [loaded, 1440](../md/features/002_ui_refactor/reviews/assets/after-loaded-1440.png) ·
+  [selected, 1440](../md/features/002_ui_refactor/reviews/assets/after-selected-1440.png) ·
+  [details, 1440](../md/features/002_ui_refactor/reviews/assets/after-details-1440.png) ·
+  [warnings, 1440](../md/features/002_ui_refactor/reviews/assets/after-warnings-1440.png) ·
+  [help, 1440](../md/features/002_ui_refactor/reviews/assets/after-help-1440.png) ·
+  [delete toast, 1440](../md/features/002_ui_refactor/reviews/assets/after-delete-toast-1440.png) ·
+  [save options, 1440](../md/features/002_ui_refactor/reviews/assets/after-save-options-1440.png) ·
+  [loaded, 1024](../md/features/002_ui_refactor/reviews/assets/after-loaded-1024.png) ·
+  [selected, 1024](../md/features/002_ui_refactor/reviews/assets/after-selected-1024.png) ·
+  [collapsed inspector, 1024](../md/features/002_ui_refactor/reviews/assets/after-inspector-collapsed-1024.png) ·
+  [header reflow, 1024](../md/features/002_ui_refactor/reviews/assets/after-header-reflow-1024.png)
+
+The screenshots are evidence from headless Chromium, not a substitute for a live human visual
+review.

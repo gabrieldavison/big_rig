@@ -1,148 +1,22 @@
-import { fileURLToPath } from 'node:url';
+import { expect, test } from '@playwright/test';
 
-import { expect, test, type Page } from '@playwright/test';
-
-const INK_GESTURE = fileURLToPath(
-  new URL('../../../fixtures/ink-gesture.svg', import.meta.url),
-);
-
-interface ConsoleCapture {
-  errors: string[];
-}
-
-interface MeshCenter {
-  rootX: number;
-  rootY: number;
-  x: number;
-  y: number;
-}
-
-function captureConsoleErrors(page: Page): ConsoleCapture {
-  const capture: ConsoleCapture = { errors: [] };
-  page.on('console', (message) => {
-    if (message.type() === 'error') capture.errors.push(`console: ${message.text()}`);
-  });
-  page.on('pageerror', (error) => {
-    capture.errors.push(`pageerror: ${error.message}`);
-  });
-  return capture;
-}
-
-async function importFixture(page: Page): Promise<void> {
-  await page.goto('/');
-  await page.getByTestId('file-input').setInputFiles(INK_GESTURE);
-  await expect(page.getByTestId('artwork-root')).toBeVisible();
-  await expect(page.getByTestId('mesh-overlay')).toBeVisible();
-  await expect(page.getByTestId('mesh-wireframe')).toHaveAttribute('d', /^M/);
-  await expect
-    .poll(async () => {
-      const text = (await page.getByTestId('status-zoom').textContent()) ?? '';
-      return Number(text.replace('%', ''));
-    })
-    .toBeGreaterThan(100);
-}
-
-async function allPathData(page: Page): Promise<string[]> {
-  return page
-    .getByTestId('artwork-root')
-    .locator('path')
-    .evaluateAll((paths) => paths.map((path) => path.getAttribute('d') ?? ''));
-}
-
-function numericTokens(d: string): number[] {
-  return (d.match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi) ?? []).map(Number);
-}
-
-function maxTokenDelta(first: readonly string[], second: readonly string[]): number {
-  let worst = 0;
-  for (let pathIndex = 0; pathIndex < Math.max(first.length, second.length); pathIndex += 1) {
-    const a = numericTokens(first[pathIndex] ?? '');
-    const b = numericTokens(second[pathIndex] ?? '');
-    if (a.length !== b.length) return Number.POSITIVE_INFINITY;
-    for (let index = 0; index < a.length; index += 1) {
-      worst = Math.max(worst, Math.abs((a[index] ?? 0) - (b[index] ?? 0)));
-    }
-  }
-  return worst;
-}
-
-async function meshCenters(page: Page, count = 6): Promise<MeshCenter[]> {
-  return page.evaluate((wanted) => {
-    const wire = document.querySelector('[data-testid="mesh-wireframe"]');
-    const canvas = document.querySelector('[data-testid="artboard-svg"]');
-    if (!(wire instanceof SVGPathElement) || !(canvas instanceof SVGSVGElement)) return [];
-
-    const tokens = (wire.getAttribute('d') ?? '').match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi);
-    const values = (tokens ?? []).map(Number);
-    const triangles: { area: number; x: number; y: number }[] = [];
-
-    for (let index = 0; index + 5 < values.length; index += 6) {
-      const x0 = values[index] ?? 0;
-      const y0 = values[index + 1] ?? 0;
-      const x1 = values[index + 2] ?? 0;
-      const y1 = values[index + 3] ?? 0;
-      const x2 = values[index + 4] ?? 0;
-      const y2 = values[index + 5] ?? 0;
-      const area = Math.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0));
-      triangles.push({ area, x: (x0 + x1 + x2) / 3, y: (y0 + y1 + y2) / 3 });
-    }
-
-    triangles.sort((first, second) => second.area - first.area);
-    const matrix = canvas.getScreenCTM();
-    if (matrix === null) return [];
-
-    return triangles.slice(0, wanted).map((triangle) => {
-      const point = canvas.createSVGPoint();
-      point.x = triangle.x;
-      point.y = triangle.y;
-      const screen = point.matrixTransform(matrix);
-      return { rootX: triangle.x, rootY: triangle.y, x: screen.x, y: screen.y };
-    });
-  }, count);
-}
-
-async function addPinAt(page: Page, center: MeshCenter): Promise<void> {
-  await page.getByTestId('tool-add-pin').click();
-  await page.mouse.click(center.x, center.y);
-  await expect(page.getByTestId('pin-pin-1')).toBeVisible();
-}
-
-async function dragPin(page: Page, testId: string, dx: number, dy: number): Promise<void> {
-  const pin = page.getByTestId(testId);
-  await expect(pin).toBeVisible();
-  const box = await pin.boundingBox();
-  expect(box).not.toBeNull();
-  if (box === null) return;
-  const startX = box.x + box.width / 2;
-  const startY = box.y + box.height / 2;
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  await page.mouse.move(startX + dx * 0.35, startY + dy * 0.35, { steps: 2 });
-  await page.mouse.move(startX + dx, startY + dy, { steps: 4 });
-  await page.mouse.up();
-}
-
-async function waitForPose(page: Page, original: readonly string[]): Promise<void> {
-  await expect
-    .poll(async () => maxTokenDelta(await allPathData(page), original), { timeout: 15_000 })
-    .toBeGreaterThan(0.001);
-}
-
-async function waitForRest(page: Page, original: readonly string[]): Promise<void> {
-  await expect
-    .poll(async () => maxTokenDelta(await allPathData(page), original), { timeout: 15_000 })
-    .toBeLessThan(0.000001);
-}
-
-async function setRangeValue(page: Page, testId: string, value: number): Promise<void> {
-  await page.getByTestId(testId).evaluate((element, nextValue) => {
-    const input = element as HTMLInputElement;
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-    setter?.call(input, String(nextValue));
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-  }, value);
-}
+import {
+  INK_GESTURE,
+  addPinAt,
+  allPathData,
+  captureConsoleErrors,
+  detailsNumber,
+  detailsText,
+  dragPin,
+  expectWarningsBadgeAbsent,
+  importFixture,
+  maxTokenDelta,
+  meshCenters,
+  setRangeValue,
+  showInspectorTab,
+  waitForPose,
+  waitForRest,
+} from './editorHelpers';
 
 test('inspector pin list renames, locks, changes strength and deletes with undo/redo', async ({
   page,
@@ -153,29 +27,73 @@ test('inspector pin list renames, locks, changes strength and deletes with undo/
   const [center] = await meshCenters(page, 1);
   expect(center).toBeDefined();
   if (center === undefined) return;
-  await addPinAt(page, center);
+  await addPinAt(page, center, { expectPin: 'pin-pin-1' });
 
   const row = page.getByTestId('pin-row-pin-1');
+  const nameInput = page.getByTestId('pin-row-name-input-pin-1');
   await expect(row).toContainText('Pin 1');
   await expect(row).toContainText('Movable · 100%');
+  await expect(page.getByTestId('pin-row-select-pin-1')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
 
-  await page.getByTestId('pin-row-rename-pin-1').click();
-  await expect(page.getByTestId('inspector-pin-name')).toBeFocused();
-  await page.getByTestId('inspector-pin-name').fill('Wrist');
+  // Inline rename via double-clicking the name.
+  await page.getByTestId('pin-row-name-pin-1').dblclick();
+  await expect(nameInput).toBeFocused();
+  await nameInput.fill('Wrist');
   await page.keyboard.press('Enter');
+  await expect(nameInput).toHaveCount(0);
   await expect(row).toContainText('Wrist');
-  await expect(page.getByTestId('status-selected-pin')).toHaveText('Wrist');
+  expect(await detailsText(page, 'status-selected-pin')).toBe('Wrist');
 
+  // Exactly one history entry per committed rename.
   await page.getByTestId('undo-button').click();
   await expect(row).toContainText('Pin 1');
-  await expect(page.getByTestId('status-selected-pin')).toHaveText('Pin 1');
+  expect(await detailsText(page, 'status-selected-pin')).toBe('Pin 1');
   await page.getByTestId('redo-button').click();
   await expect(row).toContainText('Wrist');
 
-  await page.getByTestId('pin-row-lock-pin-1').click();
+  // Escape reverts the draft and exits the field without a history entry.
+  await page.getByTestId('pin-row-name-pin-1').dblclick();
+  await expect(nameInput).toBeFocused();
+  await nameInput.fill('Discarded');
+  await page.keyboard.press('Escape');
+  await expect(nameInput).toHaveCount(0);
+  await expect(row).toContainText('Wrist');
+
+  // Empty and whitespace-only names are rejected.
+  await page.getByTestId('pin-row-name-pin-1').dblclick();
+  await expect(nameInput).toBeFocused();
+  await nameInput.fill('   ');
+  await page.keyboard.press('Enter');
+  await expect(nameInput).toHaveCount(0);
+  await expect(row).toContainText('Wrist');
+
+  // Neither cancelled edit added an entry: undo still returns to the first name.
+  await page.getByTestId('undo-button').click();
+  await expect(row).toContainText('Pin 1');
+  await page.getByTestId('redo-button').click();
+  await expect(row).toContainText('Wrist');
+
+  // The editor Rename action selects the pin and focuses the inline field.
+  await page.getByTestId('pin-rename').click();
+  await expect(nameInput).toBeFocused();
+  await nameInput.fill('Finger');
+  await page.keyboard.press('Enter');
+  await expect(row).toContainText('Finger');
+  expect(await detailsText(page, 'status-selected-pin')).toBe('Finger');
+  await page.getByTestId('undo-button').click();
+  await expect(row).toContainText('Wrist');
+  await page.getByTestId('redo-button').click();
+  await expect(row).toContainText('Finger');
+
+  // Lock from the selected-pin editor after selecting the row.
+  await page.getByTestId('pin-row-select-pin-1').click();
+  await page.getByTestId('inspector-pin-fixed').check();
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-fixed', 'true');
   await expect(row).toContainText('Fixed · 100%');
-  await expect(page.getByTestId('inspector-pin-fixed')).toBeChecked();
+  await expect(page.getByTestId('selected-pin-heading')).toContainText('Fixed');
 
   await page.getByTestId('undo-button').click();
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-fixed', 'false');
@@ -183,14 +101,45 @@ test('inspector pin list renames, locks, changes strength and deletes with undo/
   await page.getByTestId('redo-button').click();
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-fixed', 'true');
 
+  const strengthSlider = page.getByTestId('inspector-pin-strength');
+  const strengthInput = page.getByTestId('inspector-pin-strength-value');
   await setRangeValue(page, 'inspector-pin-strength', 0.35);
-  await expect(page.getByTestId('inspector-pin-strength-value')).toHaveText('0.35');
+  await expect(strengthInput).toHaveValue('0.35');
+  await expect(strengthSlider).toHaveValue('0.35');
   await expect(row).toContainText('Fixed · 35%');
 
   await page.getByTestId('undo-button').click();
-  await expect(page.getByTestId('inspector-pin-strength-value')).toHaveText('1.00');
+  await expect(strengthInput).toHaveValue('1');
+  await expect(strengthSlider).toHaveValue('1');
   await page.getByTestId('redo-button').click();
-  await expect(page.getByTestId('inspector-pin-strength-value')).toHaveText('0.35');
+  await expect(strengthInput).toHaveValue('0.35');
+  await expect(strengthSlider).toHaveValue('0.35');
+
+  // Numeric strength commit updates the slider and is one history entry.
+  await strengthInput.fill('0.6');
+  await strengthInput.press('Enter');
+  await expect(strengthInput).toHaveValue('0.6');
+  await expect(strengthSlider).toHaveValue('0.6');
+  await expect(row).toContainText('Fixed · 60%');
+  await page.getByTestId('undo-button').click();
+  await expect(strengthInput).toHaveValue('0.35');
+  await page.getByTestId('redo-button').click();
+  await expect(strengthInput).toHaveValue('0.6');
+
+  // Escape reverts the draft without adding a history entry.
+  await strengthInput.fill('0.9');
+  await strengthInput.press('Escape');
+  await expect(strengthInput).toHaveValue('0.6');
+  await expect(strengthSlider).toHaveValue('0.6');
+  await page.getByTestId('undo-button').click();
+  await expect(strengthInput).toHaveValue('0.35');
+  await page.getByTestId('redo-button').click();
+  await expect(strengthInput).toHaveValue('0.6');
+
+  // Fixed pins cannot edit position and expose a visible reason.
+  await expect(page.getByTestId('inspector-pin-x')).toBeDisabled();
+  await expect(page.getByTestId('inspector-pin-y')).toBeDisabled();
+  await expect(page.getByTestId('inspector-pin-fixed-reason')).toContainText('locked at rest');
 
   await page.getByTestId('inspector-pin-delete').click();
   await expect(page.getByTestId('pin-pin-1')).toHaveCount(0);
@@ -200,6 +149,92 @@ test('inspector pin list renames, locks, changes strength and deletes with undo/
   await expect(page.getByTestId('status-pins')).toHaveText('1');
   await page.getByTestId('redo-button').click();
   await expect(page.getByTestId('pin-pin-1')).toHaveCount(0);
+
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+test('numeric X/Y commits once, Escape reverts, and drag/nudge update the fields', async ({
+  page,
+}) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+
+  const [center] = await meshCenters(page, 1);
+  expect(center).toBeDefined();
+  if (center === undefined) return;
+  await addPinAt(page, center, { expectPin: 'pin-pin-1' });
+
+  const xInput = page.getByTestId('inspector-pin-x');
+  const yInput = page.getByTestId('inspector-pin-y');
+  await expect(xInput).toBeEnabled();
+  await expect(yInput).toBeEnabled();
+  await expect(xInput).toHaveAttribute('aria-label', 'Position X');
+  await expect(yInput).toHaveAttribute('aria-label', 'Position Y');
+
+  const format = (value: number): string => Number(value.toFixed(3)).toString();
+  const startX = Number(await xInput.inputValue());
+  const startY = Number(await yInput.inputValue());
+  expect(Number.isFinite(startX)).toBe(true);
+  expect(Number.isFinite(startY)).toBe(true);
+
+  // One X commit is one history entry; undo returns the previous position.
+  const nextX = format(startX + 12);
+  await xInput.fill(nextX);
+  await xInput.press('Enter');
+  await expect(xInput).toHaveValue(nextX);
+  await expect(yInput).toHaveValue(format(startY));
+  await page.getByTestId('undo-button').click();
+  await expect(xInput).toHaveValue(format(startX));
+  await expect(yInput).toHaveValue(format(startY));
+  await page.getByTestId('redo-button').click();
+  await expect(xInput).toHaveValue(nextX);
+
+  // The same holds for Y.
+  const nextY = format(startY + 7);
+  await yInput.fill(nextY);
+  await yInput.press('Enter');
+  await expect(yInput).toHaveValue(nextY);
+  await page.getByTestId('undo-button').click();
+  await expect(yInput).toHaveValue(format(startY));
+  await expect(xInput).toHaveValue(nextX);
+  await page.getByTestId('redo-button').click();
+  await expect(yInput).toHaveValue(nextY);
+
+  // Escape reverts the draft without adding an entry: undo removes the Y commit.
+  await xInput.fill(format(startX + 50));
+  await xInput.press('Escape');
+  await expect(xInput).toHaveValue(nextX);
+  await page.getByTestId('undo-button').click();
+  await expect(xInput).toHaveValue(nextX);
+  await expect(yInput).toHaveValue(format(startY));
+
+  // Empty/invalid drafts also revert without committing.
+  await yInput.fill('');
+  await yInput.press('Enter');
+  await expect(yInput).toHaveValue(format(startY));
+  await page.getByTestId('undo-button').click();
+  await expect(xInput).toHaveValue(format(startX));
+
+  // Nudge and drag both publish the new position to the fields.
+  const beforeNudgeX = Number(await xInput.inputValue());
+  const beforeNudgeY = Number(await yInput.inputValue());
+  await page.keyboard.press('ArrowRight');
+  await expect
+    .poll(async () => Number(await xInput.inputValue()))
+    .toBeGreaterThan(beforeNudgeX + 0.5);
+  await expect
+    .poll(async () => Number(await yInput.inputValue()))
+    .toBeCloseTo(beforeNudgeY, 3);
+
+  const beforeDragX = Number(await xInput.inputValue());
+  const beforeDragY = Number(await yInput.inputValue());
+  await dragPin(page, 'pin-pin-1', 30, 18);
+  await expect
+    .poll(async () => Math.abs(Number(await xInput.inputValue()) - beforeDragX))
+    .toBeGreaterThan(0.5);
+  await expect
+    .poll(async () => Math.abs(Number(await yInput.inputValue()) - beforeDragY))
+    .toBeGreaterThan(0.5);
 
   expect(consoleCapture.errors).toEqual([]);
 });
@@ -214,7 +249,7 @@ test('undo/redo covers add, drag, delete and reset; one drag is one history entr
   const [center] = await meshCenters(page, 1);
   expect(center).toBeDefined();
   if (center === undefined) return;
-  await addPinAt(page, center);
+  await addPinAt(page, center, { expectPin: 'pin-pin-1' });
   await expect(page.getByTestId('status-pins')).toHaveText('1');
 
   await page.getByTestId('undo-button').click();
@@ -224,7 +259,7 @@ test('undo/redo covers add, drag, delete and reset; one drag is one history entr
 
   const restBox = await page.getByTestId('pin-pin-1').boundingBox();
   expect(restBox).not.toBeNull();
-  await dragPin(page, 'pin-pin-1', 48, 26);
+  await dragPin(page, 'pin-pin-1', 48, 26, { leadIn: true, steps: 4 });
   await waitForPose(page, original);
 
   // A multi-step pointer drag is a single undo entry: one undo returns the pin
@@ -266,51 +301,47 @@ test('changing mesh density preserves pins and is one undo entry', async ({ page
   const [center] = await meshCenters(page, 1);
   expect(center).toBeDefined();
   if (center === undefined) return;
-  await addPinAt(page, center);
-  await page.getByTestId('pin-row-rename-pin-1').click();
-  await page.getByTestId('inspector-pin-name').fill('Keep me');
+  await addPinAt(page, center, { expectPin: 'pin-pin-1' });
+  await page.getByTestId('pin-row-name-pin-1').dblclick();
+  const nameInput = page.getByTestId('pin-row-name-input-pin-1');
+  await expect(nameInput).toBeFocused();
+  await nameInput.fill('Keep me');
   await page.keyboard.press('Enter');
+  await expect(nameInput).toHaveCount(0);
   await expect(page.getByTestId('pin-row-pin-1')).toContainText('Keep me');
 
-  const verticesBefore = Number(
-    (await page.getByTestId('status-vertices').textContent())?.replace(/,/g, ''),
-  );
-  const trianglesBefore = Number(
-    (await page.getByTestId('status-triangles').textContent())?.replace(/,/g, ''),
-  );
+  const verticesBefore = await detailsNumber(page, 'status-vertices');
+  const trianglesBefore = await detailsNumber(page, 'status-triangles');
 
+  await showInspectorTab(page, 'document');
   await page.getByTestId('inspector-mesh-density').fill('1.6');
   await page.keyboard.press('Enter');
 
   await expect
-    .poll(
-      async () =>
-        Number((await page.getByTestId('status-vertices').textContent())?.replace(/,/g, '')),
-      { timeout: 30_000 },
-    )
+    .poll(async () => detailsNumber(page, 'status-vertices'), { timeout: 30_000 })
     .not.toBe(verticesBefore);
 
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Keep me');
   await expect(page.getByTestId('status-pins')).toHaveText('1');
   await expect(page.getByTestId('pin-pin-1')).toBeVisible();
   await expect(page.getByTestId('mesh-density')).toHaveText('1.6 units');
-  await expect(page.getByTestId('status-mesh-time')).not.toHaveText('—');
+  expect(await detailsText(page, 'status-mesh-time')).not.toBe('—');
   await expect(page.getByTestId('warning-list')).not.toContainText('mesh-rebuild-aborted');
 
+  // The pin list keeps the inline-renamed name across the mesh rebuild.
+  await showInspectorTab(page, 'pins');
+  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Keep me');
+
+  await showInspectorTab(page, 'document');
   await page.getByTestId('undo-button').click();
   await expect
-    .poll(
-      async () =>
-        Number((await page.getByTestId('status-vertices').textContent())?.replace(/,/g, '')),
-      { timeout: 30_000 },
-    )
+    .poll(async () => detailsNumber(page, 'status-vertices'), { timeout: 30_000 })
     .toBe(verticesBefore);
   await expect(page.getByTestId('mesh-density')).toHaveText('1.0 units');
-  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Keep me');
   await expect(page.getByTestId('pin-pin-1')).toBeVisible();
-  expect(Number((await page.getByTestId('status-triangles').textContent())?.replace(/,/g, ''))).toBe(
-    trianglesBefore,
-  );
+  expect(await detailsNumber(page, 'status-triangles')).toBe(trianglesBefore);
+
+  await showInspectorTab(page, 'pins');
+  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Keep me');
 
   expect(consoleCapture.errors).toEqual([]);
 });
@@ -326,17 +357,21 @@ test('changing solver type re-solves the current pose', async ({ page }) => {
   expect(center).toBeDefined();
   expect(anchor).toBeDefined();
   if (center === undefined || anchor === undefined) return;
-  await addPinAt(page, center);
+  await addPinAt(page, center, { expectPin: 'pin-pin-1' });
   await page.getByTestId('tool-add-pin').click();
   await page.mouse.click(anchor.x, anchor.y);
   await expect(page.getByTestId('pin-pin-2')).toBeVisible();
-  await page.getByTestId('pin-row-lock-pin-2').click();
+  // Row-level lock no longer exists: select the row, then use the editor.
+  await page.getByTestId('pin-row-select-pin-2').click();
+  await page.getByTestId('inspector-pin-fixed').check();
   await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-fixed', 'true');
+  await expect(page.getByTestId('pin-row-pin-2')).toContainText('Fixed · 100%');
 
   // The approved M2 default is MLS. A small pose keeps ARAP away from its
   // inversion fallback, so the ARAP and MLS outputs genuinely differ.
-  await dragPin(page, 'pin-pin-1', 14, 7);
+  await dragPin(page, 'pin-pin-1', 14, 7, { leadIn: true, steps: 4 });
   await waitForPose(page, original);
+  await showInspectorTab(page, 'document');
   await expect(page.getByTestId('warning-list')).not.toContainText('solver-fallback-mls');
   const defaultPose = await allPathData(page);
   await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
@@ -346,7 +381,7 @@ test('changing solver type re-solves the current pose', async ({ page }) => {
   await page.getByTestId('inspector-solver-type').selectOption('arap');
   await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
   await expect(page.getByTestId('inspector-solver-current')).toHaveText('ARAP');
-  await expect(page.getByTestId('status-solve')).not.toHaveText('—');
+  expect(await detailsText(page, 'status-solve')).not.toBe('—');
   await expect
     .poll(async () => maxTokenDelta(await allPathData(page), defaultPose), { timeout: 15_000 })
     .toBeGreaterThan(0.000001);
@@ -370,9 +405,10 @@ test('status counts update and the dirty flag only clears on a new import', asyn
   const consoleCapture = captureConsoleErrors(page);
   await importFixture(page);
 
-  await expect(page.getByTestId('status-vertices')).not.toHaveText('0');
-  await expect(page.getByTestId('status-triangles')).not.toHaveText('0');
-  await expect(page.getByTestId('status-warnings')).toHaveText('0');
+  expect(await detailsText(page, 'status-vertices')).not.toBe('0');
+  expect(await detailsText(page, 'status-triangles')).not.toBe('0');
+  await expectWarningsBadgeAbsent(page);
+  expect(await detailsText(page, 'details-warnings')).toBe('0');
   await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'false');
   await expect(page.getByTestId('undo-button')).toBeDisabled();
   await expect(page.getByTestId('redo-button')).toBeDisabled();
@@ -383,10 +419,10 @@ test('status counts update and the dirty flag only clears on a new import', asyn
   const [center] = await meshCenters(page, 1);
   expect(center).toBeDefined();
   if (center === undefined) return;
-  await addPinAt(page, center);
+  await addPinAt(page, center, { expectPin: 'pin-pin-1' });
 
   await expect(page.getByTestId('status-pins')).toHaveText('1');
-  await expect(page.getByTestId('status-selected-pin')).toHaveText('Pin 1');
+  expect(await detailsText(page, 'status-selected-pin')).toBe('Pin 1');
   await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
   await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'true');
   await expect(page.getByTestId('undo-button')).toBeEnabled();
@@ -402,8 +438,9 @@ test('status counts update and the dirty flag only clears on a new import', asyn
   const surface = await page.getByTestId('artboard-surface').boundingBox();
   expect(surface).not.toBeNull();
   if (surface !== null) await page.mouse.click(surface.x + 6, surface.y + 6);
+  await showInspectorTab(page, 'document');
   await expect(page.getByTestId('warning-list')).toContainText('pin-outside-mesh');
-  await expect(page.getByTestId('status-warnings')).not.toHaveText('0');
+  await expect(page.getByTestId('status-warnings')).toHaveText(/^Warnings: [1-9]\d*$/);
 
   await page.getByTestId('file-input').setInputFiles(INK_GESTURE);
   await expect(page.getByTestId('dirty-dialog')).toBeVisible();

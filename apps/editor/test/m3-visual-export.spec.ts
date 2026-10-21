@@ -4,90 +4,21 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test, type Page } from '@playwright/test';
 
-const INK_GESTURE = fileURLToPath(
-  new URL('../../../fixtures/ink-gesture.svg', import.meta.url),
-);
+import {
+  allPathData,
+  captureConsoleErrors,
+  importExportableFixture,
+  maxTokenDelta,
+  meshCenters,
+} from './editorHelpers';
+
 const ASSETS_DIR = fileURLToPath(
   new URL('../../../md/features/001_initial_implementation/reviews/assets/', import.meta.url),
 );
 const WRITE_EVIDENCE = process.env['M3_WRITE_EVIDENCE'] === '1';
 
-interface MeshCenter {
-  rootX: number;
-  rootY: number;
-  x: number;
-  y: number;
-}
-
-async function importFixture(page: Page): Promise<void> {
-  await page.goto('/');
-  await page.getByTestId('file-input').setInputFiles(INK_GESTURE);
-  await expect(page.getByTestId('artwork-root')).toBeVisible();
-  await expect(page.getByTestId('mesh-overlay')).toBeVisible();
-  await expect(page.getByTestId('export-svg')).toBeEnabled();
-}
-
-async function meshCenters(page: Page, count = 1): Promise<MeshCenter[]> {
-  return page.evaluate((wanted) => {
-    const wire = document.querySelector('[data-testid="mesh-wireframe"]');
-    const canvas = document.querySelector('[data-testid="artboard-svg"]');
-    if (!(wire instanceof SVGPathElement) || !(canvas instanceof SVGSVGElement)) return [];
-
-    const tokens = (wire.getAttribute('d') ?? '').match(
-      /-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi,
-    );
-    const values = (tokens ?? []).map(Number);
-    const triangles: { area: number; x: number; y: number }[] = [];
-    for (let index = 0; index + 5 < values.length; index += 6) {
-      const x0 = values[index] ?? 0;
-      const y0 = values[index + 1] ?? 0;
-      const x1 = values[index + 2] ?? 0;
-      const y1 = values[index + 3] ?? 0;
-      const x2 = values[index + 4] ?? 0;
-      const y2 = values[index + 5] ?? 0;
-      const area = Math.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0));
-      triangles.push({ area, x: (x0 + x1 + x2) / 3, y: (y0 + y1 + y2) / 3 });
-    }
-    triangles.sort((first, second) => second.area - first.area);
-
-    const matrix = canvas.getScreenCTM();
-    if (matrix === null) return [];
-    return triangles.slice(0, wanted).map((triangle) => {
-      const point = canvas.createSVGPoint();
-      point.x = triangle.x;
-      point.y = triangle.y;
-      const screen = point.matrixTransform(matrix);
-      return { rootX: triangle.x, rootY: triangle.y, x: screen.x, y: screen.y };
-    });
-  }, count);
-}
-
-async function pathData(page: Page): Promise<string[]> {
-  return page
-    .getByTestId('artwork-root')
-    .locator('path')
-    .evaluateAll((paths) => paths.map((path) => path.getAttribute('d') ?? ''));
-}
-
-function numericTokens(d: string): number[] {
-  return (d.match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi) ?? []).map(Number);
-}
-
-function maxTokenDelta(first: readonly string[], second: readonly string[]): number {
-  let worst = 0;
-  for (let pathIndex = 0; pathIndex < Math.max(first.length, second.length); pathIndex += 1) {
-    const a = numericTokens(first[pathIndex] ?? '');
-    const b = numericTokens(second[pathIndex] ?? '');
-    if (a.length !== b.length) return Number.POSITIVE_INFINITY;
-    for (let index = 0; index < a.length; index += 1) {
-      worst = Math.max(worst, Math.abs((a[index] ?? 0) - (b[index] ?? 0)));
-    }
-  }
-  return worst;
-}
-
 async function addPinAndMove(page: Page, dx: number, dy: number): Promise<string[]> {
-  const original = await pathData(page);
+  const original = await allPathData(page);
   const [center] = await meshCenters(page, 1);
   expect(center).toBeDefined();
   if (center === undefined) return original;
@@ -109,7 +40,7 @@ async function addPinAndMove(page: Page, dx: number, dy: number): Promise<string
   await page.mouse.up();
 
   await expect
-    .poll(async () => maxTokenDelta(await pathData(page), original), { timeout: 15_000 })
+    .poll(async () => maxTokenDelta(await allPathData(page), original), { timeout: 15_000 })
     .toBeGreaterThan(0.001);
   // Pointer-up flushes the export tolerance and React publishes the preview `d`.
   await page.evaluate(
@@ -197,13 +128,9 @@ async function compareInBrowser(
 test('editor preview geometry and downloaded export render identically in Chromium', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') consoleErrors.push(`console: ${message.text()}`);
-  });
-  page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
+  const consoleCapture = captureConsoleErrors(page);
 
-  await importFixture(page);
+  await importExportableFixture(page);
   await addPinAndMove(page, 42, 24);
 
   const previewSvg = await page.evaluate(() => {
@@ -257,5 +184,5 @@ test('editor preview geometry and downloaded export render identically in Chromi
     }
   }
 
-  expect(consoleErrors).toEqual([]);
+  expect(consoleCapture.errors).toEqual([]);
 });

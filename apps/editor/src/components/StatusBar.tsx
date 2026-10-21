@@ -1,119 +1,124 @@
+import { useCallback, useState, type RefObject } from 'react';
+
 import type { EditorState } from '../state/editorState';
+import { DetailsPopover } from './DetailsPopover';
+import { DetailsIcon, WarningIcon } from './icons';
 
 interface StatusBarProps {
   state: EditorState;
+  dragReadout: { x: number; y: number } | null;
+  detailsButtonRef: RefObject<HTMLButtonElement | null>;
+  /** Open the Document tab and request focus on its warnings list. */
+  onActivateWarnings: () => void;
 }
 
-function formatDuration(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return '—';
-  return `${value.toFixed(value < 10 ? 1 : 0)} ms`;
-}
+export function StatusBar({
+  state,
+  dragReadout,
+  detailsButtonRef,
+  onActivateWarnings,
+}: StatusBarProps) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const warningCount = state.warnings.length;
+  const pinCount = state.rig?.session.pins.length ?? 0;
+  const solverType = state.rig?.session.solver.type ?? null;
+  const working = state.phase === 'loading' || state.busy !== null;
 
-export function StatusBar({ state }: StatusBarProps) {
-  const artwork = state.artwork;
-  const rig = state.rig;
-  const displayMesh = rig?.session.mesh ?? artwork?.mesh ?? null;
-  const options = displayMesh?.generator.options ?? null;
-  const pinCount = rig?.session.pins.length ?? 0;
-  const selectedPin = rig?.session.pins.find((pin) => pin.id === rig.selectedPinId) ?? null;
-  const solverType = rig?.session.solver.type ?? null;
-  const sourceHash = artwork?.sourceHash ?? null;
-  const rigFile = state.rigFile;
+  const closeDetails = useCallback(() => {
+    setDetailsOpen(false);
+  }, []);
 
   return (
     <footer className="status-bar" aria-label="Status">
-      <span className="status-bar__message" data-testid="status-message">
+      {working && (
+        <span className="status-bar__busy" data-testid="status-busy" aria-hidden="true">
+          <span className="status-bar__spinner" aria-hidden="true" />
+        </span>
+      )}
+      <span
+        className="status-bar__message"
+        data-testid="status-message"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        title={state.statusMessage}
+      >
         {state.statusMessage}
       </span>
-
-      <span className="status-bar__group">
-        <span className="status-bar__item" title="Source SVG file name">
-          Source{' '}
-          <strong data-testid="status-source-name">{artwork === null ? '—' : artwork.fileName}</strong>
-        </span>
+      {dragReadout !== null && (
         <span
-          className="status-bar__item"
-          title="SHA-256 of the canonical sanitized source (the rig source-identity hash)"
+          className="status-bar__readout"
+          data-testid="drag-readout"
+          aria-live="off"
         >
-          Hash{' '}
-          <strong data-testid="status-source-hash">
-            {sourceHash === null ? '—' : `${sourceHash.slice(0, 8)}…`}
-          </strong>
+          X {dragReadout.x.toFixed(3)} · Y {dragReadout.y.toFixed(3)}
         </span>
-        <span className="status-bar__item" title="Most recently loaded or saved rig file">
-          Rig{' '}
-          <strong
-            data-testid="status-rig-file"
-            data-hash-status={rigFile?.hashStatus ?? 'none'}
+      )}
+
+      <div className="status-bar__metrics">
+        {warningCount > 0 && (
+          <button
+            type="button"
+            className="ui-button ui-button--small status-bar__warnings-badge"
+            onClick={onActivateWarnings}
+            aria-label={`Warnings: ${warningCount}. Show warnings in the Document tab.`}
+            data-testid="status-warnings"
+            title="Show warnings in the Document tab"
           >
-            {rigFile === null
-              ? '—'
-              : `${rigFile.fileName} (${rigFile.mode} · hash ${rigFile.hashStatus})`}
-          </strong>
-        </span>
-        <span className="status-bar__item">
+            <WarningIcon size={14} />
+            <span>Warnings: {warningCount}</span>
+          </button>
+        )}
+        <span className="status-bar__item" title="Current zoom">
           Zoom{' '}
           <strong data-testid="status-zoom">
-            {artwork === null ? '—' : `${Math.round(state.viewport.zoom * 100)}%`}
+            {state.artwork === null ? '—' : `${Math.round(state.viewport.zoom * 100)}%`}
           </strong>
         </span>
-        <span className="status-bar__item">
-          Vertices{' '}
-          <strong data-testid="status-vertices">
-            {displayMesh === null ? '0' : displayMesh.stats.vertexCount.toLocaleString()}
-          </strong>
-        </span>
-        <span className="status-bar__item">
-          Triangles{' '}
-          <strong data-testid="status-triangles">
-            {displayMesh === null ? '0' : displayMesh.stats.triangleCount.toLocaleString()}
-          </strong>
-        </span>
-        <span className="status-bar__item">
-          Dilation{' '}
-          <strong data-testid="status-dilation">
-            {options === null ? '—' : `${options.dilation} u`}
-          </strong>
-        </span>
-        <span className="status-bar__item">
-          Warnings <strong data-testid="status-warnings">{state.warnings.length}</strong>
-        </span>
-        <span className="status-bar__item">
+        <span className="status-bar__item" title="Pins in the current rig">
           Pins <strong data-testid="status-pins">{pinCount}</strong>
         </span>
-        <span className="status-bar__item">
-          Selected{' '}
-          <strong data-testid="status-selected-pin">
-            {selectedPin === null ? '—' : selectedPin.name}
-          </strong>
-        </span>
-        <span className="status-bar__item">
+        <span
+          className="status-bar__item status-bar__item--solver"
+          title="Active solver"
+        >
           Solver{' '}
           <strong data-testid="status-solver-type">
             {solverType === null ? '—' : solverType.toUpperCase()}
           </strong>
         </span>
-        <span className="status-bar__item" title="Last solve duration (session.solve)">
-          Solve{' '}
-          <strong data-testid="status-solve">{formatDuration(rig?.solveMs ?? null)}</strong>
-        </span>
-        <span className="status-bar__item" title="Last mesh rebuild duration">
-          Mesh{' '}
-          <strong data-testid="status-mesh-time">
-            {formatDuration(rig?.meshBuildMs ?? null)}
-          </strong>
-        </span>
-        <span className="status-bar__item" title="Last preview path regeneration duration">
-          Preview{' '}
-          <strong data-testid="status-preview">{formatDuration(rig?.previewMs ?? null)}</strong>
-        </span>
-        <span className="status-bar__item" title="Unsaved changes are cleared by saving or loading a rig">
-          History{' '}
+        <span
+          className="status-bar__item"
+          title="Unsaved changes are cleared by saving or loading a rig"
+        >
           <strong data-testid="status-dirty" data-dirty={state.dirty}>
             {state.dirty ? 'Unsaved' : 'Clean'}
           </strong>
         </span>
-      </span>
+
+        <div className="status-bar__details">
+          <button
+            ref={detailsButtonRef}
+            type="button"
+            className="ui-button ui-button--small status-bar__details-button"
+            onClick={() => setDetailsOpen((open) => !open)}
+            aria-expanded={detailsOpen}
+            aria-controls="details-popover"
+            aria-haspopup="dialog"
+            data-testid="details-button"
+            title="Show document, mesh, solver, pin, and warning details"
+          >
+            <DetailsIcon size={16} />
+            Details
+          </button>
+          <DetailsPopover
+            open={detailsOpen}
+            onClose={closeDetails}
+            triggerRef={detailsButtonRef}
+            state={state}
+          />
+        </div>
+      </div>
     </footer>
   );
 }

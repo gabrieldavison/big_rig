@@ -1,133 +1,16 @@
-import { fileURLToPath } from 'node:url';
-
 import { expect, test, type Page } from '@playwright/test';
 
-const INK_GESTURE = fileURLToPath(
-  new URL('../../../fixtures/ink-gesture.svg', import.meta.url),
-);
-
-interface ConsoleCapture {
-  errors: string[];
-}
-
-interface MeshCenter {
-  /** Root viewBox coordinates. */
-  rootX: number;
-  rootY: number;
-  /** Viewport CSS coordinates. */
-  x: number;
-  y: number;
-}
-
-function captureConsoleErrors(page: Page): ConsoleCapture {
-  const capture: ConsoleCapture = { errors: [] };
-  page.on('console', (message) => {
-    if (message.type() === 'error') capture.errors.push(`console: ${message.text()}`);
-  });
-  page.on('pageerror', (error) => {
-    capture.errors.push(`pageerror: ${error.message}`);
-  });
-  return capture;
-}
-
-async function importFixture(page: Page): Promise<void> {
-  await page.goto('/');
-  await page.getByTestId('file-input').setInputFiles(INK_GESTURE);
-  await expect(page.getByTestId('artwork-root')).toBeVisible();
-  await expect(page.getByTestId('mesh-overlay')).toBeVisible();
-  await expect(page.getByTestId('mesh-wireframe')).toHaveAttribute('d', /^M/);
-  // The artboard updates the fitted viewport in an effect; wait for that commit.
-  await expect
-    .poll(async () => {
-      const text = (await page.getByTestId('status-zoom').textContent()) ?? '';
-      return Number(text.replace('%', ''));
-    })
-    .toBeGreaterThan(100);
-}
-
-async function allPathData(page: Page): Promise<string[]> {
-  return page
-    .getByTestId('artwork-root')
-    .locator('path')
-    .evaluateAll((paths) => paths.map((path) => path.getAttribute('d') ?? ''));
-}
-
-function numericTokens(d: string): number[] {
-  return (d.match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi) ?? []).map(Number);
-}
-
-function maxTokenDelta(first: readonly string[], second: readonly string[]): number {
-  let worst = 0;
-  for (let pathIndex = 0; pathIndex < Math.max(first.length, second.length); pathIndex += 1) {
-    const a = numericTokens(first[pathIndex] ?? '');
-    const b = numericTokens(second[pathIndex] ?? '');
-    if (a.length !== b.length) return Number.POSITIVE_INFINITY;
-    for (let index = 0; index < a.length; index += 1) {
-      worst = Math.max(worst, Math.abs((a[index] ?? 0) - (b[index] ?? 0)));
-    }
-  }
-  return worst;
-}
-
-/**
- * Mesh wireframe triangles are emitted as repeated `M x y L x y L x y Z` runs.
- * Return the centroids of the largest triangles (root coordinates) and their
- * current screen positions, so tests click points that are guaranteed to be on
- * the mesh without depending on any hidden editor state.
- */
-async function meshCenters(page: Page, count = 6): Promise<MeshCenter[]> {
-  return page.evaluate((wanted) => {
-    const wire = document.querySelector('[data-testid="mesh-wireframe"]');
-    const canvas = document.querySelector('[data-testid="artboard-svg"]');
-    if (!(wire instanceof SVGPathElement) || !(canvas instanceof SVGSVGElement)) return [];
-
-    const tokens = (wire.getAttribute('d') ?? '').match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi);
-    const values = (tokens ?? []).map(Number);
-    const triangles: { area: number; x: number; y: number }[] = [];
-
-    for (let index = 0; index + 5 < values.length; index += 6) {
-      const x0 = values[index] ?? 0;
-      const y0 = values[index + 1] ?? 0;
-      const x1 = values[index + 2] ?? 0;
-      const y1 = values[index + 3] ?? 0;
-      const x2 = values[index + 4] ?? 0;
-      const y2 = values[index + 5] ?? 0;
-      const area = Math.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0));
-      triangles.push({ area, x: (x0 + x1 + x2) / 3, y: (y0 + y1 + y2) / 3 });
-    }
-
-    triangles.sort((first, second) => second.area - first.area);
-    const matrix = canvas.getScreenCTM();
-    if (matrix === null) return [];
-
-    return triangles.slice(0, wanted).map((triangle) => {
-      const point = canvas.createSVGPoint();
-      point.x = triangle.x;
-      point.y = triangle.y;
-      const screen = point.matrixTransform(matrix);
-      return { rootX: triangle.x, rootY: triangle.y, x: screen.x, y: screen.y };
-    });
-  }, count);
-}
-
-async function addPinAt(page: Page, center: MeshCenter): Promise<void> {
-  await page.getByTestId('tool-add-pin').click();
-  await page.mouse.click(center.x, center.y);
-}
-
-async function dragPin(page: Page, testId: string, dx: number, dy: number): Promise<void> {
-  const pin = page.getByTestId(testId);
-  await expect(pin).toBeVisible();
-  const box = await pin.boundingBox();
-  expect(box).not.toBeNull();
-  if (box === null) return;
-  const startX = box.x + box.width / 2;
-  const startY = box.y + box.height / 2;
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  await page.mouse.move(startX + dx, startY + dy, { steps: 3 });
-  await page.mouse.up();
-}
+import {
+  addPinAt,
+  allPathData,
+  captureConsoleErrors,
+  detailsText,
+  dragPin,
+  importFixture,
+  maxTokenDelta,
+  meshCenters,
+  waitForPose,
+} from './editorHelpers';
 
 /**
  * Pick a screen point on the **currently posed** artwork, away from pin 1.
@@ -177,14 +60,8 @@ async function posedArtworkPoint(page: Page): Promise<{ x: number; y: number } |
   });
 }
 
-async function waitForPathChange(page: Page, original: readonly string[]): Promise<void> {
-  await expect
-    .poll(async () => maxTokenDelta(await allPathData(page), original), { timeout: 15_000 })
-    .toBeGreaterThan(0.001);
-}
-
 async function solveDuration(page: Page): Promise<number> {
-  const text = (await page.getByTestId('status-solve').textContent()) ?? '';
+  const text = await detailsText(page, 'status-solve');
   const match = /([0-9]+(?:\.[0-9]+)?)/.exec(text);
   return match === null ? Number.NaN : Number(match[1]);
 }
@@ -203,8 +80,8 @@ test('Add Pin inserts a pin on the artwork and selects it', async ({ page }) => 
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-fixed', 'false');
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
   await expect(page.getByTestId('status-pins')).toHaveText('1');
-  await expect(page.getByTestId('status-selected-pin')).toHaveText('Pin 1');
-  await expect(page.getByTestId('selected-pin-label')).toContainText('Pin 1');
+  expect(await detailsText(page, 'status-selected-pin')).toBe('Pin 1');
+  await expect(page.getByRole('heading', { name: 'Selected pin' })).toBeVisible();
 
   // Adding at rest must not rewrite the source geometry.
   const paths = await allPathData(page);
@@ -237,13 +114,67 @@ test('dragging a movable pin deforms the path data and reports a finite solve ti
     expect(Math.abs(pinAfter.y - pinBefore.y)).toBeGreaterThan(5);
   }
 
-  await waitForPathChange(page, original);
+  await waitForPose(page, original);
   const changed = await allPathData(page);
   expect(changed).not.toEqual(original);
 
   const duration = await solveDuration(page);
   expect(Number.isFinite(duration)).toBe(true);
   expect(duration).toBeGreaterThanOrEqual(0);
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+test('drag readout shows live root coordinates and clears on release and Escape', async ({
+  page,
+}) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+
+  const [center] = await meshCenters(page, 1);
+  expect(center).toBeDefined();
+  if (center === undefined) return;
+  await addPinAt(page, center);
+
+  const readout = page.getByTestId('drag-readout');
+  const pin = page.getByTestId('pin-pin-1');
+  const box = await pin.boundingBox();
+  expect(box).not.toBeNull();
+  if (box === null) return;
+  const startX = box.x + box.width / 2;
+  const startY = box.y + box.height / 2;
+
+  await expect(readout).toHaveCount(0);
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await expect(readout).toHaveText(/X -?\d+\.\d{3} · Y -?\d+\.\d{3}/);
+  await expect(readout).toHaveAttribute('aria-live', 'off');
+  const initialReadout = await readout.textContent();
+
+  await page.mouse.move(startX + 30, startY + 18, { steps: 3 });
+  await expect
+    .poll(async () => readout.textContent())
+    .not.toBe(initialReadout);
+  await expect(readout).toHaveText(/X -?\d+\.\d{3} · Y -?\d+\.\d{3}/);
+
+  await page.mouse.up();
+  await expect(readout).toHaveCount(0);
+
+  // Escape-cancel during a drag clears the readout immediately too.
+  const movedBox = await pin.boundingBox();
+  expect(movedBox).not.toBeNull();
+  if (movedBox === null) return;
+  const cancelStartX = movedBox.x + movedBox.width / 2;
+  const cancelStartY = movedBox.y + movedBox.height / 2;
+  await page.mouse.move(cancelStartX, cancelStartY);
+  await page.mouse.down();
+  await page.mouse.move(cancelStartX + 24, cancelStartY - 16, { steps: 3 });
+  await expect(readout).toBeVisible();
+  await expect(readout).toHaveText(/X -?\d+\.\d{3} · Y -?\d+\.\d{3}/);
+  await page.keyboard.press('Escape');
+  await expect(readout).toHaveCount(0);
+  await page.mouse.up();
+  await expect(readout).toHaveCount(0);
+
   expect(consoleCapture.errors).toEqual([]);
 });
 
@@ -257,9 +188,10 @@ test('a locked pin cannot be dragged and the artwork returns to rest', async ({ 
   if (center === undefined) return;
   await addPinAt(page, center);
 
-  await page.getByTestId('pin-lock-toggle').click();
+  await page.getByTestId('pin-row-select-pin-1').click();
+  await page.getByTestId('inspector-pin-fixed').check();
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-fixed', 'true');
-  await expect(page.getByTestId('pin-lock-toggle')).toHaveText('Unlock Pin');
+  await expect(page.getByTestId('pin-row-pin-1')).toContainText('Fixed · 100%');
 
   const before = await page.getByTestId('pin-pin-1').boundingBox();
   await dragPin(page, 'pin-pin-1', 55, -30);
@@ -288,8 +220,10 @@ test('Delete/Backspace removes the selected pin', async ({ page }) => {
   await page.keyboard.press('Delete');
   await expect(page.getByTestId('pin-pin-1')).toHaveCount(0);
   await expect(page.getByTestId('status-pins')).toHaveText('0');
-  await expect(page.getByTestId('status-selected-pin')).toHaveText('—');
-  await expect(page.getByTestId('pin-delete')).toBeDisabled();
+  expect(await detailsText(page, 'status-selected-pin')).toBe('—');
+  await expect(page.getByTestId('pin-row-pin-1')).toHaveCount(0);
+  await expect(page.getByTestId('inspector-selected-empty')).toContainText('Select a pin');
+  await expect(page.getByTestId('inspector-pin-delete')).toHaveCount(0);
 
   await addPinAt(page, center);
   // IDs are deterministic from the highest current pin, so after deleting pin-1
@@ -312,13 +246,13 @@ test('Reset Pose restores every original path d exactly', async ({ page }) => {
 
   await addPinAt(page, first);
   await dragPin(page, 'pin-pin-1', 40, 30);
-  await waitForPathChange(page, original);
+  await waitForPose(page, original);
 
   await page.getByTestId('reset-pose').click();
   await expect
     .poll(async () => JSON.stringify(await allPathData(page)), { timeout: 10_000 })
     .toBe(JSON.stringify(original));
-  await expect(page.getByTestId('status-solve')).toHaveText('—');
+  expect(await detailsText(page, 'status-solve')).toBe('—');
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-fixed', 'false');
 
   // The reset pin is back at its rest position.
@@ -339,7 +273,7 @@ test('adding a pin while posed preserves the pose without a jump', async ({ page
 
   await addPinAt(page, first);
   await dragPin(page, 'pin-pin-1', 38, 26);
-  await waitForPathChange(page, original);
+  await waitForPose(page, original);
   const posed = await allPathData(page);
 
   const posedPoint = await posedArtworkPoint(page);
@@ -378,7 +312,7 @@ test('arrow keys nudge the selected pin and Escape cancels a drag or selection',
       return box === null ? Number.NEGATIVE_INFINITY : box.x;
     })
     .toBeGreaterThan((beforeNudge?.x ?? 0) + 2);
-  await waitForPathChange(page, original);
+  await waitForPose(page, original);
   const nudged = await allPathData(page);
 
   const nudgeBox = await page.getByTestId('pin-pin-1').boundingBox();
@@ -404,7 +338,17 @@ test('arrow keys nudge the selected pin and Escape cancels a drag or selection',
 
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'false');
-  await expect(page.getByTestId('status-selected-pin')).toHaveText('—');
+  expect(await detailsText(page, 'status-selected-pin')).toBe('—');
+
+  // With nothing selected, Escape exits a non-Select tool.
+  await page.keyboard.press('p');
+  await expect(page.getByTestId('tool-add-pin')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('tool-add-pin')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('status-message')).toHaveText(
+    'Select: click a pin to select or drag a movable pin.',
+  );
   expect(consoleCapture.errors).toEqual([]);
 });
 
@@ -421,6 +365,6 @@ test('clicking outside the mesh is rejected with a warning', async ({ page }) =>
   await page.mouse.click(surface.x + 6, surface.y + 6);
   await expect(page.getByTestId('pin-layer').locator('[data-testid^="pin-"]')).toHaveCount(0);
   await expect(page.getByTestId('status-message')).toContainText(/Cannot add pin|outside/i);
-  await expect(page.getByTestId('status-warnings')).not.toHaveText('0');
+  await expect(page.getByTestId('status-warnings')).toHaveText(/^Warnings: [1-9]\d*$/);
   expect(consoleCapture.errors).toEqual([]);
 });

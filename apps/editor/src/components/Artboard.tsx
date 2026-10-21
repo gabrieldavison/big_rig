@@ -26,7 +26,7 @@ import {
 } from '../state/viewport';
 import { PinLayer } from './PinLayer';
 
-interface ArtboardProps {
+export interface ArtboardProps {
   artwork: ImportedArtwork | null;
   phase: ImportPhase;
   errorMessage: string | null;
@@ -36,6 +36,9 @@ interface ArtboardProps {
   rig: RigEditorState | null;
   onViewportChange: (viewport: ViewportState) => void;
   onMountError: (message: string) => void;
+  onOpenSvg: () => void;
+  onLoadRig: () => void;
+  onDragReadout: (point: Vec2 | null) => void;
   onSelectPin: (id: string | null) => void;
   onAddPin: (x: number, y: number) => void;
   onBeginPinDrag: (id: string) => void;
@@ -74,6 +77,9 @@ export function Artboard({
   rig,
   onViewportChange,
   onMountError,
+  onOpenSvg,
+  onLoadRig,
+  onDragReadout,
   onSelectPin,
   onAddPin,
   onBeginPinDrag,
@@ -81,7 +87,7 @@ export function Artboard({
   onEndPinDrag,
   onCancelPinDrag,
 }: ArtboardProps) {
-  const mainRef = useRef<HTMLElement>(null);
+  const mainRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<SVGSVGElement>(null);
   const artworkHostRef = useRef<SVGGElement>(null);
   const mountedPathsRef = useRef<SVGPathElement[]>([]);
@@ -189,6 +195,7 @@ export function Artboard({
       if (drag === null) return;
       pinDragRef.current = null;
       setPinDragging(null);
+      onDragReadout(null);
       onCancelPinDrag();
       event.preventDefault();
       event.stopPropagation();
@@ -196,7 +203,7 @@ export function Artboard({
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onCancelPinDrag]);
+  }, [onCancelPinDrag, onDragReadout]);
 
   const displayMesh = rig?.session.mesh ?? artwork?.mesh ?? null;
   const wireframePath = useMemo(
@@ -247,6 +254,7 @@ export function Artboard({
       pinId: pin.id,
       startPosition: { x: pin.position.x, y: pin.position.y },
     };
+    onDragReadout({ x: pin.position.x, y: pin.position.y });
     setPinDragging(pin.id);
   };
 
@@ -258,6 +266,7 @@ export function Artboard({
     if (drag === null || drag.pointerId !== event.pointerId || drag.pinId !== pin.id) return;
     const point = screenToRoot(event.clientX, event.clientY);
     if (point === null) return;
+    onDragReadout(point);
     onMovePin(drag.pinId, point.x, point.y);
   };
 
@@ -269,6 +278,7 @@ export function Artboard({
     if (drag === null || drag.pointerId !== event.pointerId || drag.pinId !== pin.id) return;
     pinDragRef.current = null;
     setPinDragging(null);
+    onDragReadout(null);
     onEndPinDrag();
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
@@ -345,23 +355,6 @@ export function Artboard({
     );
   };
 
-  const fitArtwork = (): void => {
-    onViewportChange({
-      ...effectiveViewport,
-      fitted: true,
-    });
-  };
-
-  const zoomToActualSize = (): void => {
-    if (artwork === null) return;
-    onViewportChange({
-      zoom: 1,
-      centerX: artwork.workingViewBox.x + artwork.workingViewBox.width / 2,
-      centerY: artwork.workingViewBox.y + artwork.workingViewBox.height / 2,
-      fitted: false,
-    });
-  };
-
   const panMode = artwork !== null && (tool === 'pan' || spacePan);
   const surfaceClass = [
     'artboard-surface',
@@ -373,7 +366,7 @@ export function Artboard({
     .join(' ');
 
   return (
-    <main className="artboard-pane" aria-label="Artboard" ref={mainRef}>
+    <div className="artboard-host" ref={mainRef}>
       {artwork === null ? (
         <div className="artboard-empty" data-testid="artboard-empty">
           {phase === 'loading' ? (
@@ -386,12 +379,44 @@ export function Artboard({
             <div className="artboard-error" data-testid="import-error" role="alert">
               <h2>Import failed</h2>
               <p>{errorMessage ?? 'The SVG could not be imported.'}</p>
-              <p className="panel__hint">Choose another SVG or fix the file and import again.</p>
+              <p className="panel__hint">Fix the file and import again, or choose another SVG.</p>
+              <div className="artboard-error__actions">
+                <button
+                  type="button"
+                  className="ui-button ui-button--primary"
+                  onClick={onOpenSvg}
+                  data-testid="error-open-svg"
+                >
+                  Choose another SVG…
+                </button>
+              </div>
             </div>
           ) : (
             <div className="artboard-intro">
               <h2>No artwork loaded</h2>
-              <p>Choose Import… or drop an .svg file anywhere in the window.</p>
+              <div
+                className="artboard-intro__actions"
+                role="group"
+                aria-label="Start a document"
+              >
+                <button
+                  type="button"
+                  className="ui-button ui-button--primary"
+                  onClick={onOpenSvg}
+                  data-testid="empty-open-svg"
+                >
+                  Open SVG…
+                </button>
+                <button
+                  type="button"
+                  className="ui-button"
+                  onClick={onLoadRig}
+                  data-testid="empty-load-rig"
+                >
+                  Load Rig…
+                </button>
+              </div>
+              <p className="artboard-intro__hint">or drop an .svg file anywhere</p>
             </div>
           )}
         </div>
@@ -453,31 +478,8 @@ export function Artboard({
             )}
           </svg>
 
-          <div
-            className="artboard-view-controls"
-            role="group"
-            aria-label="View controls"
-            onPointerDown={(event) => event.stopPropagation()}
-          >
-            <button
-              type="button"
-              className="ui-button ui-button--small"
-              onClick={fitArtwork}
-              title="Fit artwork (0)"
-            >
-              Fit
-            </button>
-            <button
-              type="button"
-              className="ui-button ui-button--small"
-              onClick={zoomToActualSize}
-              title="Zoom to 100%"
-            >
-              100%
-            </button>
-          </div>
         </div>
       )}
-    </main>
+    </div>
   );
 }

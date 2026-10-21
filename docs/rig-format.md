@@ -196,7 +196,7 @@ The real example is
   the sanitizer normalizes do not create a false mismatch — but a sanitizer change that rewrites
   canonical output will make older rigs report a mismatch.
 - The editor imports by computing the hash from the canonical source and shows a short prefix in
-  the status bar.
+  the **Details** popover.
 
 ## Paired vs embedded source
 

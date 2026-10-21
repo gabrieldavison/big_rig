@@ -88,14 +88,18 @@ npm install
 npm run dev:editor
 ```
 
-1. Open <http://localhost:4780>.
-2. Choose **Import…** and pick `fixtures/ink-gesture.svg` (or drag the file onto the window).
-3. The artwork is sanitized, parsed, meshed, and rendered. The status bar shows the source
-   hash, mesh counts, dilation, solver, timings, and warning count.
-4. Choose **Add Pin**, click the artwork, then switch to **Select / Move** and drag pins.
-   Use **Reset Pose** to return every pin to rest.
+1. Open <http://localhost:4780>. The empty editor shows **Open SVG…** (primary), **Load Rig…**,
+   and “or drop an .svg file anywhere”; the status bar is a compact one-line readout.
+2. Choose **Open SVG…** (or the header **Import…**, or drag the file anywhere) and pick
+   `fixtures/ink-gesture.svg`.
+3. The artwork is sanitized, parsed, meshed, and rendered. The status bar shows a short status
+   message, zoom, pin count, solver, and `Clean`/`Unsaved`; the **Details** popover holds the
+   source hash, mesh counts, dilation, solver timings, and warning count.
+4. Choose **Add Pin** (or press `P`) and click the artwork; Add Pin stays active for repeated
+   placement. Switch to **Select** (`V`) and drag pins; press `Space` or use **Pan** to move the
+   view. Use **Reset Pose** to return every pin to rest.
 5. Choose **Export SVG** for a deformed vector file, or **Save Rig** for a `big-rig` v1 JSON
-   file.
+   file. The caret beside Save Rig opens **save options** with `Embed source`.
 
 To open the included example pose instead:
 
@@ -110,37 +114,93 @@ see [`apps/runtime-example/README.md`](apps/runtime-example/README.md).
 
 ## Editor workflow
 
-1. **Import** — Import an SVG with the toolbar or drag-and-drop. Import runs core
-   sanitization, path parsing, working-viewBox resolution, mesh generation, and a DOMPurify
-   second boundary before mounting. Unsafe content is stripped; unsupported safe content is
-   preserved and warns.
-2. **Pins** — Add pins by clicking the artwork. A pin is inserted into the rest mesh at the
+1. **Shell** — the header holds the document name, `Clean`/`Unsaved` state, and the file
+   commands (**Import…**, **Load Rig…**, **Save Rig** with a save-options caret, **Export
+   SVG**). A 64px tool rail runs down the left (**Select**, **Add Pin**, **Pan**, **Help**),
+   the artboard is the main region with a floating canvas toolbar (**Undo**, **Redo**,
+   **Reset Pose**, **Mesh**, **Fit**, **100%**), and the docked inspector has `Pins` and
+   `Document` tabs. The inspector can be collapsed from its tab header and restored with the
+   floating **Inspector** button; its state is not persisted.
+2. **Import** — use **Import…**, the empty state's **Open SVG…**, or drag-and-drop anywhere.
+   Import runs core sanitization, path parsing, working-viewBox resolution, mesh generation,
+   and a DOMPurify second boundary before mounting. Unsafe content is stripped; unsupported
+   safe content is preserved and warns.
+3. **Pins** — Add pins by clicking the artwork. A pin is inserted into the rest mesh at the
    inverse-mapped rest position, so constraints are exact and a posed click does not jump.
-   Pins can be selected, renamed, locked (fixed at rest), unlocked, assigned a strength
-   (`0–1`), nudged with the arrow keys, and deleted. Adding a pin while posed locates the
-   click in the deformed mesh and maps it back to rest.
-3. **Pose** — Drag movable pins. The artwork deforms live from the immutable rest mesh; the
-   preview and status bar show solve/preview timings. Fixed pins stay at rest and cannot be
-   dragged. `Escape` cancels a drag (restoring the drag-start pose) or clears selection.
-4. **Reset** — **Reset Pose** (or `Cmd/Ctrl+Shift+R`) returns every pin to its rest position
+   The `Pins` tab lists every pin and edits the selected one: inline rename (double-click,
+   `F2`, or **Rename**; `Enter`/blur commits, `Escape` reverts, empty names are rejected),
+   **Fixed (locked at rest)**, a strength slider with a synchronized numeric value (`0–1`),
+   numeric **Position X/Y** for movable pins, a rest readout, and **Delete Pin**. Selection is
+   shared between the artboard, the list, and the editor.
+4. **Document tab** — **Artwork** (file, path count, working viewBox, source-space note),
+   **Mesh** (vertices, triangles, dilation/density, last rebuild, advanced settings), **Solver**
+   (advanced settings, disabled while rebuilding), and **Warnings** (severity, code, message,
+   per-warning **Dismiss**). The mesh-overlay toggle lives on the canvas toolbar.
+5. **Pose** — Drag movable pins. The artwork deforms live from the immutable rest mesh and the
+   status bar shows the live X/Y readout on wide layouts. Fixed pins stay at rest and cannot be
+   dragged. Arrow keys nudge by 1 unit, `Shift`+arrows by 5; `Escape` cancels a drag (restoring
+   the drag-start pose) or clears selection.
+6. **Delete and recover** — `Delete`/`Backspace` or **Delete Pin** removes the pin and shows an
+   undo toast with the pin name. Any other edit or a document replacement dismisses the toast
+   so **Undo** can never revert the wrong action; toolbar **Undo** remains available.
+7. **Reset** — **Reset Pose** (or `Cmd/Ctrl+Shift+R`) returns every pin to its rest position
    and restores the original path data exactly.
-5. **Export / Save / Load** — **Export SVG** writes a structure-preserving vector document
+8. **Export / Save / Load** — **Export SVG** writes a structure-preserving vector document
    (identity pose returns the sanitized source unchanged). **Save Rig** downloads
-   `<source-base>.rig.json`; paired source is the default, and **Embed source** stores the
-   canonical sanitized SVG inside the rig. **Load Rig…** accepts a rig JSON plus its SVG, or
-   an embedded-only rig. A source-hash mismatch warns and requires confirmation; invalid
-   rigs leave the current document untouched.
+   `<source-base>.rig.json`; paired source is the default, and **Embed source** in the
+   save-options popover stores the canonical sanitized SVG inside the rig. **Load Rig…** accepts
+   a rig JSON plus its SVG, or an embedded-only rig. A source-hash mismatch warns and requires
+   confirmation; invalid rigs leave the current document untouched.
+9. **Diagnostics** — the status bar shows only the essentials. **Details** opens a non-modal
+   popover with document, mesh, solver, selected-pin, warnings-count, and About readouts
+   (`Escape`, outside click, or the trigger closes it). A warnings badge appears only when
+   warnings exist; activating it opens the Document tab and focuses the warnings list.
+10. **Help** — press `?` or use the rail's **Help** button for the grouped shortcut dialog.
 
-Mesh density/dilation and solver type/advanced settings live in the right-hand inspector.
-Advanced sections are collapsed by default. Undo/redo covers pin, mesh, and solver edits;
-loads start a fresh history.
+Mesh density/dilation and solver settings live in the **Document** tab; advanced sections are
+collapsed by default. Undo/redo covers pin, mesh, and solver edits; loads start a fresh history.
+The layout is reviewed at 1440px and supports down to 1024px with no horizontal overflow;
+widths under 1024px are not a supported layout (see [Known limitations](#known-limitations)).
+
+## Keyboard shortcuts
+
+| Action | Shortcut |
+| --- | --- |
+| Select tool | `V` |
+| Add Pin tool (sticky) | `P` |
+| Pan tool | `H` |
+| Temporary pan | `Space` (hold, outside text fields and buttons) |
+| Cycle pin rows | `Tab` / `Shift+Tab` while focus is in a pin-row button |
+| Rename selected pin | `F2` |
+| Nudge selected pin | Arrow keys (`1` viewBox unit) |
+| Nudge ×5 | `Shift` + Arrow keys |
+| Delete selected pin | `Delete` / `Backspace` |
+| Lock / unlock selected pin | `L` |
+| Toggle mesh overlay | `M` |
+| Undo | `Cmd/Ctrl+Z` |
+| Redo | `Cmd/Ctrl+Shift+Z` |
+| Reset pose | `Cmd/Ctrl+Shift+R` |
+| Fit artwork | `0` or `Cmd/Ctrl+0` |
+| Zoom in / out | `+`/`=` / `-`/`_` |
+| Cancel drag / clear selection / exit tool | `Escape` |
+| Keyboard-shortcut help | `?` |
+
+Shortcuts are supplementary and are listed in the **Help** dialog, not permanently in the shell.
+`Tab` pin cycling is scoped to focus already in the pin list. With two or more pins it selects
+the adjacent row, but cycling stops at the list ends: at the first row `Shift+Tab` and at the
+last row `Tab` fall through to the browser, so focus leaves the pin list and reaches the tab
+list or the selected-pin editor. Focus is never wrapped or trapped, native Tab navigation still
+reaches the inspector fields and dialogs, and the inline rename field is never hijacked. Global
+shortcuts are suppressed while typing in an input, textarea, select, or contenteditable element,
+and while a dialog or popover is open. Wheel/trackpad zoom is supported; the canvas toolbar also
+provides Fit/100% controls.
 
 ## Repository layout
 
 ```text
 big_rig/
 ├── packages/core/          # @big-rig/core: framework-independent, deterministic engine
-├── apps/editor/            # @big-rig/editor: React + Vite three-pane editor
+├── apps/editor/            # @big-rig/editor: React + Vite document-first editor
 ├── apps/runtime-example/   # @big-rig/runtime-example: vanilla TS + Vite runtime proof
 ├── fixtures/               # source SVG, saved rig, posed export, fixture README
 ├── docs/                   # technical approach, rig format, UI guidelines
@@ -175,8 +235,10 @@ Package boundaries:
   and future work.
 - [Rig format](docs/rig-format.md) — `big-rig` v1 schema, source hashing, paired vs embedded
   source, validation/migration, public loading API, and versioning policy.
-- [UI guidelines](docs/ui-guidelines.md) — HIG principles, classic-Mac-inspired visual tokens,
-  pin states, feedback, undo/reset, progressive disclosure, shortcuts, and accessibility.
+- [UI guidelines](docs/ui-guidelines.md) — the implemented UI contract: document-first shell,
+  tokens and controls, tools and pin states, keyboard map, Pins/Document inspector,
+  status/Details/warnings, save/load/export/help, feedback and recovery, accessibility, and
+  non-goals.
 - [Fixture guide](fixtures/README.md) — example rig pins, generation, and loading.
 - [Runtime example](apps/runtime-example/README.md) — the portable `window.bigRig` API.
 
@@ -216,7 +278,13 @@ These are documented in detail in the technical approach and reviews:
   in v1.
 - **Bundle size.** The editor/runtime bundles include core, Zod, and DOMPurify and trigger Vite's
   >500 kB chunk warning; no code-splitting optimization is included.
+- **Editor layout width.** The editor targets desktop widths: 1440px is the review size and
+  1024px is the narrow supported size. Widths **under 1024px are not a supported layout** — the
+  1024px rules continue to apply, but no smaller layout is claimed or tested.
 
 Verification that was **not** performed: physical human live-drag review, opening an export in a
-third-party vector editor, and a formal WCAG audit. The reviews are headless (Chromium and/or
-resvg); see the M2/M3/M4 documents for the exact evidence and remaining uncertainty.
+third-party vector editor, a formal WCAG audit, or a screen-reader session. Accessibility was
+checked with automated Playwright coverage, a headless keyboard pass, focus/geometry
+measurements, and contrast spot checks, so it is not formally certified. The reviews are
+headless (Chromium and/or resvg); see the M2/M3/M4 documents for the exact evidence and
+remaining uncertainty.

@@ -1,41 +1,47 @@
-/* Design tokens for the classic-Mac-inspired but simple visual direction (plan §3.1). */
+/* Design tokens for the editor's contemporary desktop-utility system (plan §3.7). */
 
 :root {
-  --font-system: Geneva, "Helvetica Neue", -apple-system, BlinkMacSystemFont, "Segoe UI",
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial,
     sans-serif;
-  --font-size-body: 12px;
-  --font-size-small: 11px;
-  --font-size-tiny: 10px;
+  --font-size-body: 13px;
+  --font-size-secondary: 12px;
+  --font-size-meta: 11px;
 
-  --chrome-100: #ffffff;
-  --chrome-150: #f5f5f5;
-  --chrome-200: #ededed;
-  --chrome-300: #dcdcdc;
-  --chrome-350: #d0d0d0;
-  --chrome-400: #c0c0c0;
-  --chrome-500: #a8a8a8;
-  --chrome-600: #767676;
-  --chrome-700: #5f5f5f;
-  --chrome-800: #3d3d3d;
-  --chrome-900: #171717;
+  --text-1: #1c1c1b;
+  --text-2: #5f5f5b;
+  --text-3: #6c6c67;
 
-  --accent: #2456b0;
-  --accent-soft: #dbe5f7;
+  --surface-0: #f1f1ef;
+  --surface-1: #fafaf9;
+  --surface-2: #ffffff;
+  --surface-3: #ececea;
+
+  --border-1: #d4d4d0;
+  --border-2: #a8a8a2;
+  /* Control outlines need 3:1 against the white input/button face (WCAG 1.4.11). */
+  --border-control: #92928c;
+  --border-strong: #6f6f6a;
+
+  --accent: #2456a6;
+  --accent-soft: #e6edf8;
   --warning-ink: #6b4b00;
   --warning-bg: #fff8dc;
   --danger-ink: #8a1f1f;
   --danger-bg: #fff0f0;
 
-  --border-width: 1px;
-  --border: var(--border-width) solid var(--chrome-800);
-  --border-inset: var(--border-width) solid var(--chrome-400);
+  --radius-sm: 3px;
+  --radius-md: 4px;
+
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  --space-5: 24px;
 
-  --bevel-light: #ffffff;
-  --bevel-dark: #707070;
-  --bevel-face: #e4e4e4;
-  --bevel-face-pressed: #cfcfcf;
+  --control-h: 28px;
+  --control-h-compact: 24px;
+  --input-h: 26px;
+
+  --motion-duration: 120ms;
+  --shadow-modal: 0 8px 24px rgba(28, 28, 27, 0.16);
 }

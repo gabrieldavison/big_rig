@@ -1,46 +1,21 @@
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
-const INK_GESTURE = fileURLToPath(
-  new URL('../../../fixtures/ink-gesture.svg', import.meta.url),
-);
-
-function fixture(name: string): string {
-  return fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
-}
-
-interface ConsoleCapture {
-  errors: string[];
-}
-
-function captureConsoleErrors(page: Page): ConsoleCapture {
-  const capture: ConsoleCapture = { errors: [] };
-  page.on('console', (message) => {
-    if (message.type() === 'error') capture.errors.push(`console: ${message.text()}`);
-  });
-  page.on('pageerror', (error) => {
-    capture.errors.push(`pageerror: ${error.message}`);
-  });
-  return capture;
-}
-
-async function importFile(page: Page, path: string): Promise<void> {
-  await page.getByTestId('file-input').setInputFiles(path);
-}
-
-async function expectImported(page: Page): Promise<void> {
-  await expect(page.getByTestId('artwork-root')).toBeVisible();
-  await expect(page.getByTestId('mesh-overlay')).toBeVisible();
-  await expect(page.getByTestId('mesh-wireframe')).toHaveAttribute('d', /^M/);
-}
-
-async function numericValue(page: Page, testId: string): Promise<number> {
-  const text = (await page.getByTestId(testId).textContent()) ?? '';
-  const value = Number(text.replace(/[^0-9]/g, ''));
-  return Number.isFinite(value) ? value : Number.NaN;
-}
+import {
+  INK_GESTURE,
+  captureConsoleErrors,
+  closeDetails,
+  detailsNumber,
+  expectImported,
+  expectWarningsBadgeAbsent,
+  fixturePath,
+  importFile,
+  importFixture,
+  openDetails,
+  showInspectorTab,
+  warningBadgeCount,
+} from './editorHelpers';
 
 test('imports ink-gesture.svg through the file input and renders artwork with a mesh', async ({
   page,
@@ -59,16 +34,20 @@ test('imports ink-gesture.svg through the file input and renders artwork with a 
   await expect(artwork.locator('path')).toHaveCount(8);
   await expect(page.getByTestId('artboard-page')).toBeVisible();
 
-  const vertices = await numericValue(page, 'status-vertices');
-  const triangles = await numericValue(page, 'status-triangles');
+  const vertices = await detailsNumber(page, 'status-vertices');
+  const triangles = await detailsNumber(page, 'status-triangles');
   expect(vertices).toBeGreaterThan(0);
   expect(triangles).toBeGreaterThan(0);
   expect(triangles).toBeGreaterThan(vertices);
 
+  await showInspectorTab(page, 'document');
+  await expect(page.getByTestId('artwork-path-count')).toHaveText('8');
   await expect(page.getByTestId('mesh-dilation')).toHaveText('0.5 units');
   await expect(page.getByTestId('mesh-density')).toHaveText('1.0 units');
-  await expect(page.getByTestId('status-warnings')).toHaveText('0');
-  await expect(page.getByTestId('import-timing')).toContainText('mesh');
+  await expectWarningsBadgeAbsent(page);
+  expect(await detailsNumber(page, 'details-warnings')).toBe(0);
+  await expect(page.getByTestId('import-timing')).toHaveCount(0);
+  await expect(page.getByText('History covers pin add/delete')).toHaveCount(0);
 
   // The mesh must occupy most of the drawing, not just the page bounds: at the
   // defaults it is the dilated ink silhouette. Compare screen boxes as a coarse
@@ -88,20 +67,237 @@ test('imports ink-gesture.svg through the file input and renders artwork with a 
   expect(consoleCapture.errors).toEqual([]);
 });
 
-test('mesh visibility checkbox and M shortcut hide and show the wireframe', async ({ page }) => {
+test('a successful import selects the Pins tab even when Document was active', async ({
+  page,
+}) => {
+  await importFixture(page);
+  await showInspectorTab(page, 'document');
+
+  await importFile(page, INK_GESTURE);
+  await expectImported(page);
+
+  await expect(page.getByTestId('pins-tab')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('pins-panel')).toBeVisible();
+  await expect(page.getByTestId('document-panel')).toBeHidden();
+});
+
+test('empty state offers working Open SVG and Load Rig actions plus a drop hint', async ({
+  page,
+}) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await page.goto('/');
+
+  const empty = page.getByTestId('artboard-empty');
+  await expect(empty).toContainText('No artwork loaded');
+  await expect(empty).toContainText('or drop an .svg file anywhere');
+  await expect(page.getByTestId('empty-open-svg')).toHaveText('Open SVG…');
+  await expect(page.getByTestId('empty-load-rig')).toHaveText('Load Rig…');
+
+  // Load Rig opens the existing (multiple) rig input.
+  const rigChooserPromise = page.waitForEvent('filechooser');
+  await page.getByTestId('empty-load-rig').click();
+  const rigChooser = await rigChooserPromise;
+  expect(await rigChooser.element().getAttribute('data-testid')).toBe('rig-file-input');
+  expect(rigChooser.isMultiple()).toBe(true);
+  await rigChooser.setFiles([]);
+
+  // Open SVG opens the existing SVG input and imports normally.
+  const chooserPromise = page.waitForEvent('filechooser');
+  await page.getByTestId('empty-open-svg').click();
+  const chooser = await chooserPromise;
+  expect(await chooser.element().getAttribute('data-testid')).toBe('file-input');
+  await chooser.setFiles(INK_GESTURE);
+  await expectImported(page);
+  await expect(page.getByTestId('artboard-empty')).toHaveCount(0);
+
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+test('import shows the loading state and disables file commands until meshing completes', async ({
+  page,
+}) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await page.goto('/');
+
+  interface LoadingSnapshot {
+    canvasMessage: string;
+    canvasRole: string | null;
+    statusMessage: string;
+    statusBusy: boolean;
+    importDisabled: boolean;
+    loadDisabled: boolean;
+  }
+
+  await page.evaluate(() => {
+    const loadingWindow = window as Window & { __loadingSnapshot?: Promise<LoadingSnapshot> };
+    loadingWindow.__loadingSnapshot = new Promise((resolve) => {
+      const capture = (): void => {
+        const loading = document.querySelector('[data-testid="import-loading"]');
+        if (
+          loading === null ||
+          document.querySelector('[data-testid="status-busy"]') === null
+        ) {
+          return;
+        }
+        observer.disconnect();
+        const control = (id: string): HTMLButtonElement | null =>
+          document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+        resolve({
+          canvasMessage: loading.textContent ?? '',
+          canvasRole: loading.getAttribute('role'),
+          statusMessage:
+            document.querySelector('[data-testid="status-message"]')?.textContent ?? '',
+          statusBusy: document.querySelector('[data-testid="status-busy"]') !== null,
+          importDisabled: control('import-button')?.disabled ?? false,
+          loadDisabled: control('load-rig')?.disabled ?? false,
+        });
+      };
+      const observer = new MutationObserver(capture);
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['aria-busy'],
+      });
+      capture();
+    });
+  });
+
+  await page.getByTestId('file-input').setInputFiles(INK_GESTURE);
+  const observed = await page.evaluate(() =>
+    (window as Window & { __loadingSnapshot?: Promise<LoadingSnapshot> }).__loadingSnapshot,
+  );
+  expect(observed).toBeDefined();
+  if (observed === undefined) return;
+
+  expect(observed.canvasMessage).toContain('Importing and meshing');
+  expect(observed.canvasRole).toBe('status');
+  expect(observed.statusMessage).toContain('Importing ink-gesture.svg');
+  expect(observed.statusBusy).toBe(true);
+  expect(observed.importDisabled).toBe(true);
+  expect(observed.loadDisabled).toBe(true);
+
+  await expectImported(page);
+  await expect(page.getByTestId('status-busy')).toHaveCount(0);
+  await expect(page.getByTestId('import-button')).toBeEnabled();
+  await expect(page.getByTestId('load-rig')).toBeEnabled();
+
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+test('mesh rebuild shows a busy status and disables document controls until it finishes', async ({
+  page,
+}) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+  await showInspectorTab(page, 'document');
+
+  interface BusySnapshot {
+    statusMessage: string;
+    inspectorBusy: string | null;
+    inspectorNotice: string;
+    importDisabled: boolean;
+    loadDisabled: boolean;
+    saveDisabled: boolean;
+    exportDisabled: boolean;
+    densityDisabled: boolean;
+  }
+
+  await page.getByTestId('inspector-mesh-density').fill('1.6');
+  // Install the witness before Enter starts the synchronous mesh rebuild, then
+  // read it back after the key press so a one-frame busy state cannot be missed.
+  await page.evaluate(() => {
+    const busyWindow = window as Window & { __busySnapshot?: Promise<BusySnapshot> };
+    busyWindow.__busySnapshot = new Promise((resolve) => {
+      const capture = (): void => {
+        if (document.querySelector('[data-testid="status-busy"]') === null) return;
+        observer.disconnect();
+        const control = (id: string): HTMLButtonElement | null =>
+          document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+        resolve({
+          statusMessage:
+            document.querySelector('[data-testid="status-message"]')?.textContent ?? '',
+          inspectorBusy:
+            document.querySelector('.panel--inspector')?.getAttribute('aria-busy') ?? null,
+          inspectorNotice:
+            document.querySelector('[data-testid="inspector-busy"]')?.textContent ?? '',
+          importDisabled: control('import-button')?.disabled ?? false,
+          loadDisabled: control('load-rig')?.disabled ?? false,
+          saveDisabled: control('save-rig')?.disabled ?? false,
+          exportDisabled: control('export-svg')?.disabled ?? false,
+          densityDisabled: control('inspector-mesh-density')?.disabled ?? false,
+        });
+      };
+      const observer = new MutationObserver(capture);
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['aria-busy'],
+      });
+      capture();
+    });
+  });
+
+  await page.keyboard.press('Enter');
+  const observed = await page.evaluate(() =>
+    (window as Window & { __busySnapshot?: Promise<BusySnapshot> }).__busySnapshot,
+  );
+  expect(observed).toBeDefined();
+  if (observed === undefined) return;
+
+  expect(observed.statusMessage).toContain('Rebuilding mesh');
+  expect(observed.inspectorBusy).toBe('true');
+  expect(observed.inspectorNotice).toContain('Rebuilding mesh');
+  expect(observed.importDisabled).toBe(true);
+  expect(observed.loadDisabled).toBe(true);
+  expect(observed.saveDisabled).toBe(true);
+  expect(observed.exportDisabled).toBe(true);
+  expect(observed.densityDisabled).toBe(true);
+
+  await expect(page.getByTestId('status-busy')).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByTestId('inspector-busy')).toHaveCount(0);
+  await expect(page.getByTestId('mesh-density')).toHaveText('1.6 units');
+  await expect(page.getByTestId('import-button')).toBeEnabled();
+  await expect(page.getByTestId('load-rig')).toBeEnabled();
+  await expect(page.getByTestId('save-rig')).toBeEnabled();
+  await expect(page.getByTestId('export-svg')).toBeEnabled();
+  await expect(page.getByTestId('inspector-mesh-density')).toBeEnabled();
+
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+test('canvas toolbar mesh button and M shortcut hide and show the wireframe without dirtying', async ({
+  page,
+}) => {
   await page.goto('/');
   await importFile(page, INK_GESTURE);
   await expectImported(page);
 
   const overlay = page.getByTestId('mesh-overlay');
-  const checkbox = page.getByRole('checkbox', { name: 'Show mesh overlay' });
+  const button = page.getByTestId('mesh-visibility');
+  const dirty = page.getByTestId('status-dirty');
 
-  await checkbox.uncheck();
-  await expect(overlay).toHaveCount(0);
-  await expect(checkbox).not.toBeChecked();
-
-  await checkbox.check();
+  await expect(button).toHaveAccessibleName('Mesh overlay');
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
   await expect(overlay).toBeVisible();
+  await expect(dirty).toHaveAttribute('data-dirty', 'false');
+
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  await expect(overlay).toHaveCount(0);
+  await expect(dirty).toHaveAttribute('data-dirty', 'false');
+
+  // The rest of the floating toolbar keeps working while the mesh is hidden.
+  await expect(button).toBeEnabled();
+  await expect(page.getByTestId('fit-view')).toBeEnabled();
+  await page.getByTestId('zoom-100').click();
+  await expect(page.getByTestId('status-zoom')).toHaveText('100%');
+
+  await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await expect(overlay).toBeVisible();
+  await expect(dirty).toHaveAttribute('data-dirty', 'false');
 
   // Click the artboard canvas (not a form control) before using the shortcut.
   await page.getByTestId('artboard-surface').click({ position: { x: 8, y: 8 } });
@@ -109,9 +305,40 @@ test('mesh visibility checkbox and M shortcut hide and show the wireframe', asyn
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   });
   await page.keyboard.press('m');
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
   await expect(overlay).toHaveCount(0);
   await page.keyboard.press('m');
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
   await expect(overlay).toBeVisible();
+  await expect(dirty).toHaveAttribute('data-dirty', 'false');
+});
+
+test('advanced mesh and solver disclosures start collapsed and open on demand', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await importFile(page, INK_GESTURE);
+  await expectImported(page);
+  await showInspectorTab(page, 'document');
+
+  const meshAdvanced = page.getByTestId('mesh-advanced');
+  const solverAdvanced = page.getByTestId('solver-advanced');
+  await expect(meshAdvanced).not.toHaveAttribute('open', '');
+  await expect(solverAdvanced).not.toHaveAttribute('open', '');
+  await expect(page.getByTestId('inspector-mesh-simplify')).toBeHidden();
+  await expect(page.getByTestId('inspector-solver-type')).toBeHidden();
+
+  await meshAdvanced.locator('summary').click();
+  await expect(meshAdvanced).toHaveAttribute('open', '');
+  await expect(page.getByTestId('inspector-mesh-simplify')).toBeVisible();
+  await expect(page.getByTestId('inspector-mesh-raster')).toBeVisible();
+
+  await solverAdvanced.locator('summary').click();
+  await expect(solverAdvanced).toHaveAttribute('open', '');
+  await expect(page.getByTestId('inspector-solver-type')).toBeVisible();
+  await expect(page.getByTestId('inspector-solver-iterations')).toBeVisible();
+  await expect(page.getByTestId('inspector-solver-fallback')).toBeVisible();
+  await expect(page.getByTestId('inspector-solver-inversion')).toBeVisible();
 });
 
 test('wheel zoom, pan, and fit-to-view keep viewBox coordinates authoritative', async ({ page }) => {
@@ -125,6 +352,9 @@ test('wheel zoom, pan, and fit-to-view keep viewBox coordinates authoritative', 
   await expect
     .poll(async () => page.getByTestId('status-zoom').textContent())
     .not.toBe(initialZoom);
+
+  await page.getByTestId('zoom-100').click();
+  await expect(page.getByTestId('status-zoom')).toHaveText('100%');
 
   await page.getByRole('button', { name: 'Fit', exact: true }).click();
   await expect
@@ -174,18 +404,24 @@ test('wheel zoom, pan, and fit-to-view keep viewBox coordinates authoritative', 
 
 test('unsupported content imports with inspectable, dismissible warnings', async ({ page }) => {
   await page.goto('/');
-  await importFile(page, fixture('unsupported-content.svg'));
+  await importFile(page, fixturePath('unsupported-content.svg'));
   await expectImported(page);
 
+  await showInspectorTab(page, 'document');
   const warnings = page.getByTestId('warning-list');
   await expect(warnings).toContainText('Unsupported SVG <text> content');
   await expect(warnings).toContainText('filter');
-  await expect(page.getByTestId('status-warnings')).toHaveText(/[1-9]/);
+  await expect(warnings).toHaveAttribute('tabindex', '-1');
+  await expect(warnings).not.toBeFocused();
+  await expect(page.getByTestId('status-warnings')).toHaveText(/^Warnings: [1-9]\d*$/);
 
-  const warningCount = await numericValue(page, 'status-warnings');
+  const warningCount = await warningBadgeCount(page);
+  expect(await detailsNumber(page, 'details-warnings')).toBe(warningCount);
   await page.getByRole('button', { name: /Dismiss warning: Unsupported SVG <text>/ }).click();
   await expect(warnings).not.toContainText('Unsupported SVG <text> content');
-  await expect(page.getByTestId('status-warnings')).toHaveText(String(warningCount - 1));
+  await expect(page.getByTestId('status-warnings')).toHaveText(
+    `Warnings: ${warningCount - 1}`,
+  );
 
   // Warnings are non-blocking: the artwork and mesh remain usable.
   await expect(page.getByTestId('artwork-root')).toBeVisible();
@@ -196,9 +432,10 @@ test('missing viewBox derives a recorded working space without mutating the sour
   page,
 }) => {
   await page.goto('/');
-  await importFile(page, fixture('missing-viewbox.svg'));
+  await importFile(page, fixturePath('missing-viewbox.svg'));
   await expectImported(page);
 
+  await showInspectorTab(page, 'document');
   await expect(page.getByTestId('viewbox-decision')).toHaveText(
     'Derived from numeric width/height (source unchanged)',
   );
@@ -212,8 +449,9 @@ test('missing viewBox derives a recorded working space without mutating the sour
   );
 
   await page.goto('/');
-  await importFile(page, fixture('missing-viewbox-path-bounds.svg'));
+  await importFile(page, fixturePath('missing-viewbox-path-bounds.svg'));
   await expectImported(page);
+  await showInspectorTab(page, 'document');
   await expect(page.getByTestId('viewbox-decision')).toHaveText(
     'Derived from filled path bounds (source unchanged)',
   );
@@ -222,16 +460,20 @@ test('missing viewBox derives a recorded working space without mutating the sour
 
 test('malformed SVG fails gracefully and the editor can recover', async ({ page }) => {
   await page.goto('/');
-  await importFile(page, fixture('malformed.svg'));
+  await importFile(page, fixturePath('malformed.svg'));
 
   const errorPanel = page.getByTestId('import-error');
   await expect(errorPanel).toBeVisible();
   await expect(errorPanel).toContainText('Import failed');
   await expect(errorPanel).toContainText(/Invalid SVG XML|well-formed|Invalid/i);
   await expect(page.getByTestId('status-message')).toHaveText('Import failed');
+  await expect(page.getByTestId('error-banner')).toHaveCount(0);
   await expect(page.getByTestId('artwork-root')).toHaveCount(0);
 
-  await importFile(page, INK_GESTURE);
+  const chooserPromise = page.waitForEvent('filechooser');
+  await page.getByTestId('error-open-svg').click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles(INK_GESTURE);
   await expectImported(page);
   await expect(page.getByTestId('status-message')).toHaveText(/Imported ink-gesture\.svg/);
 });
@@ -256,9 +498,10 @@ test('unsafe SVG is sanitized without executing scripts or loading external URLs
   });
 
   await page.goto('/');
-  await importFile(page, fixture('unsafe.svg'));
+  await importFile(page, fixturePath('unsafe.svg'));
   await expectImported(page);
 
+  await showInspectorTab(page, 'document');
   const warnings = page.getByTestId('warning-list');
   await expect(warnings).toContainText('Removed <script>');
   await expect(warnings).toContainText('external reference');
@@ -292,11 +535,23 @@ test('window-wide drag and drop imports an SVG', async ({ page }) => {
   await dataTransfer.dispose();
 });
 
-test('toolbar and tool placeholders stay disabled and the shell has no console errors', async ({
+test('document-first shell keeps commands and tools disabled until a document is loaded', async ({
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
   await page.goto('/');
+
+  await expect(page.getByTestId('header-document-name')).toHaveText('No document');
+  await expect(page.getByTestId('header-dirty')).toHaveText('Clean');
+  await openDetails(page);
+  await expect(page.getByTestId('core-version')).toHaveText(/^core \d+\.\d+\.\d+$/);
+  await expect(page.getByTestId('details-warnings')).toHaveText('0');
+  await closeDetails(page);
+  await expect(page.locator('.title-bar')).toHaveCount(0);
+  await expect(page.locator('.toolbar')).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Tools' })).toBeVisible();
+  await expect(page.getByRole('main', { name: 'Artboard' })).toBeVisible();
+  await expect(page.getByTestId('import-button')).toBeEnabled();
 
   // Saving needs a document; loading is available from an empty editor.
   await expect(page.getByRole('button', { name: 'Save Rig' })).toBeDisabled();
@@ -305,15 +560,26 @@ test('toolbar and tool placeholders stay disabled and the shell has no console e
   await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Redo' })).toBeDisabled();
   await expect(page.getByTestId('reset-pose')).toBeDisabled();
+  await expect(page.getByTestId('fit-view')).toBeDisabled();
+  await expect(page.getByTestId('zoom-100')).toBeDisabled();
   await expect(page.getByTestId('tool-add-pin')).toBeEnabled();
 
   await importFile(page, INK_GESTURE);
   await expectImported(page);
+  await expect(page.getByTestId('header-document-name')).toHaveText('ink-gesture.svg');
   await expect(page.getByTestId('reset-pose')).toBeEnabled();
+  await expect(page.getByTestId('fit-view')).toBeEnabled();
+  await expect(page.getByTestId('zoom-100')).toBeEnabled();
   await expect(page.getByTestId('export-svg')).toBeEnabled();
   await expect(page.getByTestId('save-rig')).toBeEnabled();
-  await page.getByRole('checkbox', { name: 'Show mesh overlay' }).uncheck();
-  await page.getByRole('checkbox', { name: 'Show mesh overlay' }).check();
+  const meshButton = page.getByTestId('mesh-visibility');
+  await expect(meshButton).toHaveAttribute('aria-pressed', 'true');
+  await meshButton.click();
+  await expect(meshButton).toHaveAttribute('aria-pressed', 'false');
+  await meshButton.click();
+  await expect(meshButton).toHaveAttribute('aria-pressed', 'true');
+  await showInspectorTab(page, 'pins');
+  await expect(page.getByTestId('pins-panel')).toBeVisible();
 
   expect(consoleCapture.errors).toEqual([]);
 });
