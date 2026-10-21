@@ -59,6 +59,7 @@ function resolvedGeneratorOptions(options: RigMesh['generator']['options']): Req
     targetEdgeLength: options.targetEdgeLength,
     minHoleArea: options.minHoleArea,
     maxComponents: options.maxComponents ?? DEFAULT_MESH_OPTIONS.maxComponents,
+    cage: options.cage ?? 'ink',
   };
 }
 

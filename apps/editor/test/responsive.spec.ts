@@ -132,7 +132,7 @@ test('1024×768 reflows the header, keeps commands and the 264px inspector, and 
   await expect(page.getByTestId('details-button')).toBeVisible();
   await page.getByTestId('details-button').click();
   await expect(page.getByTestId('details-popover')).toBeVisible();
-  await expect(page.getByTestId('details-solver-type')).toHaveText('MLS');
+  await expect(page.getByTestId('details-solver-type')).toHaveText('ARAP');
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('details-popover')).toHaveCount(0);
 

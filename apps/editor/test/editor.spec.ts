@@ -45,8 +45,10 @@ test('imports ink-gesture.svg through the file input and renders artwork with a 
 
   await showInspectorTab(page, 'document');
   await expect(page.getByTestId('artwork-path-count')).toHaveText('8');
+  // A fresh import uses the core defaults: the outer cage at 3.0-unit density.
+  await expect(page.getByTestId('mesh-cage')).toHaveText('Outer silhouette');
   await expect(page.getByTestId('mesh-dilation')).toHaveText('0.5 units');
-  await expect(page.getByTestId('mesh-density')).toHaveText('1.0 units');
+  await expect(page.getByTestId('mesh-density')).toHaveText('3.0 units');
   await expectWarningsBadgeAbsent(page);
   expect(await detailsNumber(page, 'details-warnings')).toBe(0);
   await expect(page.getByTestId('import-timing')).toHaveCount(0);

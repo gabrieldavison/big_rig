@@ -6,7 +6,12 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 
-import type { MeshOptions, SolverOptions } from '@big-rig/core';
+import {
+  DEFAULT_MESH_OPTIONS,
+  INK_CAGE_TARGET_EDGE_LENGTH,
+  type MeshOptions,
+  type SolverOptions,
+} from '@big-rig/core';
 
 import { describeViewBoxDecision } from '../import/viewBox';
 import type {
@@ -21,6 +26,28 @@ function formatNumber(value: number, digits = 3): string {
 
 function formatDuration(value: number): string {
   return `${value.toFixed(value < 10 ? 1 : 0)} ms`;
+}
+
+/** Human-readable cage mode; matches the select option labels. */
+function cageLabel(cage: MeshOptions['cage']): string {
+  return cage === 'ink' ? 'Ink with holes' : 'Outer silhouette';
+}
+
+/**
+ * Patch for a cage switch.
+ *
+ * The session rebuild merges the stored resolved options, so sending only `cage`
+ * would keep the previous mode's density (loading the 1.0-unit ink rig and
+ * switching to outer would produce a ~4× denser cage than the outer default).
+ * The density is therefore re-defaulted to the new mode's value as part of the
+ * same patch, which keeps the switch one undo entry.
+ */
+function cagePatch(cage: 'ink' | 'outer'): MeshOptions {
+  return {
+    cage,
+    targetEdgeLength:
+      cage === 'ink' ? INK_CAGE_TARGET_EDGE_LENGTH : DEFAULT_MESH_OPTIONS.targetEdgeLength,
+  };
 }
 
 function commitOnEnter(
@@ -81,7 +108,7 @@ export function DocumentPanel({
     String(options?.rasterResolution ?? 2048),
   );
   const [iterationsDraft, setIterationsDraft] = useState(
-    String(solver?.maxIterations ?? 10),
+    String(solver?.maxIterations ?? 64),
   );
   const warningsRef = useRef<HTMLElement | null>(null);
   const setWarningsRef = useCallback((element: HTMLElement | null) => {
@@ -118,7 +145,7 @@ export function DocumentPanel({
   ]);
 
   useEffect(() => {
-    setIterationsDraft(String(solver?.maxIterations ?? 10));
+    setIterationsDraft(String(solver?.maxIterations ?? 64));
   }, [solver?.maxIterations]);
 
   const commitMeshNumber = (
@@ -145,7 +172,7 @@ export function DocumentPanel({
   const commitIterations = (): void => {
     const value = Number(iterationsDraft);
     if (!Number.isInteger(value) || value < 1 || value === solver?.maxIterations) {
-      setIterationsDraft(String(solver?.maxIterations ?? 10));
+      setIterationsDraft(String(solver?.maxIterations ?? 64));
       return;
     }
     onSolverChange({ maxIterations: value });
@@ -220,6 +247,10 @@ export function DocumentPanel({
                 <dd data-testid="inspector-triangles">{mesh.stats.triangleCount.toLocaleString()}</dd>
               </div>
               <div>
+                <dt>Cage</dt>
+                <dd data-testid="mesh-cage">{cageLabel(options.cage)}</dd>
+              </div>
+              <div>
                 <dt>Dilation</dt>
                 <dd data-testid="mesh-dilation">{formatNumber(options.dilation)} units</dd>
               </div>
@@ -238,6 +269,34 @@ export function DocumentPanel({
             </dl>
 
             <div className="mesh-controls">
+              <label className="field-row" htmlFor="inspector-mesh-cage">
+                <span className="field-row__label">Cage</span>
+                <select
+                  id="inspector-mesh-cage"
+                  className="select-input"
+                  aria-describedby="inspector-mesh-cage-hint"
+                  value={options.cage}
+                  onChange={(event) =>
+                    onMeshOptionChange(
+                      cagePatch(event.currentTarget.value === 'ink' ? 'ink' : 'outer'),
+                    )
+                  }
+                  data-testid="inspector-mesh-cage"
+                  disabled={disabled}
+                >
+                  <option value="outer">Outer silhouette</option>
+                  <option value="ink">Ink with holes</option>
+                </select>
+              </label>
+              <p
+                id="inspector-mesh-cage-hint"
+                className="field-row__hint"
+                data-testid="mesh-cage-hint"
+              >
+                Changing the cage rebuilds the mesh and reinserts pins, and restores that
+                cage's default target edge. If a pin cannot be reinserted, the rebuild aborts
+                and the previous mesh and pins are kept.
+              </p>
               <label className="field-row" htmlFor="inspector-mesh-dilation">
                 <span className="field-row__label">Dilation (units)</span>
                 <input

@@ -366,7 +366,8 @@ test('changing mesh density preserves pins and is one undo entry', async ({ page
   await expect
     .poll(async () => detailsNumber(page, 'status-vertices'), { timeout: 30_000 })
     .toBe(verticesBefore);
-  await expect(page.getByTestId('mesh-density')).toHaveText('1.0 units');
+  // Undo restores the outer-cage default density, not the ink default.
+  await expect(page.getByTestId('mesh-density')).toHaveText('3.0 units');
   await expect(page.getByTestId('pin-pin-1')).toBeVisible();
   expect(await detailsNumber(page, 'status-triangles')).toBe(trianglesBefore);
 
@@ -398,36 +399,44 @@ test('changing solver type re-solves the current pose', async ({ page }) => {
   await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-fixed', 'true');
   await expect(page.getByTestId('selected-pin-state')).toHaveText('Fixed · 100%');
 
-  // The approved M2 default is MLS. A small pose keeps ARAP away from its
-  // inversion fallback, so the ARAP and MLS outputs genuinely differ.
+  // ARAP is the default for a fresh import. A small pose keeps ARAP away from
+  // its inversion fallback, so the ARAP and MLS outputs genuinely differ.
   await dragPin(page, 'pin-pin-1', 14, 7, { leadIn: true, steps: 4 });
   await waitForPose(page, original);
   await showInspectorTab(page, 'document');
   await expect(page.getByTestId('warning-list')).not.toContainText('solver-fallback-mls');
-  const defaultPose = await allPathData(page);
-  await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
+  await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
 
   await page.getByTestId('solver-advanced').locator('summary').click();
+  await expect(page.getByTestId('inspector-solver-current')).toHaveText('ARAP');
+
+  // MLS stays selectable; its pose genuinely differs from the ARAP pose.
+  await page.getByTestId('inspector-solver-type').selectOption('mls');
+  await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
   await expect(page.getByTestId('inspector-solver-current')).toHaveText('MLS');
+  expect(await detailsText(page, 'status-solve')).not.toBe('—');
+  const mlsPose = await allPathData(page);
+
+  // Switching back re-solves from rest; each switch is one history entry and a
+  // repeated switch reproduces the same pose byte-for-byte.
   await page.getByTestId('inspector-solver-type').selectOption('arap');
   await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
   await expect(page.getByTestId('inspector-solver-current')).toHaveText('ARAP');
-  expect(await detailsText(page, 'status-solve')).not.toBe('—');
-  await expect
-    .poll(async () => maxTokenDelta(await allPathData(page), defaultPose), { timeout: 15_000 })
-    .toBeGreaterThan(0.000001);
   const arapPose = await allPathData(page);
+  expect(maxTokenDelta(arapPose, mlsPose)).toBeGreaterThan(0.000001);
 
   await page.getByTestId('inspector-solver-type').selectOption('mls');
   await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
-  await expect
-    .poll(async () => maxTokenDelta(await allPathData(page), arapPose), { timeout: 15_000 })
-    .toBeGreaterThan(0.000001);
+  expect(maxTokenDelta(await allPathData(page), mlsPose)).toBeLessThan(1e-9);
+
+  await page.getByTestId('inspector-solver-type').selectOption('arap');
+  await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
+  expect(maxTokenDelta(await allPathData(page), arapPose)).toBeLessThan(1e-9);
 
   await page.getByTestId('undo-button').click();
-  await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
-  await page.getByTestId('redo-button').click();
   await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
+  await page.getByTestId('redo-button').click();
+  await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
 
   expect(consoleCapture.errors).toEqual([]);
 });
@@ -454,7 +463,7 @@ test('status counts update and the dirty flag only clears on a new import', asyn
 
   await expect(page.getByTestId('status-pins')).toHaveText('1');
   expect(await detailsText(page, 'status-selected-pin')).toBe('Pin 1');
-  await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
+  await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
   await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'true');
   await expect(page.getByTestId('undo-button')).toBeEnabled();
 

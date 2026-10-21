@@ -9,6 +9,7 @@ import {
   importFixture,
   meshCenters,
   openDetails,
+  showInspectorTab,
 } from './editorHelpers';
 
 test('compact status bar exposes the live task state and Details renders every group', async ({
@@ -27,7 +28,7 @@ test('compact status bar exposes the live task state and Details renders every g
   await expectWarningsBadgeAbsent(page);
   await expect(page.getByTestId('status-zoom')).toHaveText(/%$/);
   await expect(page.getByTestId('status-pins')).toHaveText('1');
-  await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
+  await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
   await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'true');
 
   const trigger = page.getByTestId('details-button');
@@ -50,9 +51,11 @@ test('compact status bar exposes the live task state and Details renders every g
   await expect(page.getByTestId('status-vertices')).not.toHaveText('—');
   await expect(page.getByTestId('status-triangles')).not.toHaveText('—');
   await expect(page.getByTestId('status-dilation')).toHaveText('0.5 u');
-  await expect(page.getByTestId('details-generator')).toHaveText('silhouette-cdt v1');
+  await expect(page.getByTestId('details-generator')).toHaveText('silhouette-cdt v2');
   await expect(page.getByTestId('status-mesh-time')).not.toHaveText('—');
-  await expect(page.getByTestId('details-solver-type')).toHaveText('MLS');
+  await expect(page.getByTestId('details-solver-type')).toHaveText('ARAP');
+  // Fresh import: outer cage 3.0-unit target edge resolves to 12 viewBox units.
+  await expect(page.getByTestId('details-solver-influence')).toHaveText('12 units (auto)');
   await expect(page.getByTestId('details-tolerance')).toHaveText('0.000001');
   await expect(page.getByTestId('details-weights')).toHaveText('uniform');
   await expect(page.getByTestId('status-solve')).toHaveText('—');
@@ -69,6 +72,22 @@ test('compact status bar exposes the live task state and Details renders every g
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   await expect(popover).toHaveCount(0);
   expect(consoleCapture.errors).toEqual([]);
+});
+
+test('Details influence readout is ARAP-only and marks MLS as global', async ({ page }) => {
+  await importFixture(page);
+  await openDetails(page);
+  await expect(page.getByTestId('details-solver-influence')).toHaveText('12 units (auto)');
+  await closeDetails(page);
+
+  await showInspectorTab(page, 'document');
+  await page.getByTestId('solver-advanced').locator('summary').click();
+  await page.getByTestId('inspector-solver-type').selectOption('mls');
+  await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
+
+  await openDetails(page);
+  // MLS is the global solver and ignores the ARAP influence radius (D8).
+  await expect(page.getByTestId('details-solver-influence')).toHaveText('MLS global');
 });
 
 test('Escape closes Details, restores focus, and does not clear the selected pin', async ({
@@ -137,6 +156,7 @@ test('Details is safe without a document and reports zero warnings', async ({ pa
   await expect(page.getByTestId('details-generator')).toHaveText('—');
   await expect(page.getByTestId('status-mesh-time')).toHaveText('—');
   await expect(page.getByTestId('details-solver-type')).toHaveText('—');
+  await expect(page.getByTestId('details-solver-influence')).toHaveText('—');
   await expect(page.getByTestId('details-tolerance')).toHaveText('—');
   await expect(page.getByTestId('details-weights')).toHaveText('—');
   await expect(page.getByTestId('status-solve')).toHaveText('—');

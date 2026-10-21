@@ -4,6 +4,7 @@ import {
   DEFAULT_MESH_OPTIONS,
   DEFAULT_SOLVER_OPTIONS,
   SOLVER_FALLBACK_WARNING_CODE,
+  applyArapFallback,
   arapSolver,
   createSolver,
   meshBounds,
@@ -87,6 +88,14 @@ function options(patch: Partial<typeof DEFAULT_SOLVER_OPTIONS> = {}) {
   return { ...DEFAULT_SOLVER_OPTIONS, ...patch };
 }
 
+function expectSameSolve(actual: ReturnType<typeof solveArap>, expected: ReturnType<typeof solveArap>) {
+  expect(Array.from(actual.positions)).toEqual(Array.from(expected.positions));
+  expect(actual.iterations).toBe(expected.iterations);
+  expect(actual.converged).toBe(expected.converged);
+  expect(actual.invertedTriangles).toEqual(expected.invertedTriangles);
+  expect(actual.warnings).toEqual(expected.warnings);
+}
+
 const square = makeMesh(
   [
     { x: 0, y: 0 },
@@ -111,13 +120,15 @@ const invertedPins = [
 const invertedInput = {
   restMesh: square,
   pins: invertedPins,
-  options: options({ type: 'arap', fallback: 'mls' }),
+  options: options({ type: 'arap', fallback: 'mls', inversionPolicy: 'fallback' }),
 };
 
 describe('v1 default solver', () => {
-  it('defaults to MLS and keeps ARAP selectable', () => {
-    expect(DEFAULT_SOLVER_OPTIONS.type).toBe('mls');
-    expect(resolveSolverOptions().type).toBe('mls');
+  it('defaults to ARAP and keeps MLS selectable', () => {
+    expect(DEFAULT_SOLVER_OPTIONS.type).toBe('arap');
+    expect(DEFAULT_SOLVER_OPTIONS.inversionPolicy).toBe('warn');
+    expect(resolveSolverOptions().type).toBe('arap');
+    expect(resolveSolverOptions({}).inversionPolicy).toBe('warn');
 
     const mesh = gridMesh(4, 3);
     const last = mesh.vertices.length - 1;
@@ -132,20 +143,20 @@ describe('v1 default solver', () => {
     };
     const defaultResult = solveWithFallback(defaultInput);
     expect(Array.from(defaultResult.positions)).toEqual(
-      Array.from(solveMls(defaultInput).positions),
+      Array.from(solveArap(defaultInput).positions),
     );
-    expect(createSolver('mls', defaultInput.options).type).toBe('mls');
+    expect(createSolver('arap', defaultInput.options).type).toBe('arap');
 
-    const arapInput = {
+    const mlsInput = {
       restMesh: mesh,
       pins,
-      options: resolveSolverOptions({ type: 'arap' }),
+      options: resolveSolverOptions({ type: 'mls' }),
     };
-    const arapResult = solveWithFallback(arapInput);
-    expect(Array.from(arapResult.positions)).toEqual(
-      Array.from(solveArap(arapInput).positions),
+    const mlsResult = solveWithFallback(mlsInput);
+    expect(Array.from(mlsResult.positions)).toEqual(
+      Array.from(solveMls(mlsInput).positions),
     );
-    expect(createSolver('arap', arapInput.options).type).toBe('arap');
+    expect(createSolver('mls', mlsInput.options).type).toBe('mls');
   });
 });
 
@@ -224,11 +235,13 @@ describe('ARAP → MLS fallback', () => {
     );
   });
 
-  it('returns the inverted ARAP result when inversionPolicy is warn', () => {
-    const input = {
-      ...invertedInput,
-      options: options({ type: 'arap', fallback: 'mls', inversionPolicy: 'warn' }),
-    };
+  it('keeps the finite inverted ARAP result under the default warn policy', () => {
+    const defaultOptions = resolveSolverOptions({ type: 'arap', fallback: 'mls' });
+    expect(defaultOptions.inversionPolicy).toBe('warn');
+    const input = { ...invertedInput, options: defaultOptions };
+    const rawArap = solveArap(input);
+    expect(rawArap.invertedTriangles.length).toBeGreaterThan(0);
+
     const result = createSolver('arap', input.options).solveWithFallback(input);
 
     expect(
@@ -238,9 +251,7 @@ describe('ARAP → MLS fallback', () => {
     expect(result.warnings.some((warning) => warning.code === 'arap-inverted-triangles')).toBe(
       true,
     );
-    expect(Array.from(result.positions)).toEqual(
-      Array.from(solveArap(input).positions),
-    );
+    expect(Array.from(result.positions)).toEqual(Array.from(rawArap.positions));
   });
 
   it('falls back on non-finite ARAP even when inversionPolicy is warn', () => {
@@ -313,5 +324,54 @@ describe('ARAP → MLS fallback', () => {
     expect(Array.from(mlsResult.positions)).toEqual(
       Array.from(solveMls(mlsInput).positions),
     );
+  });
+
+  it('matches solveWithFallback in applyArapFallback for every fallback branch', () => {
+    const cases = [
+      invertedInput,
+      { ...invertedInput, options: options({ type: 'arap', fallback: 'mls', inversionPolicy: 'warn' }) },
+      { ...invertedInput, options: options({ type: 'arap', fallback: 'none' }) },
+    ];
+
+    for (const input of cases) {
+      const raw = solveArap(input);
+      const oldResult = createSolver('arap', input.options).solveWithFallback(input);
+      const extracted = applyArapFallback(
+        input,
+        raw,
+        resolveSolverOptions(input.options),
+      );
+      expectSameSolve(extracted, oldResult);
+    }
+
+    const mesh = gridMesh(3, 2);
+    const nonFiniteInput = {
+      restMesh: mesh,
+      pins: [pinAt(mesh, 'pin-1', 0, { fixed: true })],
+      options: options({ type: 'arap', fallback: 'mls', inversionPolicy: 'warn' }),
+    };
+    const nonFinite = new Float64Array(mesh.vertices.length * 2);
+    nonFinite.fill(Number.NaN);
+    const fabricated = {
+      positions: nonFinite,
+      iterations: 1,
+      converged: false,
+      invertedTriangles: [],
+      warnings: [],
+    };
+    const spy = vi.spyOn(arapSolver, 'solve').mockReturnValue(fabricated);
+    try {
+      const oldResult = createSolver('arap', nonFiniteInput.options).solveWithFallback(
+        nonFiniteInput,
+      );
+      const extracted = applyArapFallback(
+        nonFiniteInput,
+        fabricated,
+        resolveSolverOptions(nonFiniteInput.options),
+      );
+      expectSameSolve(extracted, oldResult);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

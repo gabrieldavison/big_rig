@@ -7,6 +7,10 @@
  *   constrained Delaunay (poly2tri) with deterministic grid Steiner points →
  *   degenerate/duplicate cleanup → validation.
  *
+ * The `cage` option selects the triangulated silhouette. `'outer'` (default)
+ * spans holes and produces a coarse envelope; `'ink'` keeps the legacy
+ * hole-aware mesh byte-for-byte.
+ *
  * Coordinates are always viewBox user units (y down). The mesh generator records
  * its required options in `MeshData.generator`, so a rig can detect incompatible
  * meshing settings. The module is DOM- and Node-free and uses no randomness:
@@ -40,12 +44,17 @@ export interface MeshOptions {
   dilation?: number;
   /** RDP tolerance in viewBox units; default 0.08. */
   simplifyTolerance?: number;
-  /** Interior refinement target edge length in viewBox units; default 1.0. */
+  /**
+   * Interior refinement target edge length in viewBox units. Defaults to 3.0
+   * for `'outer'` and 1.0 for `'ink'`; explicit values always win.
+   */
   targetEdgeLength?: number;
-  /** Holes below this absolute area (viewBox units²) are removed; default 0.02. */
+  /** Holes below this absolute area (viewBox units²) are removed; `'ink'` only. */
   minHoleArea?: number;
   /** Safety limit on silhouette components; default 128. */
   maxComponents?: number;
+  /** Cage construction. `outer` ignores holes; `ink` keeps the legacy hole-aware mesh. */
+  cage?: 'ink' | 'outer';
 }
 
 /** Mesh generator metadata persisted with a rig. */
@@ -75,7 +84,10 @@ export interface MeshData {
 /** Stable generator name from the rig example in plan §6.2. */
 export const MESH_GENERATOR_NAME = 'silhouette-cdt';
 /** Generator behavior version; bump when the pipeline changes output. */
-export const MESH_GENERATOR_VERSION = 1;
+export const MESH_GENERATOR_VERSION = 2;
+
+/** Legacy hole-aware cage density; only used when `cage` is `'ink'`. */
+export const INK_CAGE_TARGET_EDGE_LENGTH = 1.0;
 
 /** Safety limit for disconnected silhouette components at default settings. */
 export const DEFAULT_MAX_COMPONENTS = 128;
@@ -85,9 +97,10 @@ export const DEFAULT_MESH_OPTIONS: Readonly<Required<MeshOptions>> = Object.free
   rasterResolution: 2048,
   dilation: 0.5,
   simplifyTolerance: 0.08,
-  targetEdgeLength: 1.0,
+  targetEdgeLength: 3.0,
   minHoleArea: 0.02,
   maxComponents: DEFAULT_MAX_COMPONENTS,
+  cage: 'outer',
 });
 
 /** Interior points are kept at least this fraction of the grid spacing away from constraints. */
@@ -113,16 +126,25 @@ function assertFinitePositive(value: number, name: string): void {
  * Resolve user options against the plan defaults.
  *
  * Invalid numeric options throw `RangeError`; omitted values use the documented
- * defaults. The effective raster resolution is clamped by the raster module's
- * safety cap and the recorded options reflect the value actually used.
+ * defaults. `targetEdgeLength` defaults per cage mode (`'outer'` 3.0,
+ * `'ink'` 1.0); explicit caller values always win. The effective raster
+ * resolution is clamped by the raster module's safety cap and the recorded
+ * options reflect the value actually used.
  */
 export function resolveMeshOptions(options: MeshOptions = {}): Required<MeshOptions> {
+  const cage = options.cage ?? DEFAULT_MESH_OPTIONS.cage;
+  if (cage !== 'ink' && cage !== 'outer') {
+    throw new RangeError(`cage must be "ink" or "outer", received "${String(cage)}".`);
+  }
+
   const rasterResolution = normalizeResolution(
     options.rasterResolution ?? DEFAULT_MESH_OPTIONS.rasterResolution,
   );
   const dilation = options.dilation ?? DEFAULT_MESH_OPTIONS.dilation;
   const simplifyTolerance = options.simplifyTolerance ?? DEFAULT_MESH_OPTIONS.simplifyTolerance;
-  const targetEdgeLength = options.targetEdgeLength ?? DEFAULT_MESH_OPTIONS.targetEdgeLength;
+  const targetEdgeLength =
+    options.targetEdgeLength ??
+    (cage === 'ink' ? INK_CAGE_TARGET_EDGE_LENGTH : DEFAULT_MESH_OPTIONS.targetEdgeLength);
   const minHoleArea = options.minHoleArea ?? DEFAULT_MESH_OPTIONS.minHoleArea;
   const maxComponentsRaw = options.maxComponents ?? DEFAULT_MESH_OPTIONS.maxComponents;
 
@@ -141,6 +163,7 @@ export function resolveMeshOptions(options: MeshOptions = {}): Required<MeshOpti
     targetEdgeLength,
     minHoleArea,
     maxComponents: Math.floor(maxComponentsRaw),
+    cage,
   };
 }
 
@@ -481,10 +504,11 @@ function warning(code: string, message: string): Warning {
  * Generate a validated mesh from parsed SVG geometry.
  *
  * The mesh follows the dilated ink silhouette (all filled path elements, each
- * with its own fill rule), excludes holes below `minHoleArea`, and adds interior
- * Steiner points at roughly `targetEdgeLength`. Triangle winding is normalized
- * to positive signed area (clockwise on screen in y-down coordinates) and the
- * vertex array is compact and duplicate-free.
+ * with its own fill rule) and adds interior Steiner points at roughly
+ * `targetEdgeLength`. In `'ink'` mode it excludes holes below `minHoleArea`; in
+ * `'outer'` mode holes are spanned and each outer group becomes one component.
+ * Triangle winding is normalized to positive signed area (clockwise on screen in
+ * y-down coordinates) and the vertex array is compact and duplicate-free.
  *
  * `components` counts successfully triangulated silhouette groups after the
  * `maxComponents` safety limit. Fatal geometry problems are reported as warnings
@@ -561,19 +585,21 @@ export function generateMesh(parsed: ParsedSvg, options: MeshOptions = {}): Mesh
     }
 
     const holes: Vec2[][] = [];
-    const rawHoles = filterHoles(group.holes, resolved.minHoleArea);
-    for (const hole of rawHoles) {
-      const cleaned = cleanTriangulationLoop(hole.points, 'hole');
-      if (cleaned === null || !holeIsInsideOuter(cleaned, outer)) {
-        warnings.push(
-          warning(
-            'mesh-invalid-hole',
-            'Skipped a hole that was degenerate, self-touching, or not strictly inside its outer contour.',
-          ),
-        );
-        continue;
+    if (resolved.cage === 'ink') {
+      const rawHoles = filterHoles(group.holes, resolved.minHoleArea);
+      for (const hole of rawHoles) {
+        const cleaned = cleanTriangulationLoop(hole.points, 'hole');
+        if (cleaned === null || !holeIsInsideOuter(cleaned, outer)) {
+          warnings.push(
+            warning(
+              'mesh-invalid-hole',
+              'Skipped a hole that was degenerate, self-touching, or not strictly inside its outer contour.',
+            ),
+          );
+          continue;
+        }
+        holes.push(cleaned);
       }
-      holes.push(cleaned);
     }
 
     const grid = buildSteinerPoints(outer, holes, resolved.targetEdgeLength);

@@ -18,6 +18,7 @@ import {
   createSession,
   loadRig,
   parseSvg,
+  resolveInfluenceRadius,
   serializeRig,
   type DeformationField,
   type RigSession,
@@ -70,6 +71,10 @@ async function buildPosedSession(): Promise<RigSession> {
   const session = await createSession({
     svg,
     source: { fileName: 'ink-gesture.svg' },
+    mesh: { cage: 'ink' },
+    // The committed old-rig fixture pins the pre-004 `maxIterations: 10`; the
+    // default is now 64, but MLS solves directly so this is provenance only.
+    solver: { type: 'mls', maxIterations: 10 },
   });
 
   for (const [index, spec] of PINS.entries()) {
@@ -129,6 +134,9 @@ describe('committed example fixtures', () => {
       createdAt: FIXED_TIME,
     });
 
+    // The additive `influenceRadius` option is persisted as `'auto'`; the
+    // committed MLS pose itself is unchanged from the pre-feature fixture.
+    expect(document.solver.options.influenceRadius).toBe('auto');
     expect(`${JSON.stringify(document, null, 2)}\n`).toBe(rigText);
     expect(generated.exportSVG()).toBe(posedSvg);
     expect(generated.warnings).toEqual([]);
@@ -145,6 +153,8 @@ describe('committed example fixtures', () => {
     expect(loaded.mesh.vertices).toHaveLength(EXPECTED_VERTICES);
     expect(loaded.mesh.triangles).toHaveLength(EXPECTED_TRIANGLES);
     expect(loaded.mesh.generator.name).toBe('silhouette-cdt');
+    expect(loaded.mesh.generator.version).toBe(2);
+    expect(loaded.mesh.generator.options.cage).toBe('ink');
     expect(loaded.mesh.generator.options.targetEdgeLength).toBe(1);
     expect(loaded.mesh.generator.options.dilation).toBe(0.5);
 
@@ -154,8 +164,12 @@ describe('committed example fixtures', () => {
       tolerance: 1e-6,
       weights: 'uniform',
       fallback: 'mls',
-      inversionPolicy: 'fallback',
+      inversionPolicy: 'warn',
+      // The committed rig persists the additive option as `'auto'`.
+      influenceRadius: 'auto',
     });
+    // The 1.0-unit ink cage density resolves to a 4-unit influence radius.
+    expect(resolveInfluenceRadius(loaded.solver, loaded.mesh)).toBe(4);
   });
 
   it('has 5–6 documented pins with two fixed body anchors and movable limbs', () => {

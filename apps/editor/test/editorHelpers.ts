@@ -212,6 +212,38 @@ export async function dragPin(
   await page.mouse.up();
 }
 
+/**
+ * Read every canvas pin's identity and current root-space position.
+ *
+ * Pins are drawn in root viewBox coordinates, so their `transform` carries the
+ * exact position a drag or a mesh rebuild must preserve.
+ */
+export interface PinSnapshot {
+  id: string;
+  label: string | null;
+  fixed: string | null;
+  x: number;
+  y: number;
+}
+
+export async function readPins(page: Page): Promise<PinSnapshot[]> {
+  return page.locator('[data-testid^="pin-pin-"]').evaluateAll((groups) =>
+    groups.map((group) => {
+      const values = (group.getAttribute('transform') ?? '').match(
+        /-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi,
+      );
+      const tokens = (values ?? []).map(Number);
+      return {
+        id: group.getAttribute('data-pin-id') ?? '',
+        label: group.getAttribute('aria-label'),
+        fixed: group.getAttribute('data-pin-fixed'),
+        x: tokens[0] ?? Number.NaN,
+        y: tokens[1] ?? Number.NaN,
+      };
+    }),
+  );
+}
+
 /** The current `d` attribute of every mounted artwork path. */
 export async function allPathData(page: Page): Promise<string[]> {
   return page

@@ -11,7 +11,9 @@ import {
   createSessionFromParsed,
   createSolver,
   parseSvg,
+  prepareArap,
   resolveSolverOptions,
+  stepArap,
   type Pin,
   type SolverOptions,
 } from '../src/index';
@@ -84,11 +86,23 @@ const defaultPosed = createPosedSession({
   type: DEFAULT_SOLVER_OPTIONS.type,
   fallback: DEFAULT_SOLVER_OPTIONS.fallback,
 });
+const commitPosed = createPosedSession({ type: 'arap', fallback: 'none' });
+const dragPosed = createPosedSession({ type: 'arap', fallback: 'none' });
 
 const arapOptions = resolveSolverOptions({ type: 'arap', fallback: 'none' });
 const mlsOptions = resolveSolverOptions({ type: 'mls', fallback: 'none' });
 const arapSolver = createSolver('arap', arapOptions);
 const mlsSolver = createSolver('mls', mlsOptions);
+const preparedArap = prepareArap(
+  rawArapPosed.session.mesh,
+  rawArapPosed.pins,
+  arapOptions,
+);
+const warmArapResult = arapSolver.solve({
+  restMesh: rawArapPosed.session.mesh,
+  pins: rawArapPosed.pins,
+  options: arapOptions,
+});
 
 const mlsResult = mlsSolver.solve({
   restMesh: rawMlsPosed.session.mesh,
@@ -138,8 +152,44 @@ function resetDriftCheck(): void {
   }
 }
 
-test('M2 ARAP solve and field evaluation', async ({ bench }) => {
-  await bench('ARAP solve + field build + transform vertices', () => {
+test('M2 ARAP prepare', async ({ bench }) => {
+  await bench('ARAP region prepare (edges, band, freezing, reduced matrix)', () => {
+    const prepared = prepareArap(
+      rawArapPosed.session.mesh,
+      rawArapPosed.pins,
+      arapOptions,
+    );
+    if (prepared.freeVertices.length === 0) {
+      throw new Error('Prepared ARAP system has no free vertices.');
+    }
+    if (!prepared.region.active || prepared.region.frozenVertexCount === 0) {
+      throw new Error('Prepared ARAP system did not apply the influence region.');
+    }
+  }).run({ iterations: 10, time: 0, warmup: false });
+});
+
+test('M2 ARAP prepared step', async ({ bench }) => {
+  await bench('ARAP one warm-started region restricted local/global step', () => {
+    const result = stepArap(preparedArap, rawArapPosed.pins, arapOptions, {
+      previous: warmArapResult.positions,
+    });
+    if (result.positions.length !== arapRestPoints.length) {
+      throw new Error('Prepared step returned the wrong number of coordinates.');
+    }
+  }).run({ iterations: 20, time: 0, warmup: false });
+});
+
+test('M2 ARAP full commit and field evaluation', async ({ bench }) => {
+  await bench('ARAP region-restricted commit (full solve) + field build', () => {
+    const result = commitPosed.session.solve();
+    if (result.positions.length !== arapRestPoints.length) {
+      throw new Error('Commit solve returned the wrong number of coordinates.');
+    }
+  }).run({ iterations: 5, time: 0, warmup: false });
+});
+
+test('M2 ARAP full solve and field evaluation', async ({ bench }) => {
+  await bench('ARAP full solve + field build + transform vertices', () => {
     const result = arapSolver.solve({
       restMesh: rawArapPosed.session.mesh,
       pins: rawArapPosed.pins,
@@ -153,8 +203,8 @@ test('M2 ARAP solve and field evaluation', async ({ bench }) => {
   }).run({ iterations: 5, time: 0, warmup: false });
 });
 
-test('M2 MLS solve and field evaluation', async ({ bench }) => {
-  await bench('MLS solve + field build + transform vertices', () => {
+test('M2 MLS solve and field evaluation (selectable)', async ({ bench }) => {
+  await bench('MLS (selectable) solve + field build + transform vertices', () => {
     const result = mlsSolver.solve({
       restMesh: rawMlsPosed.session.mesh,
       pins: rawMlsPosed.pins,
@@ -168,6 +218,18 @@ test('M2 MLS solve and field evaluation', async ({ bench }) => {
   }).run({ iterations: 20, time: 0, warmup: false });
 });
 
+test('M2 drag frame (interactive step + preview)', async ({ bench }) => {
+  await bench('ARAP drag frame: one interactive step + 8-path preview', () => {
+    const field = dragPosed.session.solve({ interactive: true });
+    if (field.positions.length !== arapRestPoints.length) {
+      throw new Error('Drag frame returned the wrong number of coordinates.');
+    }
+    for (const record of fixture.paths) {
+      computePreviewPathData(record, field, { curveTolerance: 0.05 });
+    }
+  }).run({ iterations: 10, time: 0, warmup: false });
+});
+
 test('M2 preview path regeneration', async ({ bench }) => {
   await bench('preview d for all 8 paths (tolerance 0.02)', () => {
     for (const record of fixture.paths) {
@@ -177,7 +239,7 @@ test('M2 preview path regeneration', async ({ bench }) => {
 });
 
 test('M2 repeated pose/reset drift check', async ({ bench }) => {
-  await bench('default MLS: 3 pose + solve + reset cycles', () => {
+  await bench('default ARAP: 3 pose + solve + reset cycles', () => {
     resetDriftCheck();
   }).run({ iterations: 3, time: 0, warmup: false });
 });

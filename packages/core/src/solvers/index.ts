@@ -40,6 +40,7 @@ export * from './types.js';
 export * from './sparse.js';
 export * from './arap.js';
 export * from './mls.js';
+export * from './influence.js';
 
 /** Solver types exposed by the registry. */
 export type SolverType = 'arap' | 'mls';
@@ -82,6 +83,8 @@ function resolveEffectiveOptions(
     weights: inputOptions?.weights ?? defaults.weights,
     fallback: inputOptions?.fallback ?? defaults.fallback,
     inversionPolicy: inputOptions?.inversionPolicy ?? defaults.inversionPolicy,
+    // The ARAP prepared system consumes the resolved radius.
+    influenceRadius: inputOptions?.influenceRadius ?? defaults.influenceRadius,
   });
 }
 
@@ -142,6 +145,30 @@ function fallbackToMls(
 }
 
 /**
+ * Apply the documented ARAP → MLS fallback policy to an already-computed ARAP
+ * result.
+ *
+ * This is the shared policy used by {@link createSolver}'s `solveWithFallback`
+ * and by the prepared session. Non-finite positions always fall back when
+ * `fallback: 'mls'`; inversions only when `inversionPolicy: 'fallback'`. The
+ * warning code and message are unchanged.
+ */
+export function applyArapFallback(
+  input: SolveInput,
+  result: SolveResult,
+  options: ResolvedSolverOptions,
+): SolveResult {
+  if (options.fallback !== 'mls') return result;
+
+  const failure = arapFailure(result);
+  if (failure === null) return result;
+  if (failure.kind === 'inverted' && options.inversionPolicy !== 'fallback') {
+    return result;
+  }
+  return fallbackToMls(input, options, failure.reason);
+}
+
+/**
  * Create a solver registry for `type`.
  *
  * Constructor options are resolved immediately so invalid configuration throws
@@ -172,14 +199,8 @@ export function createSolver(
     },
     solveWithFallback(input: SolveInput): SolveResult {
       const { result, options: effective } = run(input);
-      if (type !== 'arap' || effective.fallback !== 'mls') return result;
-
-      const failure = arapFailure(result);
-      if (failure === null) return result;
-      if (failure.kind === 'inverted' && effective.inversionPolicy !== 'fallback') {
-        return result;
-      }
-      return fallbackToMls(input, effective, failure.reason);
+      if (type !== 'arap') return result;
+      return applyArapFallback(input, result, effective);
     },
   };
 }

@@ -264,13 +264,20 @@ There is no pin row list; selection happens on the canvas.
 
 - **Artwork:** file name, path count, formatted working viewBox, and the source-space decision
   with its note. No raw hashes or import timings live in the editor.
-- **Mesh:** vertices, triangles, dilation, density, last rebuild, dilation and target-edge
+- **Mesh:** vertices, triangles, **Cage** (`Outer silhouette` default / `Ink with holes`),
+  dilation, density, last rebuild, a Cage select and one-line hint, dilation and target-edge
   inputs, and a collapsed `Advanced mesh settings` disclosure (simplify tolerance, raster
-  resolution, minimum hole area, generator). The mesh overlay toggle is on the canvas toolbar,
-  not here.
+  resolution, minimum hole area, generator). The Cage hint explains that changing it rebuilds
+  the mesh and reinserts pins, restores that cage's default target edge (`Outer silhouette` 3.0
+  units / `Ink with holes` 1.0 unit) so a custom density is discarded, and that a pin that cannot
+  be reinserted aborts the rebuild while keeping the previous mesh and pins. The Cage select and
+  mesh inputs are disabled while an import or rebuild is busy; the inspector keeps its busy
+  notice and `aria-busy` state. The mesh overlay toggle is on the canvas toolbar, not here.
 - **Solver:** a collapsed `Advanced solver settings` disclosure (type, max iterations, fallback
-  policy, inversion policy, current type/tolerance/weights readouts). Advanced sections are
-  collapsed by default and disabled while a rebuild runs.
+  policy, inversion policy, current type/tolerance/weights readouts). The resolved influence
+  radius is an ARAP-only, read-only Details diagnostic (`MLS global` when MLS is selected), not
+  an inspector control. Advanced sections are collapsed by default and disabled while a rebuild
+  runs.
 - **Warnings:** counted heading and a list with severity, code, message, and a per-warning
   `Dismiss`. The empty case reads “No warnings.” The list is programmatically focusable but is
   not auto-focused when the tab is opened normally.
@@ -295,7 +302,9 @@ remains in the DOM and in Details, and X/Y remain editable in the pin editor.
 
 - **Document:** source file, SHA-256 prefix, rig file with mode and hash status;
 - **Mesh:** vertices, triangles, dilation, generator, last rebuild;
-- **Solver:** type, tolerance, weights, last solve, last preview;
+- **Solver:** type, influence (ARAP only: e.g. `12 units (auto)` or `7.5 units`; `MLS global`
+  when MLS is selected because MLS ignores the radius), tolerance, weights, last solve, last
+  preview;
 - **Selected pin:** name and position;
 - **Warnings:** the current count (always shown, including zero);
 - **About:** core version and “SVG puppet warp”.
@@ -391,15 +400,16 @@ performed.** Treat assistive-technology behaviour as unverified, not as passing.
 
 ## Preservation and non-goals
 
-The refactor is UI-only. Import/sanitisation, warnings, mesh generation, solvers, path
-reconstruction, export output, the rig schema, and the paired/embedded source behaviour are
-unchanged; `@big-rig/core`, `apps/runtime-example`, and `fixtures/` are untouched by the UI
-contract.
+The UI refactor itself was UI-only. Import/sanitisation, warnings, mesh generation, solvers,
+path reconstruction, export output, the rig schema, and the paired/embedded source behaviour
+were unchanged by that refactor; `@big-rig/core`, `apps/runtime-example`, and `fixtures/` were
+untouched by the UI contract. Feature 003 later changed the mesh defaults/cage control and the
+prepared ARAP session by design; see the [technical approach](technical-approach.md).
 
-Not part of the editor: animation or keyframes, named-pose UI, new pin types or radius
-influence, deformation features beyond pins, mobile/touch layout, dark mode or theme switching,
-custom font loading, design-token sharing across apps, icon/component/CSS/test dependencies,
-and formal accessibility certification.
+Not part of the editor: animation or keyframes, named-pose UI, new pin types or user-facing
+radius controls, deformation features beyond pins, mobile/touch layout, dark mode or theme
+switching, custom font loading, design-token sharing across apps, icon/component/CSS/test
+dependencies, and formal accessibility certification.
 
 ## Review evidence
 

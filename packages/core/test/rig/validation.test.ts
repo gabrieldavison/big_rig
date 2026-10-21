@@ -140,6 +140,46 @@ describe('rig schema validation', () => {
     ).toThrow(/solver\.type/);
   });
 
+  it('accepts an optional influenceRadius and rejects invalid values', async () => {
+    const document = await baseDocument();
+    // A document written before feature 004 omits the field entirely.
+    const legacyOptions = { ...document.solver.options };
+    delete (legacyOptions as { influenceRadius?: number | 'auto' }).influenceRadius;
+    const legacy = { ...document, solver: { ...document.solver, options: legacyOptions } };
+    const withRadius = (influenceRadius: unknown): Record<string, unknown> => ({
+      ...document,
+      solver: {
+        ...document.solver,
+        options: { ...document.solver.options, influenceRadius },
+      },
+    });
+
+    expect(migrateRig(legacy).solver.options.influenceRadius).toBeUndefined();
+    expect(migrateRig(withRadius('auto')).solver.options.influenceRadius).toBe('auto');
+    expect(migrateRig(withRadius(7.5)).solver.options.influenceRadius).toBe(7.5);
+
+    for (const value of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 'nearest']) {
+      expect(() => migrateRig(withRadius(value))).toThrow(/solver\.options\.influenceRadius/);
+    }
+  });
+
+  it('rejects an invalid cage value', async () => {
+    const document = await baseDocument();
+
+    expect(() =>
+      migrateRig({
+        ...document,
+        mesh: {
+          ...document.mesh,
+          generator: {
+            ...document.mesh.generator,
+            options: { ...document.mesh.generator.options, cage: 'holes' },
+          },
+        },
+      }),
+    ).toThrow(/mesh\.generator\.options\.cage/);
+  });
+
   it('rejects a malformed source hash', async () => {
     const document = await baseDocument();
 
