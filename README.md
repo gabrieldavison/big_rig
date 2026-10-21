@@ -199,8 +199,8 @@ reaches each pin, then the tab list, inspector fields, and dialogs without inter
 selection, and `Shift`+drag on empty canvas with the Select tool draws a marquee.
 Focus is never wrapped or trapped, and the inline rename field is never hijacked. Global
 shortcuts are suppressed while typing in an input, textarea, select, or contenteditable element,
-and while a dialog or popover is open. Wheel/trackpad zoom is supported; the canvas toolbar also
-provides Fit/100% controls.
+and while a dialog or popover is open. Two-finger scroll pans the canvas and pinch or
+Ctrl/Cmd+wheel zooms around the pointer; the canvas toolbar also provides Fit/100% controls.
 
 ## Repository layout
 

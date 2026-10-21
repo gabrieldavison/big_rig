@@ -229,7 +229,8 @@ save-options popovers, so Escape never clears a pin selection while one of them 
 select, or contenteditable element, and while any dialog (including an open popover) is present;
 `F2` is the only exception, and only for an already-open pin-name field. Plain-key shortcuts are
 ignored while `Cmd`/`Ctrl`/`Alt` is held. The Help dialog renders `⌘` on macOS and `Ctrl`
-elsewhere. Wheel/trackpad zoom works over the artboard.
+elsewhere. Over the artboard, two-finger scroll pans the canvas (including horizontal movement)
+while pinch or Ctrl/Cmd+wheel zooms around the pointer.
 
 ## Inspector
 

@@ -5,7 +5,6 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent as ReactWheelEvent,
 } from 'react';
 
 import type { Pin, Vec2 } from '@big-rig/core';
@@ -133,6 +132,7 @@ export function Artboard({
   onCancelPinDrag,
 }: ArtboardProps) {
   const mainRef = useRef<HTMLDivElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<SVGSVGElement>(null);
   const artworkHostRef = useRef<SVGGElement>(null);
   const mountedPathsRef = useRef<SVGPathElement[]>([]);
@@ -190,6 +190,67 @@ export function Artboard({
       ? fitViewport(artwork.workingViewBox, availableWidth, availableHeight)
       : viewport;
   const camera = cameraRect(effectiveViewport, availableWidth, availableHeight);
+
+  // Keep the latest camera and callback reachable from the native wheel
+  // listener, which is attached once per artwork rather than re-created on
+  // every viewport change.
+  const wheelStateRef = useRef({ viewport: effectiveViewport, onViewportChange });
+  wheelStateRef.current = { viewport: effectiveViewport, onViewportChange };
+
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    if (artwork === null || surface === null) return;
+
+    const onWheel = (event: WheelEvent): void => {
+      const state = wheelStateRef.current;
+      const rect = surface.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      let deltaX = event.deltaX;
+      let deltaY = event.deltaY;
+      if (event.deltaMode === 1) {
+        // WheelEvent.DOM_DELTA_LINE
+        deltaX *= 16;
+        deltaY *= 16;
+      } else if (event.deltaMode === 2) {
+        // WheelEvent.DOM_DELTA_PAGE
+        deltaX *= rect.width;
+        deltaY *= rect.height;
+      }
+      if (deltaX === 0 && deltaY === 0) return;
+
+      // Browsers synthesize ctrlKey=true for trackpad pinch, so ctrl/meta
+      // wheel is the zoom gesture; a plain wheel pans the artboard. Pinch
+      // deltas are much smaller than wheel notches, so use a higher
+      // sensitivity and clamp each event to avoid jumps.
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        if (deltaY === 0) return;
+        const factor = Math.min(1.3, Math.max(1 / 1.3, Math.exp(-deltaY * 0.01)));
+        state.onViewportChange(
+          zoomAtPoint(
+            state.viewport,
+            factor,
+            event.clientX - rect.left,
+            event.clientY - rect.top,
+            rect.width,
+            rect.height,
+          ),
+        );
+        return;
+      }
+
+      event.preventDefault();
+      // Negative deltas make the camera follow the fingers: scrolling down
+      // moves the artwork up, matching natural trackpad scrolling.
+      state.onViewportChange(panBy(state.viewport, -deltaX, -deltaY));
+    };
+
+    // React 19 delegates onWheel as passive, so preventDefault would be a no-op
+    // there. A native non-passive listener keeps page scroll/browser zoom off.
+    surface.addEventListener('wheel', onWheel, { passive: false });
+    return () => surface.removeEventListener('wheel', onWheel);
+  }, [artwork]);
 
   useEffect(() => {
     if (artwork === null || !viewport.fitted || size.width <= 0 || size.height <= 0) return;
@@ -629,24 +690,6 @@ export function Artboard({
     }
   };
 
-  const wheelZoom = (event: ReactWheelEvent<HTMLDivElement>): void => {
-    if (artwork === null) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-
-    const factor = Math.exp(-event.deltaY * 0.0015);
-    onViewportChange(
-      zoomAtPoint(
-        effectiveViewport,
-        factor,
-        event.clientX - rect.left,
-        event.clientY - rect.top,
-        rect.width,
-        rect.height,
-      ),
-    );
-  };
-
   const panMode = artwork !== null && (tool === 'pan' || spacePan);
   const surfaceClass = [
     'artboard-surface',
@@ -716,12 +759,12 @@ export function Artboard({
         <div
           className={surfaceClass}
           data-testid="artboard-surface"
+          ref={surfaceRef}
           onPointerDown={onSurfacePointerDown}
           onPointerMove={onSurfacePointerMove}
           onPointerUp={onSurfacePointerUp}
           onPointerCancel={onSurfacePointerCancel}
           onLostPointerCapture={onSurfacePointerCancel}
-          onWheel={wheelZoom}
         >
           <svg
             className="artboard-canvas"

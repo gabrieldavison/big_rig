@@ -425,31 +425,67 @@ test('advanced mesh and solver disclosures start collapsed and open on demand', 
   await expect(page.getByTestId('inspector-solver-inversion')).toBeVisible();
 });
 
-test('wheel zoom, pan, and fit-to-view keep viewBox coordinates authoritative', async ({ page }) => {
+test('scroll pan, pinch zoom, and fit-to-view keep viewBox coordinates authoritative', async ({ page }) => {
+  const consoleCapture = captureConsoleErrors(page);
   await page.goto('/');
   await importFile(page, INK_GESTURE);
   await expectImported(page);
 
-  const initialZoom = await page.getByTestId('status-zoom').textContent();
-  await page.getByTestId('artboard-surface').hover({ position: { x: 320, y: 260 } });
+  const statusZoom = page.getByTestId('status-zoom');
+  const initialZoom = await statusZoom.textContent();
+  const surface = page.getByTestId('artboard-surface');
+  const artwork = page.getByTestId('artwork-root');
+
+  // A plain two-finger scroll pans instead of zooming: a downward wheel delta
+  // moves the artwork up, following the fingers.
+  await surface.hover({ position: { x: 320, y: 260 } });
+  const beforeScrollY = await artwork.boundingBox();
+  expect(beforeScrollY).not.toBeNull();
+  await page.mouse.wheel(0, 120);
+  if (beforeScrollY !== null) {
+    await expect
+      .poll(async () => {
+        const box = await artwork.boundingBox();
+        return box === null ? Number.POSITIVE_INFINITY : box.y;
+      })
+      .toBeLessThan(beforeScrollY.y - 20);
+  }
+  await expect(statusZoom).toHaveText(initialZoom ?? '');
+
+  // Horizontal wheel delta pans too, with no zoom change.
+  const beforeScrollX = await artwork.boundingBox();
+  expect(beforeScrollX).not.toBeNull();
+  await page.mouse.wheel(120, 0);
+  if (beforeScrollX !== null) {
+    await expect
+      .poll(async () => {
+        const box = await artwork.boundingBox();
+        return box === null ? Number.POSITIVE_INFINITY : box.x;
+      })
+      .toBeLessThan(beforeScrollX.x - 20);
+  }
+  await expect(statusZoom).toHaveText(initialZoom ?? '');
+
+  // Ctrl/Cmd+wheel is the zoom gesture (browsers report trackpad pinch as
+  // ctrl+wheel). Zoom around the pointer changes the reported zoom level.
+  await surface.hover({ position: { x: 320, y: 260 } });
+  await page.keyboard.down('Control');
   await page.mouse.wheel(0, -420);
-  await expect
-    .poll(async () => page.getByTestId('status-zoom').textContent())
-    .not.toBe(initialZoom);
+  await page.keyboard.up('Control');
+  await expect.poll(async () => statusZoom.textContent()).not.toBe(initialZoom);
 
   await page.getByTestId('zoom-100').click();
-  await expect(page.getByTestId('status-zoom')).toHaveText('100%');
+  await expect(statusZoom).toHaveText('100%');
 
   await page.getByRole('button', { name: 'Fit', exact: true }).click();
   await expect
-    .poll(async () => page.getByTestId('status-zoom').textContent())
+    .poll(async () => statusZoom.textContent())
     .toBe(initialZoom);
 
   await page.getByTestId('tool-pan').click();
   await expect(page.getByTestId('tool-pan')).toHaveAttribute('aria-pressed', 'true');
 
-  const beforePan = await page.getByTestId('artwork-root').boundingBox();
-  const surface = page.getByTestId('artboard-surface');
+  const beforePan = await artwork.boundingBox();
   const surfaceBox = await surface.boundingBox();
   expect(surfaceBox).not.toBeNull();
   if (surfaceBox !== null) {
@@ -461,7 +497,7 @@ test('wheel zoom, pan, and fit-to-view keep viewBox coordinates authoritative', 
     await page.mouse.up();
   }
 
-  const afterPan = await page.getByTestId('artwork-root').boundingBox();
+  const afterPan = await artwork.boundingBox();
   expect(beforePan).not.toBeNull();
   expect(afterPan).not.toBeNull();
   if (beforePan !== null && afterPan !== null) {
@@ -473,17 +509,19 @@ test('wheel zoom, pan, and fit-to-view keep viewBox coordinates authoritative', 
   if (beforePan !== null) {
     await expect
       .poll(async () => {
-        const box = await page.getByTestId('artwork-root').boundingBox();
+        const box = await artwork.boundingBox();
         return box === null ? Number.POSITIVE_INFINITY : Math.abs(box.x - beforePan.x);
       })
       .toBeLessThan(1);
     await expect
       .poll(async () => {
-        const box = await page.getByTestId('artwork-root').boundingBox();
+        const box = await artwork.boundingBox();
         return box === null ? Number.POSITIVE_INFINITY : Math.abs(box.y - beforePan.y);
       })
       .toBeLessThan(1);
   }
+
+  expect(consoleCapture.errors).toEqual([]);
 });
 
 test('the canvas is infinite: no page rectangle and panning has no boundary', async ({

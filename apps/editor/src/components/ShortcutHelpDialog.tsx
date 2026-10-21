@@ -53,6 +53,8 @@ function shortcutGroups(modifier: string): readonly ShortcutGroup[] {
       title: 'View',
       items: [
         { action: 'Toggle mesh overlay', keys: ['M'] },
+        { action: 'Pan canvas', keys: ['Two-finger scroll'] },
+        { action: 'Zoom', keys: ['Pinch', `${modifier}+wheel`] },
         { action: 'Fit view', keys: ['0', `${modifier}+0`] },
         { action: 'Zoom in', keys: ['+', '='] },
         { action: 'Zoom out', keys: ['-', '_'] },
