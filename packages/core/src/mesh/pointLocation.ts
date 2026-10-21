@@ -504,14 +504,30 @@ function closestPointOnTriangle(
   };
 }
 
+/** Squared distance from `point` to the rectangle `[minX, maxX] × [minY, maxY]`; `0` inside. */
+function rectangleDistanceSquared(
+  point: Vec2,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): number {
+  const dx = Math.max(0, minX - point.x, point.x - maxX);
+  const dy = Math.max(0, minY - point.y, point.y - maxY);
+  return dx * dx + dy * dy;
+}
+
 /**
  * Closest surface point of `mesh` to `point`.
  *
  * The search starts at the grid cell containing the point (clamped into the
- * grid) and expands one ring of cells at a time. It stops as soon as the best
- * distance found cannot be beaten by any cell outside the searched rectangle,
- * so the result equals an exhaustive scan. Ties resolve to the lowest triangle
- * index. Returns `null` for an empty/degenerate mesh.
+ * grid) and expands one ring of cells at a time. After each ring it compares
+ * the best distance found so far against the distance from `point` to the
+ * nearest not-yet-visited grid cell (the exact lower bound for the remaining
+ * work) and stops as soon as the best distance is strictly smaller, so the
+ * result equals an exhaustive scan while visiting only the cells that can still
+ * win. Ties resolve to the lowest triangle index. Returns `null` for an
+ * empty/degenerate mesh.
  */
 export function nearestTrianglePoint(
   point: Vec2,
@@ -532,9 +548,6 @@ export function nearestTrianglePoint(
 
   const gridMaxX = originX + columns * cellSize;
   const gridMaxY = originY + rows * cellSize;
-  const outsideX = Math.max(0, originX - point.x, point.x - gridMaxX);
-  const outsideY = Math.max(0, originY - point.y, point.y - gridMaxY);
-  const gridDistance = Math.hypot(outsideX, outsideY);
 
   // Held in an object so TypeScript's control-flow analysis does not assume the
   // value is still `null` after the cell-visiting closure assigns it.
@@ -604,27 +617,56 @@ export function nearestTrianglePoint(
       if (maxColumn <= columns - 1) visitCell(row * columns + maxColumn);
     }
 
-    if (best.value !== null) {
-      let lowerBound = gridDistance;
-      if (minColumn > 0) {
-        lowerBound = Math.min(lowerBound, Math.max(0, point.x - (originX + minColumn * cellSize)));
-      }
-      if (maxColumn < columns - 1) {
-        lowerBound = Math.min(
-          lowerBound,
-          Math.max(0, originX + (maxColumn + 1) * cellSize - point.x),
-        );
-      }
-      if (minRow > 0) {
-        lowerBound = Math.min(lowerBound, Math.max(0, point.y - (originY + minRow * cellSize)));
-      }
-      if (maxRow < rows - 1) {
-        lowerBound = Math.min(
-          lowerBound,
-          Math.max(0, originY + (maxRow + 1) * cellSize - point.y),
-        );
-      }
-      if (best.value.distance <= lowerBound) break;
+    // Lower bound for the cells that are still unvisited. Cells outside the
+    // searched rectangle are exactly the cells in one of the four strips below
+    // (a cell whose column *and* row are inside the rectangle has been visited),
+    // so their union is the whole unvisited part of the grid. The rectangle is
+    // clipped to the grid first: cells beyond the grid hold no triangles, and a
+    // clamped center cell can make the searched rectangle stick out of the grid.
+    const searchedMinX = originX + Math.max(minColumn, 0) * cellSize;
+    const searchedMaxX = originX + (Math.min(maxColumn, columns - 1) + 1) * cellSize;
+    const searchedMinY = originY + Math.max(minRow, 0) * cellSize;
+    const searchedMaxY = originY + (Math.min(maxRow, rows - 1) + 1) * cellSize;
+
+    let lowerBoundSquared = Number.POSITIVE_INFINITY;
+    if (searchedMinX > originX) {
+      // Cells left of the searched rectangle (every row).
+      lowerBoundSquared = Math.min(
+        lowerBoundSquared,
+        rectangleDistanceSquared(point, originX, originY, searchedMinX, gridMaxY),
+      );
+    }
+    if (searchedMaxX < gridMaxX) {
+      // Cells right of the searched rectangle (every row).
+      lowerBoundSquared = Math.min(
+        lowerBoundSquared,
+        rectangleDistanceSquared(point, searchedMaxX, originY, gridMaxX, gridMaxY),
+      );
+    }
+    if (searchedMinY > originY) {
+      // Cells above the searched rectangle (every column).
+      lowerBoundSquared = Math.min(
+        lowerBoundSquared,
+        rectangleDistanceSquared(point, originX, originY, gridMaxX, searchedMinY),
+      );
+    }
+    if (searchedMaxY < gridMaxY) {
+      // Cells below the searched rectangle (every column).
+      lowerBoundSquared = Math.min(
+        lowerBoundSquared,
+        rectangleDistanceSquared(point, originX, searchedMaxY, gridMaxX, gridMaxY),
+      );
+    }
+
+    // A distance that exactly ties the bound is not enough to prune: an
+    // unvisited cell can hold a triangle at exactly that distance and ties
+    // resolve to the lowest triangle index. The tiny relative slack keeps that
+    // tie intact when the bound and a per-triangle distance round differently.
+    if (
+      Number.isFinite(lowerBoundSquared) &&
+      best.distanceSquared < lowerBoundSquared * (1 - 1e-12)
+    ) {
+      break;
     }
 
     if (
