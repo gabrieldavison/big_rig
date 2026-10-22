@@ -15,7 +15,9 @@
   "scripts": {
     "dev:editor": "npm run dev --workspace @big-rig/editor",
     "dev:runtime": "npm run dev --workspace @big-rig/runtime-example",
-    "build": "npm run build --workspace @big-rig/core && npm run build --workspace @big-rig/editor && npm run build --workspace @big-rig/runtime-example",
+    "dev:animation": "npm run dev --workspace @big-rig/animation-demo",
+    "build": "npm run build --workspace @big-rig/core && npm run build --workspace @big-rig/view && npm run build --workspace @big-rig/editor && npm run build --workspace @big-rig/runtime-example && npm run build --workspace @big-rig/animation-demo",
+    "build:animation": "npm run build --workspace @big-rig/animation-demo",
     "typecheck": "tsc --project tsconfig.json --noEmit && npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "test:e2e": "playwright test",

@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["vite/client", "node"],
+    "paths": {
+      "@big-rig/core": ["../../packages/core/src/index.ts"],
+      "@big-rig/view": ["../../packages/view/src/index.ts"]
+    }
+  },
+  "include": ["src", "test", "vite.config.ts"]
+}

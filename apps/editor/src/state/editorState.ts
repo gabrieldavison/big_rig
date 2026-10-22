@@ -1,5 +1,4 @@
 import {
-  computeDeformedPathData,
   createSessionFromParsed,
   exportSvg as exportSvgDocument,
   RigSourceMismatchError,
@@ -15,6 +14,7 @@ import {
   type ViewBox,
   type Warning,
 } from '@big-rig/core';
+import { deformedPathData, PREVIEW_CURVE_TOLERANCE } from '@big-rig/view';
 
 import type { ViewBoxDecision } from '../import/viewBox';
 import { downloadRigText } from '../export/downloadRig';
@@ -328,28 +328,21 @@ function restPreviewPaths(rig: RigEditorState): (string | null)[] {
 }
 
 /**
- * Drag-time curve tolerance. Pointer moves use a looser tolerance so the live
- * preview stays responsive; pointer-up always flushes the export tolerance.
- * Measured on the fixture review pose: 0.05 emits 650 vs 751 curve segments
- * (13.4% fewer) than export tolerance 0.01. Pointer-up always flushes 0.01.
- */
-const DRAG_PREVIEW_CURVE_TOLERANCE = 0.05;
-
-/**
- * Regenerate every path's preview `d` from one solved field with the same
- * reconstruction function used for export. `null` entries tell the artboard to
- * restore the original `d` byte-for-byte.
+ * Regenerate every path's preview `d` from one solved field through the shared
+ * view-layer policy. A preview drag uses the shared preview tolerance; every
+ * other frame uses the export tolerance. `null` entries (definition paths, or an
+ * identity field) tell the artboard to restore the original `d` byte-for-byte.
  */
 function previewPathsFor(
-  records: readonly PathElementRecord[],
+  parsed: ParsedSvg,
   field: DeformationField,
   dragging = false,
 ): (string | null)[] {
-  if (field.isIdentity) return records.map(() => null);
-  const options = dragging
-    ? { curveTolerance: DRAG_PREVIEW_CURVE_TOLERANCE }
-    : undefined;
-  return records.map((record) => computeDeformedPathData(record, field, options));
+  return deformedPathData(
+    parsed,
+    field,
+    dragging ? { tolerance: PREVIEW_CURVE_TOLERANCE } : undefined,
+  );
 }
 
 function errorMessage(error: unknown): string {
@@ -571,7 +564,7 @@ export function createEditorStore(
       const solveMs = now() - solveStart;
 
       const previewStart = now();
-      const previewPaths = previewPathsFor(rig.pathRecords, field, transaction !== null);
+      const previewPaths = previewPathsFor(rig.parsed, field, transaction !== null);
       const previewMs = now() - previewStart;
 
       return {
@@ -1262,7 +1255,7 @@ export function createEditorStore(
         const field = rig.session.getDeformationField();
         const fieldMs = now() - fieldStart;
         const previewStart = now();
-        const previewPaths = previewPathsFor(rig.pathRecords, field, transaction !== null);
+        const previewPaths = previewPathsFor(rig.parsed, field, transaction !== null);
         const previewMs = now() - previewStart;
 
         commitRig(

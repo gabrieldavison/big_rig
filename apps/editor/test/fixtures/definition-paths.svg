@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <clipPath id="clip"><path d="M20 20 H40 V40 H20 Z"/></clipPath>
+  </defs>
+  <path d="M10 10 H90 V90 H10 Z" fill="#111"/>
+</svg>

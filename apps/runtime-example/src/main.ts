@@ -3,9 +3,9 @@
  *
  * This page proves the saved rig is portable outside the editor: it loads the
  * canonical paired fixtures with `@big-rig/core` (sanitize → parse → hash →
- * `loadRig`, reusing the stored mesh), renders the artwork after a DOMPurify
- * second boundary, exposes `window.bigRig`, and gives a small set of live pin
- * controls plus reset/export actions.
+ * `loadRig`), applies the editor's fresh-import mesh and solver defaults, renders
+ * the artwork after a DOMPurify second boundary, exposes `window.bigRig`, and
+ * gives a small set of live pin controls plus reset/export actions.
  *
  * Failure behavior is explicit: a missing or mismatched rig renders an
  * actionable `runtime-error` banner instead of a blank stage. The documented

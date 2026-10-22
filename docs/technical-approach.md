@@ -438,13 +438,53 @@ built-core export median **~5.9 ms** (plan target <300 ms). The local/source ras
 **5,130 / 336,000 pixels (1.5268%)**, confined to the posed limbs. The no-op
 source-vs-identity-export raster diff was **0 / 336,000 pixels**.
 
+## Render layer (view)
+
+`@big-rig/view` is the browser-side layer between `@big-rig/core` and a host. It exists because
+the same glue — sanitize, parse, mount, pair path records with mounted `<path>` elements, apply
+a pose, write `d` — had been implemented three times with three DOMPurify profiles and three
+different answers to “which paths are artwork” (investigation §3.1–3.2). Core stays DOM-free; the
+view package is the only workspace package with DOM libs, DOMPurify, and a mount lifecycle.
+
+The contract is mount once, then patch data. `mountRig` sanitizes through the shared profile
+owned by `purifySvgText` (by default), parses and inserts the source root once, and pairs records
+with mounted paths through the pure `pairPathIndexes`. `render()` and `paint()` never
+re-sanitize, re-parse, or re-mount; they compute `d` strings for artwork and write only changed
+`d` attributes. `deformedPathData` is the single selector, built on core
+`isInsideNonRenderedContainer`, so hosts and the exporter skip descendants of
+`defs`/`clipPath`/`mask`/`filter`/`pattern`/`marker`/`symbol`/`foreignObject` alike. The identity
+fast path is free: an identity field yields all `null` from `deformedPathData`, and `paint` or
+`showRest` restores the source `d` without solving.
+
+Solve ownership is explicit. A host that owns the solve calls `session.setPins()` +
+`session.solve()` + `view.paint(field)`; `render()` is sugar that solves first and defaults to
+`mode: 'full'`, which uses the deterministic `0.01` tolerance. `paint()` never solves.
+`render({ mode: 'interactive' })` and plain `paint()` use the mount tolerance (default
+`PREVIEW_CURVE_TOLERANCE = 0.05`) unless an explicit tolerance wins. Interactive mode is
+warm-started and history-dependent, so it is for live frames only — never seek, export, or any
+frame that must be reproduced.
+
+`setTransform` writes a display-only transform on the mounted root (preserving any source root
+transform); it never mutates the session, solves, or reaches `exportSVG()`. The editor adopts only
+the pure policy pieces (`purifySvgText`, `deformedPathData`, and the shared preview tolerance)
+and keeps its nested mount, working viewBox, `pathOrdinals`, and React paint (D4). The runtime
+example and animation demo mount once through `mountRig`; the demo still performs a full solve per
+frame and only changes its paint tolerance for playback.
+
+Paint benchmarks are pure and DOM-free in `packages/view/bench/paths.bench.ts`. Measured
+render-layer numbers belong in `md/features/005_render_api/reviews/performance.md` (task 11) and
+are not duplicated here.
+
 ## Measured performance
 
 Feature-003/004 figures are from the fixture at the new defaults on **Apple M1 Pro, macOS
 (Darwin 27.0.0), Node 24.18.0, npm 11.16.0, Chromium from Playwright 1.64.1**; they are
 headless measurements, not a guarantee for other machines or artworks. The final task-05 bench
 run is recorded here. The earlier M2/M3 figures are
-retained only where they describe historical comparisons.
+retained only where they describe historical comparisons. Render-layer paint timings are
+measured separately by `packages/view/bench/paths.bench.ts` and recorded in
+`md/features/005_render_api/reviews/performance.md` (task 11); the table below remains
+core/editor measurements.
 
 | Measurement | Result | Notes |
 | --- | --- | --- |
@@ -553,9 +593,8 @@ implemented.**
 - **P3 — Per-pin radius control (unapproved possibility).** The resolved global solve radius is
   implemented without a UI control; a per-pin radius slider or a `strength` definition that does
   not cancel would add schema/UI and is not approved.
-- **P4 — Preview/commit tolerance unification (unapproved possibility).** Remove
-  `DRAG_PREVIEW_CURVE_TOLERANCE` or set it to the export tolerance; cheap, but worth revisiting
-  with P2.
+- **P4 — Preview/commit tolerance unification (unapproved possibility).** Remove the separate
+  preview tolerance or set it to the export tolerance; cheap, but worth revisiting with P2.
 - **P5 — Traced-source cleanup (unapproved possibility).** Pre-simplify traced SVGs; lower value
   now that holes no longer constrain the default cage.
 - **Adjacent possibilities (unapproved).** Rotation around a pin, worker-based meshing/solving,

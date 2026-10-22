@@ -208,7 +208,7 @@ function collectUnsupportedWarnings(root: Element): Warning[] {
   return warnings;
 }
 
-function isInsideNonRenderedContainer(element: Element, root: Element): boolean {
+export function isInsideNonRenderedContainer(element: Element, root: Element): boolean {
   let current = element.parentNode;
   while (current !== null && isElement(current)) {
     if (NON_RENDERED_CONTAINERS.has(elementName(current))) return true;

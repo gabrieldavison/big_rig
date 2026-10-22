@@ -1,0 +1,28 @@
+{
+  "name": "@big-rig/view",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser render layer for big_rig: mount, paint, and export a rigged SVG.",
+  "license": "UNLICENSED",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "typecheck": "tsc --project tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@big-rig/core": "*",
+    "dompurify": "^3.4.17"
+  }
+}

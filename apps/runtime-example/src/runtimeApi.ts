@@ -2,11 +2,12 @@
  * Portable runtime wrapper around `@big-rig/core` and the public
  * `window.bigRig` programmatic API.
  *
- * The runtime example is intentionally thin: `loadRig` restores the saved mesh,
- * pins, solver, and pose; `setPin`/`setPins`/`reset` forward to the core
- * `RigSession`; and `exportSVG` calls the same core export used by the editor.
- * There is no editor state, no React, and no second solver/mesh/export
- * implementation in this package.
+ * The runtime example is intentionally thin: `loadRig` restores the saved rig
+ * and pose, then the app applies the editor's fresh-import mesh and solver
+ * defaults; `setPin`/`setPins`/`reset` forward to the core `RigSession`; and
+ * `exportSVG` calls the same core export used by the editor. There is no editor
+ * state, no React, and no second solver/mesh/export implementation in this
+ * package.
  *
  * Coordinates accepted and returned by this API are source-SVG **viewBox user
  * units** (`y` down), exactly like the rig format (plan §6.1).
@@ -14,6 +15,8 @@
 
 import {
   CORE_VERSION,
+  DEFAULT_MESH_OPTIONS,
+  DEFAULT_SOLVER_OPTIONS,
   hashCanonicalSource,
   loadRig,
   RigError,
@@ -69,7 +72,7 @@ export interface RuntimeSourceMetadata {
   readonly viewBox: readonly [number, number, number, number] | null;
 }
 
-/** Read-only solver settings restored from the rig. */
+/** Read-only solver settings currently used by the runtime. */
 export interface RuntimeSolverMetadata {
   readonly type: 'arap' | 'mls';
   readonly maxIterations: number;
@@ -123,7 +126,7 @@ export interface BigRigRuntimeApi {
   readonly pins: readonly RuntimePinMetadata[];
   /** Read-only rest-mesh metadata. */
   readonly mesh: RuntimeMeshMetadata;
-  /** Read-only solver settings restored from the rig. */
+  /** Read-only solver settings currently used by the runtime. */
   readonly solver: RuntimeSolverMetadata;
   /** True when at least one pin position differs from its rest position. */
   readonly posed: boolean;
@@ -280,7 +283,7 @@ export class RuntimeRig implements BigRigRuntimeApi {
   private readonly sourceFileName: string;
 
   private constructor(
-    private readonly session: RigSession,
+    readonly session: RigSession,
     actualSourceHash: string,
     rigMetadata: RuntimeRigMetadata,
     sourceFileName: string,
@@ -442,8 +445,13 @@ export class RuntimeRig implements BigRigRuntimeApi {
  * Load the canonical paired fixtures with a strict source-hash check.
  *
  * This is the exact code path a consumer would use: core sanitizes the paired
- * SVG before hashing, `loadRig` reuses the stored mesh (never regenerates), and
+ * SVG before hashing, `loadRig` restores the saved rig, and
  * `allowSourceMismatch: false` rejects visibly different artwork.
+ *
+ * The demos intentionally use the editor's fresh-import defaults rather than
+ * the rig's stored mesh and solver, so they exercise the same pipeline as a
+ * newly imported SVG. `rebuildMesh` keeps the stored pins and pose; failures
+ * propagate to the existing bootstrap error banner.
  */
 export async function loadRuntimeRig(options: {
   svgText: string;
@@ -456,6 +464,8 @@ export async function loadRuntimeRig(options: {
     rig: options.rigText,
     allowSourceMismatch: false,
   });
+  session.rebuildMesh(DEFAULT_MESH_OPTIONS);
+  session.setSolverOptions(DEFAULT_SOLVER_OPTIONS);
   return RuntimeRig.create({
     session,
     rigText: options.rigText,

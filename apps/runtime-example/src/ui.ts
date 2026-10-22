@@ -3,17 +3,14 @@
  *
  * The UI is only a transport for the public `window.bigRig` API: buttons,
  * sliders, and numeric inputs all call the same `RuntimeRig` methods a page
- * script would call. No deformation logic lives here, and the artwork is
- * re-rendered from `exportSVG()` so the on-screen preview and the downloaded
- * document are produced by the same core code path.
+ * script would call. No deformation logic lives here. The artwork is mounted
+ * once through `@big-rig/view` and patched in place on pose changes, while the
+ * download still comes from the core exporter.
  */
 
-import {
-  deformedSvgFileName,
-  downloadSvgText,
-  formatBytes,
-  mountSvg,
-} from './dom';
+import { mountRig, type RigView } from '@big-rig/view';
+
+import { deformedSvgFileName, downloadSvgText, formatBytes } from './dom';
 import {
   describeRuntimeFailure,
   type RuntimeFailure,
@@ -359,12 +356,10 @@ function updateIdentity(shell: RuntimeShell, snapshot: RuntimeSnapshot): void {
   );
 }
 
-function renderArtwork(shell: RuntimeShell, runtime: RuntimeRig): void {
+function renderArtwork(shell: RuntimeShell, view: RigView): void {
   try {
-    const svg = runtime.exportSVG();
-    const mounted = mountSvg(shell.stage, svg, 'runtime-artwork');
-    const pathCount = mounted.querySelectorAll('path').length;
-    shell.stage.dataset['pathCount'] = String(pathCount);
+    view.render({ mode: 'full' });
+    shell.stage.dataset['pathCount'] = String(view.pathCount);
   } catch (error) {
     shell.status.textContent = `Render failed: ${describeRuntimeFailure(error).message}`;
   }
@@ -382,11 +377,16 @@ export function createRuntimeUi(
 
   const controls = buildControls(shell.controls, runtime, initial);
 
+  const view = mountRig({ session: runtime.session, container: shell.stage });
+  view.root.setAttribute('data-testid', 'runtime-artwork');
+  view.root.setAttribute('role', 'img');
+  view.root.setAttribute('aria-label', 'Ink gesture artwork');
+
   const render = (): void => {
     const snapshot = runtime.snapshot;
     updateIdentity(shell, snapshot);
     syncControls(controls, snapshot.pins);
-    renderArtwork(shell, runtime);
+    renderArtwork(shell, view);
   };
 
   runtime.subscribe(render);

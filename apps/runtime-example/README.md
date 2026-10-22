@@ -15,8 +15,10 @@ npm run test:e2e:runtime # Playwright project "runtime-example"
 ```
 
 The editor keeps its own dev server on port 24780 (override with
-`BIG_RIG_EDITOR_PORT`); `npm run test:e2e` runs both projects, and
-`--project=runtime-example` / `--project=editor` run them independently.
+`BIG_RIG_EDITOR_PORT`), the runtime example stays on 4781, and the animation
+demo stays on 4782. `npm run test:e2e` runs all three projects, and
+`--project=runtime-example` / `--project=editor` / `--project=animation-demo`
+run them independently.
 
 ## Fixture loading
 
@@ -37,20 +39,29 @@ byte-identical to `fixtures/ink-gesture.svg` and
 ## Rendering and deformation
 
 1. `loadRig({ svg, rig, allowSourceMismatch: false })` sanitizes the SVG, checks
-   its SHA-256 against the rig, reuses the stored mesh (never regenerates it), and
-   restores the pins, solver settings, poses, and saved pin positions.
-2. DOMPurify runs as the browser-side second sanitization boundary before the
-   SVG root is mounted (`src/dom.ts`).
-3. Every pose change calls the core `session.exportSVG()`; the returned vector
-   document is purified and mounted as the live artwork. The same call produces
-   the download, so preview and export cannot diverge, and no solver, mesh, or
+   its SHA-256 against the rig, and restores the saved pins and pose.
+2. The example then intentionally overrides the rig's stored mesh and solver with
+   the editor's fresh-import defaults: outer cage with a 3.0-unit target edge,
+   ARAP with whole-layer influence, and 64 iterations. `rebuildMesh` preserves
+   the stored pins and saved pose, and the source-hash/rig metadata checks are
+   unchanged.
+3. `@big-rig/view` mounts the sanitized SVG once. Its shared DOMPurify profile is
+   the browser-side second sanitization boundary; the source is parsed, mounted,
+   and paired with core path records once.
+4. Every pose change calls `view.render({ mode: 'full' })`, which solves and
+   patches only the artwork paths' `d` attributes in the mounted document. The
+   DOM is never re-sanitized, re-parsed, or re-mounted.
+5. The download button still calls the core `session.exportSVG()`. That is the
+   same structure-preserving exporter used by the editor, so no solver, mesh, or
    export algorithm is reimplemented here.
 
 ## Public programmatic API
 
 After a successful load the page publishes `window.bigRig` (typed as
-`BigRigRuntimeApi` in `src/runtimeApi.ts`). Pin coordinates are source-SVG
-viewBox user units (`y` down), exactly like the rig format.
+`BigRigRuntimeApi` in `src/runtimeApi.ts`). The public API is unchanged by the
+view adoption: mutations still forward to the same core session, and
+`exportSVG()` still returns the core exporter's text. Pin coordinates are
+source-SVG viewBox user units (`y` down), exactly like the rig format.
 
 ```ts
 window.bigRig.version;                    // core version string
@@ -58,7 +69,7 @@ window.bigRig.source;                     // { fileName, sha256, recordedSha256,
 window.bigRig.rig;                        // { fileName, mode, format, version, createdAt, appVersion, sourceHashStatus }
 window.bigRig.pins;                       // read-only pin metadata (rest, position, fixed, strength, meshVertex)
 window.bigRig.mesh;                       // read-only { vertexCount, triangleCount, componentCount, generator, bbox }
-window.bigRig.solver;                     // read-only solver settings restored from the rig
+window.bigRig.solver;                     // read-only solver settings currently used by the runtime
 window.bigRig.posed;                      // boolean
 window.bigRig.warnings;                   // read-only core warnings
 

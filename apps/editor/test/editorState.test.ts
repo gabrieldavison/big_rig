@@ -177,6 +177,47 @@ describe('editor drag routing', () => {
   });
 });
 
+describe('editor preview path policy', () => {
+  // Document order: the clipPath definition path first, the rendered square second.
+  const DEFINITION_PATHS_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+    '<defs><clipPath id="c"><path d="M2 2 H4 V4 H2 Z"/></clipPath></defs>' +
+    '<path d="M1 1 H9 V9 H1 Z" fill="#000"/></svg>';
+
+  it('leaves definition paths at rest and only deforms rendered artwork', () => {
+    const store = createEditorStore();
+    store.completeImport(artworkFor(DEFINITION_PATHS_SVG), []);
+    const imported = rigOf(store);
+    expect(imported.pathRecords).toHaveLength(2);
+    expect(imported.pathRecords[0]?.originalPathData).toBe('M2 2 H4 V4 H2 Z');
+    expect(imported.pathRecords[1]?.originalPathData).toBe('M1 1 H9 V9 H1 Z');
+
+    const pin = store.addPinAt(5, 5);
+    expect(pin).not.toBeNull();
+    if (pin === null) return;
+
+    store.beginPinDrag(pin.id);
+    store.movePins({ [pin.id]: [7, 6] });
+    store.flushPreview();
+
+    const previewed = rigOf(store).previewPaths;
+    // A `clipPath` descendant is a definition, not rendered artwork: preview and
+    // export agree that it keeps its source geometry.
+    expect(previewed[0]).toBeNull();
+    expect(previewed[1]).not.toBeNull();
+    expect(previewed[1]).not.toBe(imported.pathRecords[1]?.originalPathData);
+
+    store.endPinDrag();
+    expect(rigOf(store).posed).toBe(true);
+    expect(rigOf(store).previewPaths[0]).toBeNull();
+
+    store.resetPose();
+    const reset = rigOf(store);
+    expect(reset.posed).toBe(false);
+    expect(reset.previewPaths.every((path) => path === null)).toBe(true);
+  });
+});
+
 describe('editor cage control', () => {
   it('rebuilds through updateMeshOptions, keeps pins, and is one undo entry', async () => {
     const store = importedStore();

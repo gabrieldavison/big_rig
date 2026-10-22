@@ -14,8 +14,9 @@ import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 
 const FIXTURE_DIR = fileURLToPath(new URL('../../../fixtures/', import.meta.url));
+const APP_FIXTURE_DIR = fileURLToPath(new URL('./fixtures/', import.meta.url));
 const SOURCE_PATH = `${FIXTURE_DIR}/ink-gesture.svg`;
-const POSED_PATH = `${FIXTURE_DIR}/ink-gesture.posed.svg`;
+const POSED_PATH = `${APP_FIXTURE_DIR}/ink-gesture.editor-defaults.posed.svg`;
 const SOURCE_SHA256 =
   '68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954';
 
@@ -98,15 +99,16 @@ test('loads the repository fixture SVG and rig without console errors', async ({
   await expect(page.getByTestId('runtime-rig-name')).toHaveText('ink-gesture.rig.json');
   await expect(page.getByTestId('runtime-rig-identity')).toContainText('big-rig v1');
   await expect(page.getByTestId('runtime-rig-identity')).toContainText('SHA-256 match');
-  await expect(page.getByTestId('runtime-solver')).toContainText('MLS');
-  await expect(page.getByTestId('runtime-mesh')).toContainText('1,377 vertices');
-  await expect(page.getByTestId('runtime-mesh')).toContainText('2,154 triangles');
+  await expect(page.getByTestId('runtime-solver')).toContainText('ARAP · max 64 iterations');
+  await expect(page.getByTestId('runtime-mesh')).toContainText('363 vertices');
+  await expect(page.getByTestId('runtime-mesh')).toContainText('467 triangles');
   await expect(page.getByTestId('runtime-pin-count')).toContainText('6 pins');
   await expect(page.getByTestId('runtime-warning-count')).toHaveText('0 warnings');
   await expect(page.getByTestId('runtime-posed')).toHaveText('posed');
 
-  // The saved rig pose is rendered by the same core export that produced the
-  // committed posed fixture, so the geometry must match exactly.
+  // The saved rig pose is rendered with the editor's fresh-import defaults by
+  // the same core export that produced the app-scoped posed fixture, so the
+  // geometry must match exactly.
   const rendered = await artworkPathData(page);
   const committed = filePathData(POSED_PATH);
   expect(rendered).toHaveLength(8);
@@ -266,6 +268,7 @@ test('the public API exposes read-only pin and mesh metadata', async ({ page }) 
       sourceHash: api.source.sha256,
       hashStatus: api.source.hashStatus,
       solverType: api.solver.type,
+      solverMaxIterations: api.solver.maxIterations,
       hasApiMethods: ['setPin', 'setPins', 'reset', 'exportSVG'].every(
         (name) => typeof (api as unknown as Record<string, unknown>)[name] === 'function',
       ),
@@ -274,12 +277,13 @@ test('the public API exposes read-only pin and mesh metadata', async ({ page }) 
 
   expect(metadata.pinCount).toBe(6);
   expect(metadata.movableCount).toBe(4);
-  expect(metadata.vertexCount).toBe(1_377);
-  expect(metadata.triangleCount).toBe(2_154);
+  expect(metadata.vertexCount).toBe(363);
+  expect(metadata.triangleCount).toBe(467);
   expect(metadata.componentCount).toBe(1);
   expect(metadata.sourceHash).toBe(SOURCE_SHA256);
   expect(metadata.hashStatus).toBe('match');
-  expect(metadata.solverType).toBe('mls');
+  expect(metadata.solverType).toBe('arap');
+  expect(metadata.solverMaxIterations).toBe(64);
   expect(metadata.hasApiMethods).toBe(true);
   expect(metadata.pinsFrozen).toBe(true);
   expect(metadata.pinEntryFrozen).toBe(true);

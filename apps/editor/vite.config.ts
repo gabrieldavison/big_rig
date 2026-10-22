@@ -24,6 +24,7 @@ export default defineConfig({
     alias: {
       // Resolve the workspace core from source so dev/test never need a core build.
       '@big-rig/core': fileURLToPath(new URL('../../packages/core/src/index.ts', import.meta.url)),
+      '@big-rig/view': fileURLToPath(new URL('../../packages/view/src/index.ts', import.meta.url)),
     },
   },
   server: {

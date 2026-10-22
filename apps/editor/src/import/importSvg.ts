@@ -6,7 +6,8 @@ import {
   type ParsedSvg,
   type Warning,
 } from '@big-rig/core';
-import DOMPurify, { type Config } from 'dompurify';
+
+import { purifySvgText } from '@big-rig/view';
 
 import type { ImportedArtwork } from '../state/editorState';
 import {
@@ -15,19 +16,6 @@ import {
   type EditorWarning,
 } from '../state/editorWarnings';
 import { resolveWorkingViewBox } from './viewBox';
-
-/**
- * DOMPurify is the second boundary. The canonical source has already passed the
- * core sanitizer; this pass additionally guards against browser-parser quirks
- * (mXSS, HTML integration points) before anything reaches the live DOM.
- */
-const PURIFY_CONFIG: Config = {
-  USE_PROFILES: { svg: true, svgFilters: true },
-  ALLOW_DATA_ATTR: false,
-  FORBID_TAGS: ['script', 'foreignObject', 'iframe', 'object', 'embed'],
-  FORBID_ATTR: ['src', 'srcset'],
-  RETURN_TRUSTED_TYPE: false,
-};
 
 function now(): number {
   return globalThis.performance.now();
@@ -44,20 +32,14 @@ function assertSvgFile(file: File): void {
 }
 
 /**
- * Apply DOMPurify to the core-sanitized canonical source and re-parse the result
- * to ensure it is still a well-formed SVG document. Nothing is inserted here.
+ * Apply the shared view-layer sanitizer to the core-sanitized canonical source,
+ * then confirm the result still has an SVG root before anything is mounted.
+ * `purifySvgText` owns the DOMPurify profile and the XML re-parse check; the
+ * `<svg>` root validation and its message stay here. Nothing is inserted here.
  */
 export function purifyCanonicalSvg(canonicalSource: string): string {
-  const purified = DOMPurify.sanitize(canonicalSource, PURIFY_CONFIG);
-  const cleaned = typeof purified === 'string' ? purified : String(purified);
+  const cleaned = purifySvgText(canonicalSource);
   const parsed = new DOMParser().parseFromString(cleaned, 'image/svg+xml');
-  const parseError = parsed.querySelector('parsererror');
-  if (parseError !== null) {
-    throw new Error(
-      `The SVG could not be prepared for rendering: ${parseError.textContent?.trim() || 'invalid XML after sanitization'}.`,
-    );
-  }
-
   const root = parsed.documentElement;
   if (!root || root.localName.toLowerCase() !== 'svg') {
     throw new Error(

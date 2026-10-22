@@ -72,19 +72,21 @@ Run all commands from the repository root.
 | --- | --- |
 | `npm run dev:editor` | Start the editor with Vite at <http://localhost:24780>. |
 | `npm run dev:runtime` | Start the portable runtime example at <http://localhost:4781>. |
-| `npm run build` | Build core (`tsc`), then the editor and runtime example (Vite). |
+| `npm run dev:animation` | Start the standalone animation demo at <http://localhost:4782>. |
+| `npm run build` | Build core (`tsc`), then the view package (`tsc`), then the editor, runtime example, and animation demo (Vite). |
 | `npm run typecheck` | TypeScript check for the root configs and every workspace. |
 | `npm test` | Run Vitest unit, fixture, rig, and read-only visual tests. |
-| `npm run test:e2e` | Run all Playwright projects; starts both dev servers (ports 24780/4781). |
+| `npm run test:e2e` | Run all Playwright projects; starts all three dev servers (ports 24780/4781/4782). |
 | `npm run test:e2e:editor` | Run only the editor Playwright project. |
 | `npm run test:e2e:runtime` | Run only the runtime-example Playwright project. |
-| `npm run bench` | Run the Vitest benchmarks (real mesh generation, ARAP/MLS solves, preview, pose/reset). |
+| `npm run bench` | Run the Vitest benchmarks (real mesh generation, ARAP/MLS solves, preview, pose/reset, and view paint). |
 
 Notes:
 
-- The dev servers use strict ports **24780** (editor) and **4781** (runtime example). Playwright
-  starts them automatically; a normal `npm run dev:editor` or `npm run dev:runtime` is enough
-  for manual use. Set `BIG_RIG_EDITOR_PORT` to override the editor port (for example to run two
+- The dev servers use strict ports **24780** (editor), **4781** (runtime example), and **4782**
+  (animation demo). Playwright starts the editor, runtime, and animation servers automatically;
+  a normal `npm run dev:editor`, `npm run dev:runtime`, or `npm run dev:animation` is enough for
+  manual use. Set `BIG_RIG_EDITOR_PORT` to override the editor port (for example to run two
   checkouts at the same time).
 - `npm test` is read-only by default. M3 visual evidence can be regenerated explicitly with
   `M3_WRITE_EVIDENCE=1` (see the M3 review); ordinary test runs do not rewrite evidence.
@@ -121,6 +123,14 @@ To open the included example pose instead:
 For the runtime proof, run `npm run dev:runtime` and open <http://localhost:4781>. It loads the
 same paired fixtures and exposes `window.bigRig.setPin`, `setPins`, `reset`, and `exportSVG`;
 see [`apps/runtime-example/README.md`](apps/runtime-example/README.md).
+
+For an animation example, run `npm run dev:animation` and open <http://localhost:4782>. It mounts
+the artwork once through `@big-rig/view`, then adds a keyframe timeline on top of the unchanged
+core engine: pin offsets are interpolated, passed to `session.setPins()`/`session.solve()`, and
+written back by `view.paint()` as path-only `d` updates. Each frame uses a full solve; playback
+paints at the shared preview tolerance (`0.05`) and paused frames use the export tolerance
+(`0.01`). The demo also scrubs, loops, changes speed, shows the pin overlay, and exports the
+current frame as SVG; see [`apps/animation-demo/README.md`](apps/animation-demo/README.md).
 
 ## Editor workflow
 
@@ -227,14 +237,16 @@ Ctrl/Cmd+wheel zooms around the pointer; the canvas toolbar also provides Fit/10
 ```text
 big_rig/
 ├── packages/core/          # @big-rig/core: framework-independent, deterministic engine
+├── packages/view/          # @big-rig/view: browser mount/paint render layer
 ├── apps/editor/            # @big-rig/editor: React + Vite document-first editor
 ├── apps/runtime-example/   # @big-rig/runtime-example: vanilla TS + Vite runtime proof
+├── apps/animation-demo/    # @big-rig/animation-demo: keyframe timeline on top of core
 ├── fixtures/               # source SVG, saved rig, posed export, fixture README
 ├── docs/                   # technical approach, rig format, UI guidelines
 ├── scripts/                # deterministic example-fixture generator
 ├── md/features/            # planning artifacts, task backlog, review gates
 ├── package.json            # npm-workspaces scripts and root dev dependencies
-├── playwright.config.ts    # editor + runtime E2E projects and web servers
+├── playwright.config.ts    # editor, runtime, animation E2E projects and web servers
 └── vitest.config.ts        # unit/visual test configuration
 ```
 
@@ -245,12 +257,19 @@ Package boundaries:
   validates/serializes rigs. It is usable from Node tests, the editor, and the runtime. Browser
   APIs are used only behind documented boundaries (hashing uses standard `TextEncoder` +
   Web Crypto).
-- **`apps/editor`** — owns the UI, viewport/camera, selection, history, file I/O, and the
-  DOMPurify rendering boundary. Editor-only state (zoom/pan, selection, mesh visibility) is not
+- **`packages/view`** — the browser render layer and the only workspace package with DOM libs,
+  DOMPurify, and a mount lifecycle. It mounts a session's sanitized SVG once, pairs path
+  records, and patches only `d`; it owns no mesh, solver, or deformation logic.
+- **`apps/editor`** — owns the UI, viewport/camera, selection, history, and file I/O. It uses the
+  shared view sanitizer and artwork-path policy, but keeps its own nested mount, working viewBox,
+  ordinal map, and React paint. Editor-only state (zoom/pan, selection, mesh visibility) is not
   serialized into rigs.
 - **`apps/runtime-example`** — a minimal vanilla TypeScript consumer that loads the included
-  rig, renders through core, and exposes the typed `window.bigRig` API. It reimplements no
-  mesh, solver, or export logic.
+  rig, mounts it once through `@big-rig/view`, renders a full solve, and exposes the typed
+  `window.bigRig` API. It reimplements no mesh, solver, or export logic.
+- **`apps/animation-demo`** — a standalone vanilla TypeScript timeline demo. It mounts once
+  through `@big-rig/view`, owns keyframes, easing, playback, and scrubbing, and paints path-only
+  `d` updates; all deformation and export still go through `@big-rig/core`.
 - **`fixtures`** — canonical source artwork plus generated paired rig and posed SVG. They are
   generated through the public core pipeline, not hand-authored; see
   [`fixtures/README.md`](fixtures/README.md).
@@ -266,8 +285,12 @@ Package boundaries:
   tokens and controls, tools and pin states, keyboard map, Pins/Document inspector,
   status/Details/warnings, save/load/export/help, feedback and recovery, accessibility, and
   non-goals.
+- [View layer](packages/view/README.md) — the public render API, invariants, solve modes and
+  tolerance policy, artwork-path rule, warnings, and lifecycle.
 - [Fixture guide](fixtures/README.md) — example rig pins, generation, and loading.
 - [Runtime example](apps/runtime-example/README.md) — the portable `window.bigRig` API.
+- [Animation demo](apps/animation-demo/README.md) — a keyframe timeline, path-only rendering,
+  and what the engine does and does not provide for animation.
 
 Planning and review artifacts:
 
@@ -302,8 +325,8 @@ These are documented in detail in the technical approach and reviews:
   units over the far field for a one-pin 20-unit drag, versus exactly 0 in local mode). Select
   **Local radius** to opt into the region-restricted solve; it is never substituted silently.
 - **Bézier growth.** Adaptive reconstruction increases segment count and file size (measured
-  ~1.56× segments / ~2.65× bytes on the current-default review pose). Drag-time previews
-  intentionally use a looser tolerance (`0.05`) than export (`0.01`).
+  ~1.56× segments / ~2.65× bytes on the current-default review pose). Drag-time editor previews
+  and animation playback intentionally use a looser tolerance (`0.05`) than export (`0.01`).
 - **Unsupported content is preserved, not deformed.** Text, images, filters, masks, clip paths,
   `<use>`, and `foreignObject` content are left untouched and warned about. Definition/reference
   paths (clip/mask/filter/use) are not deformed.
@@ -314,10 +337,12 @@ These are documented in detail in the technical approach and reviews:
 - **Outside-mesh mapping.** The default nearest-triangle fallback is continuous but not smooth;
   the MLS outside fallback is discontinuous at the mesh boundary (measured ~1.96-unit gap on the
   fixture).
-- **No animation.** Static poses only. Named poses exist in the rig schema but have no editor UI
-  in v1.
-- **Bundle size.** The editor/runtime bundles include core, Zod, and DOMPurify and trigger Vite's
-  >500 kB chunk warning; no code-splitting optimization is included.
+- **No built-in animation.** Static poses only. Named poses exist in the rig schema but have
+  no editor UI in v1. The standalone [animation demo](apps/animation-demo/README.md) adds
+  app-level keyframes and playback, but the core engine still has no timeline or playback API.
+- **Bundle size.** The editor, runtime, and animation-demo bundles include core, Zod, and
+  DOMPurify (through `@big-rig/view`) and trigger Vite's >500 kB chunk warning; no
+  code-splitting optimization is included.
 - **Editor layout width.** The editor targets desktop widths: 1440px is the review size and
   1024px is the narrow supported size. Widths **under 1024px are not a supported layout** — the
   1024px rules continue to apply, but no smaller layout is claimed or tested.

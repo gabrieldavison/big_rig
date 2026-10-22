@@ -4,7 +4,8 @@
     "jsx": "react-jsx",
     "types": ["vite/client", "node"],
     "paths": {
-      "@big-rig/core": ["../../packages/core/src/index.ts"]
+      "@big-rig/core": ["../../packages/core/src/index.ts"],
+      "@big-rig/view": ["../../packages/view/src/index.ts"]
     }
   },
   "include": ["src", "e2e", "test", "vite.config.ts"]

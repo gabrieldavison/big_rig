@@ -1,65 +1,12 @@
 /**
- * Browser-only rendering boundary for the runtime example.
+ * Browser file helpers for the runtime example.
  *
- * Core sanitizes the source SVG (`loadRig`/`parseSvg`), and DOMPurify runs as a
- * second, browser-specific boundary before any markup reaches the live DOM.
- * The helper in this module is the only place the app inserts SVG, so the same
- * policy applies to the initial rig pose, live pose updates, and exports mounted
- * for verification. No solver, mesh, or deformation code lives here.
+ * Triggering a download and formatting export names and sizes are the only
+ * browser concerns left here. The artwork itself is mounted, sanitized, and
+ * painted by `@big-rig/view`; no solver, mesh, or deformation code lives here.
  */
-
-import DOMPurify, { type Config } from 'dompurify';
-
-/**
- * Same defence-in-depth policy as the editor: the canonical source has already
- * passed the core sanitizer; DOMPurify additionally guards against browser
- * parser quirks (mXSS, HTML integration points) before mounting.
- */
-const PURIFY_CONFIG: Config = {
-  USE_PROFILES: { svg: true, svgFilters: true },
-  ALLOW_DATA_ATTR: false,
-  FORBID_TAGS: ['script', 'foreignObject', 'iframe', 'object', 'embed'],
-  FORBID_ATTR: ['src', 'srcset'],
-  RETURN_TRUSTED_TYPE: false,
-};
 
 const SVG_MIME_TYPE = 'image/svg+xml;charset=utf-8';
-
-/**
- * Sanitize SVG text with DOMPurify, parse it as XML, and mount the root
- * `<svg>` into `container`. Returns the mounted root element.
- *
- * Throws a readable error when the sanitized document is not valid SVG, which
- * the app surfaces in its error banner instead of leaving an empty stage.
- */
-export function mountSvg(
-  container: Element,
-  svgText: string,
-  testId: string,
-): SVGSVGElement {
-  const purified = DOMPurify.sanitize(svgText, PURIFY_CONFIG);
-  const cleaned = typeof purified === 'string' ? purified : String(purified);
-  const parsed = new DOMParser().parseFromString(cleaned, 'image/svg+xml');
-  const parseError = parsed.querySelector('parsererror');
-  if (parseError !== null) {
-    throw new Error(
-      `The SVG could not be rendered: ${parseError.textContent?.trim() || 'invalid XML after sanitization'}.`,
-    );
-  }
-
-  const root = parsed.documentElement;
-  if (!root || root.localName.toLowerCase() !== 'svg') {
-    throw new Error('The sanitized document has no <svg> root element.');
-  }
-
-  root.setAttribute('data-testid', testId);
-  root.setAttribute('role', 'img');
-  root.setAttribute('aria-label', 'Ink gesture artwork');
-
-  const mounted = document.importNode(root, true) as unknown as SVGSVGElement;
-  container.replaceChildren(mounted);
-  return mounted;
-}
 
 /** Trigger a browser download for exported SVG text and return its UTF-8 size. */
 export function downloadSvgText(fileName: string, svg: string): number {
