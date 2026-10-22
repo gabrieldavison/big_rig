@@ -205,6 +205,7 @@ export async function serializeRig(
         fallback: session.solver.fallback,
         inversionPolicy: session.solver.inversionPolicy,
         influenceRadius: session.solver.influenceRadius,
+        influence: session.solver.influence,
       },
     },
     ...(session.poses.length === 0 ? {} : { poses: serializePoses(session) }),

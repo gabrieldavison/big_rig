@@ -427,6 +427,25 @@ export function DocumentPanel({
                   <option value="mls">MLS</option>
                 </select>
               </label>
+              <label className="field-row" htmlFor="inspector-solver-influence">
+                <span className="field-row__label">Influence</span>
+                <select
+                  id="inspector-solver-influence"
+                  className="select-input"
+                  value={solver.influence}
+                  onChange={(event) =>
+                    onSolverChange({
+                      influence:
+                        event.currentTarget.value === 'layer' ? 'layer' : 'local',
+                    })
+                  }
+                  data-testid="inspector-solver-influence"
+                  disabled={disabled}
+                >
+                  <option value="layer">Whole layer</option>
+                  <option value="local">Local radius</option>
+                </select>
+              </label>
               <label className="field-row" htmlFor="inspector-solver-iterations">
                 <span className="field-row__label">Max iterations</span>
                 <input

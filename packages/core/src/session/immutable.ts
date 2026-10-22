@@ -89,6 +89,7 @@ export function cloneSolverOptions(
     fallback: options.fallback,
     inversionPolicy: options.inversionPolicy,
     influenceRadius: options.influenceRadius,
+    influence: options.influence,
   };
 }
 

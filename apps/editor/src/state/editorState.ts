@@ -1557,7 +1557,8 @@ export function createEditorStore(
         next.tolerance === current.tolerance &&
         next.weights === current.weights &&
         next.fallback === current.fallback &&
-        next.inversionPolicy === current.inversionPolicy
+        next.inversionPolicy === current.inversionPolicy &&
+        next.influence === current.influence
       ) {
         return;
       }

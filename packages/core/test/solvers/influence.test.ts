@@ -89,6 +89,25 @@ describe('influenceRadius solver option', () => {
   });
 });
 
+describe('influence solver option', () => {
+  it('defaults to whole-layer and keeps the local opt-in', () => {
+    expect(DEFAULT_SOLVER_OPTIONS.influence).toBe('layer');
+    expect(resolveSolverOptions({}).influence).toBe('layer');
+    expect(resolveSolverOptions({ type: 'arap' }).influence).toBe('layer');
+    expect(resolveSolverOptions({ influence: 'layer' }).influence).toBe('layer');
+    expect(resolveSolverOptions({ influence: 'local' }).influence).toBe('local');
+  });
+
+  it('rejects values that are not "local" or "layer"', () => {
+    const invalid: unknown[] = ['whole', 'global', '', true, 1];
+    for (const value of invalid) {
+      expect(() =>
+        resolveSolverOptions({ influence: value as SolverOptions['influence'] }),
+      ).toThrow(RangeError);
+    }
+  });
+});
+
 describe('resolveInfluenceRadius', () => {
   it('derives 12 for the outer fixture density and 4 for the ink fixture density', () => {
     expect(resolveInfluenceRadius(resolveSolverOptions(), OUTER_FIXTURE_MESH)).toBe(12);

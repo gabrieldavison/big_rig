@@ -169,6 +169,29 @@ describe('rig serialize/load round-trip', () => {
     expect(legacyLoaded.solver.influenceRadius).toBe('auto');
   });
 
+  it('round-trips influence, keeping local explicit and defaulting absent to "layer"', async () => {
+    const session = await posedSession();
+    session.setSolverOptions({ influence: 'local' });
+    const document = await serializeRig(session, { createdAt: FIXED_TIME });
+
+    expect(document.solver.options.influence).toBe('local');
+
+    const loaded = await loadRig({ svg: SQUARE_SVG, rig: document });
+    expect(loaded.solver.influence).toBe('local');
+    expect(loaded.solver).toEqual(session.solver);
+
+    // A rig written before the field existed loads with the whole-layer default.
+    const legacyOptions = { ...document.solver.options };
+    delete (legacyOptions as { influence?: 'local' | 'layer' }).influence;
+    const legacy = {
+      ...document,
+      solver: { ...document.solver, options: legacyOptions },
+    };
+    expect(JSON.stringify(legacy)).not.toContain('"influence"');
+    const legacyLoaded = await loadRig({ svg: SQUARE_SVG, rig: legacy });
+    expect(legacyLoaded.solver.influence).toBe('layer');
+  });
+
   it('reuses the stored mesh instead of regenerating it', async () => {
     const session = syntheticSession();
     const document = await serializeRig(session, { createdAt: FIXED_TIME });

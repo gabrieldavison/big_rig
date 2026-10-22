@@ -273,11 +273,13 @@ There is no pin row list; selection happens on the canvas.
   be reinserted aborts the rebuild while keeping the previous mesh and pins. The Cage select and
   mesh inputs are disabled while an import or rebuild is busy; the inspector keeps its busy
   notice and `aria-busy` state. The mesh overlay toggle is on the canvas toolbar, not here.
-- **Solver:** a collapsed `Advanced solver settings` disclosure (type, max iterations, fallback
-  policy, inversion policy, current type/tolerance/weights readouts). The resolved influence
-  radius is an ARAP-only, read-only Details diagnostic (`MLS global` when MLS is selected), not
-  an inspector control. Advanced sections are collapsed by default and disabled while a rebuild
-  runs.
+- **Solver:** a collapsed `Advanced solver settings` disclosure (type, **Influence**, max
+  iterations, fallback policy, inversion policy, current type/tolerance/weights readouts). The
+  **Influence** select offers `Whole layer` (default, first) and `Local radius`; it is stored as
+  `solver.options.influence` and changing it re-solves from rest as one history entry. The
+  resolved radius itself stays an ARAP local-mode-only, read-only Details diagnostic (`MLS
+  global` when MLS is selected), not an inspector control. Advanced sections are collapsed by
+  default and disabled while a rebuild runs.
 - **Warnings:** counted heading and a list with severity, code, message, and a per-warning
   `Dismiss`. The empty case reads “No warnings.” The list is programmatically focusable but is
   not auto-focused when the tab is opened normally.
@@ -302,9 +304,9 @@ remains in the DOM and in Details, and X/Y remain editable in the pin editor.
 
 - **Document:** source file, SHA-256 prefix, rig file with mode and hash status;
 - **Mesh:** vertices, triangles, dilation, generator, last rebuild;
-- **Solver:** type, influence (ARAP only: e.g. `12 units (auto)` or `7.5 units`; `MLS global`
-  when MLS is selected because MLS ignores the radius), tolerance, weights, last solve, last
-  preview;
+- **Solver:** type, influence (ARAP whole-layer default: `Whole layer (global)`; opt-in ARAP
+  local mode: e.g. `12 units (auto)` or `7.5 units`; `MLS global` when MLS is selected because
+  MLS ignores the radius), tolerance, weights, last solve, last preview;
 - **Selected pin:** name and position;
 - **Warnings:** the current count (always shown, including zero);
 - **About:** core version and “SVG puppet warp”.

@@ -80,15 +80,17 @@ is additive and optional. The committed example rig deliberately stores `cage: "
 | Field | Type | Rules |
 | --- | --- | --- |
 | `type` | `"arap"` \| `"mls"` | `"arap"` is the default for new sessions; MLS remains selectable. Old rigs keep their stored type (the committed example is `"mls"`). |
-| `options.maxIterations` | integer | Positive. New sessions default to `64` (the region-restricted local/global iteration is slower); an old rig keeps its persisted value, and the committed old-rig fixture stores `10`. Kept in the shape even though MLS solves directly. |
+| `options.maxIterations` | integer | Positive. New sessions default to `64` (the iterative local/global solve can be slow, especially in local mode); an old rig keeps its persisted value, and the committed old-rig fixture stores `10`. Kept in the shape even though MLS solves directly. |
 | `options.tolerance` | number | Finite, `> 0`. |
 | `options.weights` | `"uniform"` | Only uniform weights are supported. |
 | `options.fallback` | `"mls"` \| `"none"` | `"mls"` is the default. Under the default policy it applies to non-finite ARAP output; it also covers finite inversions when `inversionPolicy` is explicitly `"fallback"`. MLS never falls back to ARAP. |
 | `options.inversionPolicy` | `"warn"` \| `"fallback"` | Default `"warn"`: keep a finite inverted ARAP result and surface `arap-inverted-triangles`. `"fallback"` opts into the previous MLS substitution and `solver-fallback-mls`. |
-| `options.influenceRadius` | `"auto"` \| number | Optional. Absent or `"auto"` resolves per mesh to `4 × generator.options.targetEdgeLength` (12 units on the 3.0-unit outer cage, 4 on the 1.0-unit ink cage). An explicit value is a finite, positive length in viewBox units. Applies to the ARAP region/band only; MLS stays global. |
+| `options.influenceRadius` | `"auto"` \| number | Optional. Absent or `"auto"` resolves per mesh to `4 × generator.options.targetEdgeLength` (12 units on the 3.0-unit outer cage, 4 on the 1.0-unit ink cage). An explicit value is a finite, positive length in viewBox units. Applies to the ARAP local mode only; whole-layer ARAP and MLS ignore it. |
+| `options.influence` | `"local"` \| `"layer"` | Optional. `"layer"` (the default when absent) solves the whole layer mesh globally with no region freeze (Photopea-style); the resolved radius is diagnostics only. `"local"` is the opt-in mode that applies the ARAP radius/band region and freezes the rest of the mesh. Applies to ARAP only; MLS is always global. |
 
 Loading keeps stored solver values as-is: a rig that persisted `"fallback"` keeps it, an old rig
-without `influenceRadius` loads as `"auto"`, and no migration or format-version bump is applied.
+without `influenceRadius` loads as `"auto"`, an old rig without `influence` loads as the
+whole-layer default `"layer"`, and no migration or format-version bump is applied.
 
 ### `poses[]` (optional)
 
@@ -165,7 +167,8 @@ not the real fixture; the included example has 1,377 vertices / 2,154 triangles 
       "weights": "uniform",
       "fallback": "mls",
       "inversionPolicy": "warn",
-      "influenceRadius": "auto"
+      "influenceRadius": "auto",
+      "influence": "layer"
     }
   },
   "poses": [
@@ -332,10 +335,10 @@ metadata, and uses the same core session/exporter. See
   non-integer, or missing versions and unknown formats fail with actionable errors that tell the
   user to upgrade the reader or re-save.
 - Additive optional fields may stay within v1 only if existing v1 readers still accept them
-  (for example `generator.options.maxComponents` and `generator.options.cage`, both added
-  after the original plan). Anything an older reader would reject needs a version bump.
-  Missing `cage` defaults to `"ink"` when a rig mesh is rebuilt; the stored mesh itself is
-  always authoritative.
+  (for example `generator.options.maxComponents`, `generator.options.cage`, and
+  `solver.options.influence`, all added after the original plan). Anything an older reader would
+  reject needs a version bump. Missing `cage` defaults to `"ink"` when a rig mesh is rebuilt and
+  missing `influence` resolves to `"layer"`; the stored mesh itself is always authoritative.
 - Format/version envelope checks happen before schema validation so an incompatible file
   produces a clear version/format error rather than a field-level one.
 - Persisted warning lists and derived mesh statistics are intentionally not serialized; they are

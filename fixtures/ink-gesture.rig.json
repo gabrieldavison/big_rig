@@ -16409,7 +16409,8 @@
       "weights": "uniform",
       "fallback": "mls",
       "inversionPolicy": "warn",
-      "influenceRadius": "auto"
+      "influenceRadius": "auto",
+      "influence": "local"
     }
   },
   "meta": {

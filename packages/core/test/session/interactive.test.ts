@@ -188,7 +188,8 @@ interface FixturePoseSession {
 function createFixturePoseSession(): FixturePoseSession {
   const session = createSessionFromParsed(fixtureParsed, {
     mesh: fixtureMesh,
-    solver: { type: 'arap', fallback: 'none' },
+    // Interactive routing/tolerance tests exercise the opt-in local region.
+    solver: { type: 'arap', fallback: 'none', influence: 'local' },
   });
   session.addPin({ x: 38.359, y: 36.482, name: 'Torso', fixed: true });
   const hand = session.addPin({ x: 62.333, y: 4.333, name: 'Right Hand' });
@@ -201,7 +202,8 @@ function createFixturePoseSession(): FixturePoseSession {
 function createGridSession(): RigSession {
   return createSessionFromParsed(parseSvg(syntheticSvg), {
     mesh: gridMesh(5, 5),
-    solver: { type: 'arap', fallback: 'none' },
+    // Prepared-cache tests below cover the local region path explicitly.
+    solver: { type: 'arap', fallback: 'none', influence: 'local' },
   });
 }
 
@@ -620,15 +622,16 @@ describe('session fallback warnings', () => {
     const { session } = createFixturePoseSession();
     const defaultOptions = resolveSolverOptions({ type: 'arap', fallback: 'mls' });
     expect(defaultOptions.inversionPolicy).toBe('warn');
+    expect(defaultOptions.influence).toBe('layer');
     const input = {
       restMesh: session.mesh,
       pins: session.pins,
       options: defaultOptions,
     };
     const rawArap = solveArap(input);
-    // The 64-iteration default reaches a slightly less folded review pose than
-    // the old 10-iteration cap (recorded: 8 inverted triangles).
-    expect(rawArap.invertedTriangles).toHaveLength(8);
+    // The default whole-layer review pose records 3 inverted triangles; the
+    // opt-in local region reaches 8 on the same pose.
+    expect(rawArap.invertedTriangles).toHaveLength(3);
 
     const result = createSolver('arap', defaultOptions).solveWithFallback(input);
 

@@ -163,6 +163,29 @@ describe('rig schema validation', () => {
     }
   });
 
+  it('accepts an optional influence mode and rejects invalid values', async () => {
+    const document = await baseDocument();
+    const withInfluence = (influence: unknown): Record<string, unknown> => ({
+      ...document,
+      solver: {
+        ...document.solver,
+        options: { ...document.solver.options, influence },
+      },
+    });
+
+    // A document written before the whole-layer mode omits the field entirely.
+    const legacyOptions = { ...document.solver.options };
+    delete (legacyOptions as { influence?: 'local' | 'layer' }).influence;
+    const legacy = { ...document, solver: { ...document.solver, options: legacyOptions } };
+    expect(migrateRig(legacy).solver.options.influence).toBeUndefined();
+    expect(migrateRig(withInfluence('local')).solver.options.influence).toBe('local');
+    expect(migrateRig(withInfluence('layer')).solver.options.influence).toBe('layer');
+
+    for (const value of ['whole', 'global', '', true, 1]) {
+      expect(() => migrateRig(withInfluence(value))).toThrow(/solver\.options\.influence/);
+    }
+  });
+
   it('rejects an invalid cage value', async () => {
     const document = await baseDocument();
 

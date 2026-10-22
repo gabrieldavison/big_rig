@@ -107,7 +107,8 @@ function pinAt(
 }
 
 function options(patch: Partial<SolverOptions> = {}): SolverOptions {
-  return { type: 'arap', fallback: 'none', ...patch };
+  // These region/band tests exercise the opt-in local mode explicitly.
+  return { type: 'arap', fallback: 'none', influence: 'local', ...patch };
 }
 
 function restPositions(mesh: MeshData): Float64Array {
@@ -223,6 +224,161 @@ describe('ARAP influence region', () => {
       `frozen ${prepared.region.frozenVertexCount}`,
       `far-field (>40u) before ${beforePercent.toFixed(2)}%`,
       'after 0.00%',
+    );
+  });
+
+  it('solves the whole layer globally in layer mode and moves the far field', () => {
+    const drag = 20;
+    const { pins } = dragFixture(drag);
+    const localOptions = options();
+    const layerOptions = options({ influence: 'layer' });
+    const globalOptions = options({ influenceRadius: 1e9 });
+
+    const local = solveArap({ restMesh: fixtureMesh, pins, options: localOptions });
+    const layer = solveArap({ restMesh: fixtureMesh, pins, options: layerOptions });
+    const global = solveArap({ restMesh: fixtureMesh, pins, options: globalOptions });
+    // Whole-layer mode is exactly the pre-region global ARAP solve: same
+    // positions as an explicit radius that freezes no vertex.
+    expect(Array.from(layer.positions)).toEqual(Array.from(global.positions));
+
+    // Omitting `influence` resolves to the whole-layer default in both the
+    // prepared and one-shot solver entry points.
+    const implicitOptions: SolverOptions = { type: 'arap', fallback: 'none' };
+    const implicitLayer = solveArap({
+      restMesh: fixtureMesh,
+      pins,
+      options: implicitOptions,
+    });
+    expect(Array.from(implicitLayer.positions)).toEqual(Array.from(layer.positions));
+    const implicitPrepared = prepareArap(fixtureMesh, pins, implicitOptions);
+    expect(implicitPrepared.region.active).toBe(false);
+
+    const layerPrepared = prepareArap(fixtureMesh, pins, layerOptions);
+    expect(layerPrepared.region.active).toBe(false);
+    expect(layerPrepared.region.freeVertexCount).toBe(0);
+    expect(layerPrepared.region.bandVertexCount).toBe(0);
+    expect(layerPrepared.region.frozenVertexCount).toBe(0);
+    expect(layerPrepared.region.ownerVertices).toEqual([]);
+    // The resolved radius is kept as a diagnostic only and is not applied.
+    expect(layerPrepared.region.radius).toBe(
+      resolveInfluenceRadius(layerOptions, fixtureMesh),
+    );
+    const localPrepared = prepareArap(fixtureMesh, pins, localOptions);
+    expect(localPrepared.region.active).toBe(true);
+
+    const owners = pins.filter((pin) => !pin.fixed);
+    let farFieldCount = 0;
+    let localFarField = 0;
+    let layerFarField = 0;
+    for (let vertex = 0; vertex < fixtureMesh.vertices.length; vertex += 1) {
+      const distance = distanceToOwners(fixtureMesh, vertex, owners);
+      if (distance <= 40) continue;
+      farFieldCount += 1;
+      const rest = fixtureMesh.vertices[vertex]!;
+      localFarField += Math.hypot(
+        local.positions[vertex * 2]! - rest.x,
+        local.positions[vertex * 2 + 1]! - rest.y,
+      );
+      layerFarField += Math.hypot(
+        layer.positions[vertex * 2]! - rest.x,
+        layer.positions[vertex * 2 + 1]! - rest.y,
+      );
+    }
+
+    expect(farFieldCount).toBeGreaterThan(0);
+    expect(localFarField).toBe(0);
+    expect(layerFarField).toBeGreaterThan(0);
+    const layerPercent = (layerFarField / farFieldCount / drag) * 100;
+    // The whole-layer far field matches the recorded global ARAP value.
+    expect(layerPercent).toBeCloseTo(12.48, 1);
+
+    // eslint-disable-next-line no-console
+    console.log(
+      'whole-layer one-pin far field:',
+      `>40u vertices ${farFieldCount}`,
+      `local ${(localFarField / farFieldCount).toFixed(3)} units (0.00%)`,
+      `layer ${(layerFarField / farFieldCount).toFixed(3)} units (${layerPercent.toFixed(2)}% of drag)`,
+    );
+  });
+
+  it('rejects an influence mode change without re-preparing', () => {
+    const { pins } = dragFixture(20);
+    const localOptions = options();
+    const layerOptions = options({ influence: 'layer' });
+    const localPrepared = prepareArap(fixtureMesh, pins, localOptions);
+    expect(localPrepared.region.active).toBe(true);
+    expect(() => stepArap(localPrepared, pins, layerOptions)).toThrow(RangeError);
+    expect(() => stepArap(localPrepared, pins, layerOptions)).toThrow(/influence region/);
+
+    const layerPrepared = prepareArap(fixtureMesh, pins, layerOptions);
+    expect(layerPrepared.region.active).toBe(false);
+    expect(() => stepArap(layerPrepared, pins, localOptions)).toThrow(/influence region/);
+    const returned = stepArap(layerPrepared, pins, layerOptions, {
+      previous: restPositions(fixtureMesh),
+    });
+    expect(returned.positions).toHaveLength(fixtureMesh.vertices.length * 2);
+  });
+
+  it('records whole-layer far-field movement on the three-pin review pose', () => {
+    const bbox = fixtureMesh.stats.bbox;
+    const center = { x: (bbox.minX + bbox.maxX) / 2, y: (bbox.minY + bbox.maxY) / 2 };
+    const anchor = nearestVertex(fixtureMesh, center);
+    const hand = nearestVertex(fixtureMesh, { x: 62.333, y: 4.333 });
+    const leg = nearestVertex(fixtureMesh, { x: 30.391, y: 55.758 });
+    const handRest = fixtureMesh.vertices[hand]!;
+    const legRest = fixtureMesh.vertices[leg]!;
+    const pins = [
+      pinAt(fixtureMesh, 'pin-anchor', anchor, { fixed: true }),
+      pinAt(fixtureMesh, 'pin-hand', hand, {
+        position: { x: handRest.x - 5, y: handRest.y + 3.5 },
+      }),
+      pinAt(fixtureMesh, 'pin-leg', leg, {
+        position: { x: legRest.x - 2.5, y: legRest.y + 5 },
+      }),
+    ];
+    const local = solveArap({ restMesh: fixtureMesh, pins, options: options() });
+    const layerOptions = options({ influence: 'layer' });
+    const layer = solveArap({ restMesh: fixtureMesh, pins, options: layerOptions });
+    const global = solveArap({
+      restMesh: fixtureMesh,
+      pins,
+      options: options({ influenceRadius: 1e9 }),
+    });
+    expect(Array.from(layer.positions)).toEqual(Array.from(global.positions));
+
+    const owners = pins.filter((pin) => !pin.fixed);
+    let farFieldCount = 0;
+    let localFarField = 0;
+    let layerFarField = 0;
+    let maxLayerFarField = 0;
+    for (let vertex = 0; vertex < fixtureMesh.vertices.length; vertex += 1) {
+      const distance = distanceToOwners(fixtureMesh, vertex, owners);
+      if (distance <= 40) continue;
+      farFieldCount += 1;
+      const rest = fixtureMesh.vertices[vertex]!;
+      localFarField += Math.hypot(
+        local.positions[vertex * 2]! - rest.x,
+        local.positions[vertex * 2 + 1]! - rest.y,
+      );
+      const layerDistance = Math.hypot(
+        layer.positions[vertex * 2]! - rest.x,
+        layer.positions[vertex * 2 + 1]! - rest.y,
+      );
+      layerFarField += layerDistance;
+      maxLayerFarField = Math.max(maxLayerFarField, layerDistance);
+    }
+
+    expect(farFieldCount).toBeGreaterThan(0);
+    expect(localFarField).toBe(0);
+    expect(layerFarField).toBeGreaterThan(0);
+
+    // eslint-disable-next-line no-console
+    console.log(
+      'whole-layer review-pose far field:',
+      `>40u vertices ${farFieldCount}`,
+      `local mean ${(localFarField / farFieldCount).toFixed(4)} units`,
+      `layer mean ${(layerFarField / farFieldCount).toFixed(4)} units`,
+      `layer max ${maxLayerFarField.toFixed(4)} units`,
     );
   });
 

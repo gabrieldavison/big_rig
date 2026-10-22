@@ -5,8 +5,10 @@ import { describe, expect, it } from 'vitest';
 import {
   createSessionFromParsed,
   generateMesh,
+  loadRig,
   parseSvg,
   prepareArap,
+  solveArap,
   type MeshData,
   type Pin,
   type RigSession,
@@ -97,7 +99,13 @@ describe('session region cache and posed-ness', () => {
   function createGridSession(): RigSession {
     return createSessionFromParsed(parseSvg(squareSvg), {
       mesh: generateMesh(parseSvg(squareSvg), { targetEdgeLength: 2 }),
-      solver: { type: 'arap', fallback: 'none', influenceRadius: 4 },
+      // These cache/invalidation tests exercise the opt-in local region.
+      solver: {
+        type: 'arap',
+        fallback: 'none',
+        influenceRadius: 4,
+        influence: 'local',
+      },
     });
   }
 
@@ -184,6 +192,116 @@ describe('session region cache and posed-ness', () => {
     expect(next).not.toBe(prepared);
     const region = (next as { region: { radius: number } }).region;
     expect(region.radius).toBe(6);
+  });
+
+  it('defaults new sessions to whole-layer mode with an inactive region', () => {
+    const session = createSessionFromParsed(parseSvg(squareSvg), {
+      mesh: generateMesh(parseSvg(squareSvg), { targetEdgeLength: 2 }),
+      solver: { type: 'arap', fallback: 'none' },
+    });
+    expect(session.solver.influence).toBe('layer');
+    const movable = session.addPin({ x: 16, y: 16 });
+    session.setPinPosition(movable.id, 17, 17);
+    const prepared = prepareArap(session.mesh, session.pins, session.solver);
+    expect(prepared.region.active).toBe(false);
+    expect(prepared.region.freeVertexCount).toBe(0);
+    expect(prepared.region.bandVertexCount).toBe(0);
+    expect(prepared.region.frozenVertexCount).toBe(0);
+  });
+
+  it('switches to whole-layer mode, re-solves globally, and switches back', async () => {
+    const session = createGridSession();
+    session.addPin({ x: 2, y: 2, fixed: true });
+    const movable = session.addPin({ x: 16, y: 16 });
+    session.setPinPosition(movable.id, 17, 17);
+    session.solve({ interactive: true });
+    const localPrepared = internals(session)._prepared;
+    expect(localPrepared).not.toBeNull();
+    expect(
+      (localPrepared as { region: { active: boolean } }).region.active,
+    ).toBe(true);
+    const localPositions = session.solve().positions;
+
+    session.setSolverOptions({ influence: 'layer' });
+    // A solver-option change invalidates the prepared system and warm start.
+    expect(internals(session)._prepared).toBeNull();
+    expect(internals(session)._preparedKey).toBeNull();
+    expect(internals(session)._lastPositions).toBeNull();
+    expect(session.solver.influence).toBe('layer');
+
+    const layerField = session.solve();
+    const layerExpected = solveArap({
+      restMesh: session.mesh,
+      pins: session.pins,
+      options: session.solver,
+    });
+    expect(Array.from(layerField.positions)).toEqual(Array.from(layerExpected.positions));
+    // The whole layer moves; local mode froze vertices beyond the radius at rest.
+    const owners = session.pins.filter(
+      (pin) =>
+        pin.strength > 0 &&
+        !pin.fixed &&
+        (pin.position.x !== pin.rest.x || pin.position.y !== pin.rest.y),
+    );
+    const radius = session.influenceRadius;
+    let farFieldCount = 0;
+    let localFarField = 0;
+    let layerFarField = 0;
+    for (let vertex = 0; vertex < session.mesh.vertices.length; vertex += 1) {
+      const rest = session.mesh.vertices[vertex]!;
+      const distance = Math.min(
+        ...owners.map((owner) =>
+          Math.hypot(rest.x - owner.rest.x, rest.y - owner.rest.y),
+        ),
+      );
+      if (distance <= radius) continue;
+      farFieldCount += 1;
+      localFarField += Math.hypot(
+        localPositions[vertex * 2]! - rest.x,
+        localPositions[vertex * 2 + 1]! - rest.y,
+      );
+      layerFarField += Math.hypot(
+        layerField.positions[vertex * 2]! - rest.x,
+        layerField.positions[vertex * 2 + 1]! - rest.y,
+      );
+    }
+    expect(farFieldCount).toBeGreaterThan(0);
+    expect(localFarField).toBe(0);
+    expect(layerFarField).toBeGreaterThan(0);
+
+    session.setSolverOptions({ influence: 'local' });
+    expect(internals(session)._prepared).toBeNull();
+    expect(session.solver.influence).toBe('local');
+    const restored = session.solve();
+    const restoredExpected = solveArap({
+      restMesh: session.mesh,
+      pins: session.pins,
+      options: session.solver,
+    });
+    expect(Array.from(restored.positions)).toEqual(
+      Array.from(restoredExpected.positions),
+    );
+    expect(Array.from(restored.positions)).toEqual(Array.from(localPositions));
+    const reprepared = prepareArap(session.mesh, session.pins, session.solver);
+    expect(reprepared.region.active).toBe(true);
+
+    // The chosen mode persists through save/load.
+    const document = await session.serializeRig({
+      fileName: 'square.svg',
+      createdAt: '2026-10-20T00:00:00.000Z',
+    });
+    expect(document.solver.options.influence).toBe('local');
+    session.setSolverOptions({ influence: 'layer' });
+    const savedLayer = await session.serializeRig({
+      fileName: 'square.svg',
+      createdAt: '2026-10-20T00:00:00.000Z',
+    });
+    expect(savedLayer.solver.options.influence).toBe('layer');
+    const loaded = await loadRig({ svg: squareSvg, rig: savedLayer });
+    expect(loaded.solver.influence).toBe('layer');
+    expect(Array.from(loaded.getDeformationField().positions)).toEqual(
+      Array.from(session.getDeformationField().positions),
+    );
   });
 
   it('keeps the prepared region inactive when every pin is at rest', () => {

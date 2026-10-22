@@ -38,7 +38,7 @@ import type { Vec2 } from '../geometry/point.js';
 import type { MeshData } from '../mesh/generate.js';
 import { triangleSignedArea, type Triangle } from '../mesh/quality.js';
 import type { Pin, SolverOptions } from '../rig/types.js';
-import { resolveSolverOptions } from '../rig/types.js';
+import { DEFAULT_SOLVER_OPTIONS, resolveSolverOptions } from '../rig/types.js';
 import type { Warning } from '../types.js';
 import {
   influenceBandInnerRadius,
@@ -228,14 +228,17 @@ function pinSetFingerprint(pins: readonly Pin[]): string {
 }
 
 /**
- * Region identity for a prepared system: resolved radius, ordered posed-pin
- * vertices, and their rest coordinates (pin positions excluded).
+ * Region identity for a prepared system: influence mode, resolved radius,
+ * ordered posed-pin vertices, and their rest coordinates (pin positions
+ * excluded). Including the mode makes `stepArap` reject a local ↔ layer switch
+ * without a re-prepare even though the radius may be identical.
  */
 function regionFingerprint(
   restMesh: MeshData,
   pins: readonly Pin[],
   options: SolverOptions,
 ): string {
+  const influence = options.influence ?? DEFAULT_SOLVER_OPTIONS.influence;
   const radius = resolveInfluenceRadius(options, restMesh);
   const owners = pins.filter((pin) => pin !== undefined && isPosedPin(pin));
   const parts = owners.map((pin) => {
@@ -245,7 +248,7 @@ function regionFingerprint(
       `:${pin.rest.x},${pin.rest.y}`
     );
   });
-  return `radius:${radius}|owners:${parts.join(';')}`;
+  return `influence:${influence}|radius:${radius}|owners:${parts.join(';')}`;
 }
 
 function buildConstraints(vertexCount: number, pins: readonly Pin[]): Constraints {
@@ -335,9 +338,14 @@ function emptyInfluenceRegion(radius: number, bandInnerRadius: number): ArapInfl
  * Apply the union of posed-pin influence balls to the constraints before the
  * unconstrained-component pass.
  *
- * The classification is deterministic and depends only on rest geometry and
- * posed-ness. Pin constraints win: hard pins keep their target, and a soft pin
- * vertex is not given an additional band strength. The returned counts are
+ * `influence: 'layer'` deliberately bypasses the region entirely: it returns
+ * the inactive-region shape (radius recorded for diagnostics, no owners, no
+ * band, no freeze), so the prepared system is the pre-region global ARAP solve.
+ * `influence: 'local'` (the opt-in region mode) is unchanged.
+ *
+ * The local classification is deterministic and depends only on rest geometry
+ * and posed-ness. Pin constraints win: hard pins keep their target, and a soft
+ * pin vertex is not given an additional band strength. The returned counts are
  * geometric (per rest distance) even for those pin vertices.
  */
 function applyInfluenceRegion(
@@ -350,7 +358,8 @@ function applyInfluenceRegion(
   const bandInnerRadius = influenceBandInnerRadius(radius);
   const owners = pins.filter((pin) => pin !== undefined && isPosedPin(pin));
 
-  if (owners.length === 0) {
+  const influence = options.influence ?? DEFAULT_SOLVER_OPTIONS.influence;
+  if (influence === 'layer' || owners.length === 0) {
     return { region: emptyInfluenceRegion(radius, bandInnerRadius), band: null };
   }
 
@@ -759,8 +768,10 @@ function positionsAreFinite(positions: Float64Array): boolean {
  * partition. The stored `pinSetKey`/`regionKey` let `stepArap` reject a
  * mismatched pin set or region.
  *
- * `prepareArap` consumes `options.influenceRadius` to resolve the region and
- * band; iteration/tolerance settings are read by `stepArap`/`solveArap`.
+ * `prepareArap` consumes `options.influence` and `options.influenceRadius` to
+ * resolve the region and band (`'layer'` produces an inactive region and no
+ * band, i.e. the pre-region global solve); iteration/tolerance settings are read
+ * by `stepArap`/`solveArap`.
  */
 export function prepareArap(
   restMesh: MeshData,
@@ -874,7 +885,7 @@ function runArapStep(
   }
   if (regionFingerprint(prepared.restMesh, pins, options) !== prepared.regionKey) {
     throw new RangeError(
-      'The influence region does not match the prepared ARAP system. Rebuild with prepareArap after changing the resolved influence radius or a posed pin rest position.',
+      'The influence region does not match the prepared ARAP system. Rebuild with prepareArap after changing the influence mode, the resolved influence radius, or a posed pin rest position.',
     );
   }
 

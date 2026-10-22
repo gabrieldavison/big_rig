@@ -83,8 +83,9 @@ function resolveEffectiveOptions(
     weights: inputOptions?.weights ?? defaults.weights,
     fallback: inputOptions?.fallback ?? defaults.fallback,
     inversionPolicy: inputOptions?.inversionPolicy ?? defaults.inversionPolicy,
-    // The ARAP prepared system consumes the resolved radius.
+    // The ARAP prepared system consumes the resolved radius and influence mode.
     influenceRadius: inputOptions?.influenceRadius ?? defaults.influenceRadius,
+    influence: inputOptions?.influence ?? defaults.influence,
   });
 }
 

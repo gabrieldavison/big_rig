@@ -82,13 +82,14 @@ async function main() {
   // Real import path: sanitize → parse → mesh generation. The committed fixture
   // predates the outer-cage default, so pin it to the legacy ink cage and MLS.
   // `maxIterations: 10` is pinned explicitly: this fixture predates the 64
-  // default and is an old-rig compatibility proof. MLS solves directly, so the
-  // value is provenance only, but pinning it keeps regeneration byte-identical.
+  // default and is an old-rig compatibility proof. `influence: 'local'` is also
+  // pinned: MLS ignores it, but it records the pre-whole-layer provenance and
+  // keeps the committed fixture byte-identical after the default became layer.
   const session = await createSession({
     svg,
     source: { fileName: 'ink-gesture.svg' },
     mesh: { cage: 'ink' },
-    solver: { type: 'mls', maxIterations: 10 },
+    solver: { type: 'mls', maxIterations: 10, influence: 'local' },
   });
 
   for (const [index, spec] of PINS.entries()) {

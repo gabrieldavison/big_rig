@@ -103,6 +103,12 @@ export const rigSolverSchema = z.object({
     inversionPolicy: z.enum(['warn', 'fallback']),
     /** Optional for rigs written before feature 004; the loader resolves `'auto'`. */
     influenceRadius: z.union([z.literal('auto'), positiveFiniteNumber]).optional(),
+    /**
+     * Optional ARAP influence mode. Rigs written before this field omit it and
+     * load as the whole-layer default `'layer'`; no format-version bump is
+     * needed.
+     */
+    influence: z.enum(['local', 'layer']).optional(),
   }),
 });
 

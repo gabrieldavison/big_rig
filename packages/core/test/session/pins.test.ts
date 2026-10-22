@@ -315,6 +315,7 @@ describe('pin IDs and solver options', () => {
       fallback: 'mls',
       inversionPolicy: 'warn',
       influenceRadius: 'auto',
+      influence: 'layer',
     });
     expect(resolveSolverOptions()).toEqual({ ...DEFAULT_SOLVER_OPTIONS });
     expect(resolveSolverOptions({ type: 'arap' })).toEqual({

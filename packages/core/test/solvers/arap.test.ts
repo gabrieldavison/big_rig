@@ -480,7 +480,12 @@ describe('ARAP prepared solver', () => {
         position: { x: left.x + 1.5, y: left.y + 0.75 },
       }),
     ];
-    const settings = options({ type: 'arap', maxIterations: 10, tolerance: 1e-6 });
+    const settings = options({
+      type: 'arap',
+      maxIterations: 10,
+      tolerance: 1e-6,
+      influence: 'local',
+    });
     const prepared = prepareArap(fixtureMesh, pins, settings);
     const solved = solveArap({ restMesh: fixtureMesh, pins, options: settings });
 
@@ -636,7 +641,7 @@ describe('ARAP prepared solver', () => {
     ];
     // Keep the detached component outside the influence radius so it stays at
     // rest, as in the pre-region component-freezing behaviour.
-    const settings = options({ type: 'arap', influenceRadius: 1 });
+    const settings = options({ type: 'arap', influenceRadius: 1, influence: 'local' });
     const prepared = prepareArap(mesh, pins, settings);
 
     expect(prepared.freeIndex[4]).toBe(-1);

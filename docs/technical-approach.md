@@ -26,7 +26,7 @@ SVG text
   → deterministic grid Steiner refinement at the per-mode target edge
   → mesh validation
   → pin insertion (rest mesh splits)
-  → solver (default prepared ARAP with a resolved local region; MLS selectable, global) from immutable rest geometry
+  → solver (default prepared ARAP whole-layer global solve, opt-in local region, MLS selectable and global) from immutable rest geometry
   → barycentric deformation field
   → adaptive Bézier reconstruction in root space
   → structure-preserving SVG export
@@ -175,11 +175,13 @@ A drag frame runs **one warm-started local/global iteration** instead of a full 
 Commit/export does not use the session's prepared cache: a non-interactive solve runs `solveArap`,
 which prepares its own internal system once per call and then runs the full iteration loop from
 the immutable rest mesh. ARAP is locally rigid and shape-aware, so it avoids the global-bend
-behaviour that motivated MLS while remaining interactive. Feature 004 makes ARAP explicitly
-local: it resolves an `influenceRadius` from the rest-mesh cage density (or the persisted option),
+behaviour that motivated MLS while remaining interactive. ARAP defaults to the whole-layer
+global solve (Photopea-style): no region freeze and no band. The opt-in `influence: 'local'`
+mode resolves an `influenceRadius` from the rest-mesh cage density (or the persisted option),
 freezes vertices outside the posed pins' regions at rest, and ramps a soft-to-rest band at the
-region edge. MLS stays fully selectable, remains the smooth global fallback/selection, and old
-rigs keep their stored solver type.
+region edge. Feature 004 introduced that local mode; it remains available as the explicit
+locality trade-off. MLS stays fully selectable, remains the smooth global fallback/selection,
+and old rigs keep their stored solver type and load with the whole-layer default.
 
 ARAP uses the same `SolverOptions` and `Solver` contract:
 
@@ -218,25 +220,48 @@ once. Measured on the fixture outer cage (357 vertices / 455 triangles, environm
 | One-pin 20-unit drag: free / band / frozen | **41 / 5 / 311** vertices |
 | Three-pin review pose: free / band / frozen | **71 / 33 / 256** vertices (360-vertex posed mesh) |
 | Iteration budget (before / after) | **64 / 64** local/global iterations; requested tolerance **1e-6**, region floor **0.0095** on the local solve |
-| ARAP far field (>40 units), one-pin 20-unit drag | **12.48% → 0.00%** mean displacement; all 208 far vertices bitwise at rest |
-| ARAP near field (<5 units), same drag | **104.19% → 90.97%** mean displacement |
+| ARAP far field (>40 units), one-pin 20-unit drag | local mode: **12.48% → 0.00%** mean displacement, all 208 far vertices bitwise at rest; whole-layer mode: **2.496 units mean = 12.48%** of the drag |
+| ARAP far field (>40 units), three-pin review pose | local mode: **0.0000 units** over 21 far vertices; whole-layer mode: **1.9315 units mean / 1.9644 units max** |
+| ARAP near field (<5 units), same one-pin drag | **104.19% → 90.97%** mean displacement |
 | MLS far field (>40 units), same one-pin 20-unit drag | **48.12%** (global; unchanged by the ARAP region) |
 | MLS far field (>40 units), review pose union | **24.00%** over 21 far vertices |
 | Max band-boundary edge displacement jump | **4.6807 units** (documented bound **6**; no crease spike above twice the widest edge) |
 | Default-policy fallbacks, review pose | **0** commits and **0 of 10** sampled full-solve fractions; 8 of 10 contain finite inversions kept under `warn` |
 
-Locality concentrates strain at the region edge: on the outer fixture a single-pin drag near
-**4.5 units** can fold one triangle (warned by default), while **3.4 units** stays fold-free.
-The dedicated editor folding test still covers the warning path; non-folding routing and
-save/reload tests use the smaller distance. This is a documented consequence of locality, not a
-reason to swap solvers.
+The opt-in local mode concentrates strain at the region edge: on the outer fixture a single-pin
+drag near **4.5 units** can fold one triangle (warned by default), while **3.4 units** stays
+fold-free. The dedicated editor folding test still covers the warning path; non-folding routing
+and save/reload tests use the smaller distance. This is a documented consequence of local
+radius, not a reason to swap solvers.
+
+**Influence modes: whole layer versus local radius.** `solver.options.influence` is additive and
+optional: `'layer'` (the default) returns an inactive region (radius recorded for diagnostics
+only, `active: false`, zero free/band/frozen counts) and prepares exactly the pre-region global
+ARAP system; the opt-in `'local'` mode applies the radius/band/freeze described above. Layer
+mode therefore produces bitwise the same positions as an explicit huge `influenceRadius` that
+freezes no vertex, and it keeps the caller's convergence tolerance rather than the regional
+floor. Both modes share the same pins, mesh, prepared-cache invalidation, and full/interactive
+solve routing; the mode is part of the prepared region fingerprint, so changing it without a
+re-prepare is rejected.
+
+The modes exist because the two failure shapes are different. Local radius removes far-field
+motion (0 on the fixture) but hard-freezes most of the mesh; on a 214-path sketch the review
+showed all but ~20–40 vertices frozen and spikes at the region boundary. Photopea instead warps
+the whole layer mesh globally, so its poses stay smooth and internally consistent but distant
+marks move with the drag. Whole layer is therefore the default, while local radius is the
+opt-in locality mode. On the fixture one-pin 20-unit drag the >40-unit far field moves **2.496
+units mean (12.48% of the drag)** across 208 vertices in whole-layer mode, and the three-pin
+review pose moves **1.9315 units mean / 1.9644 max** across 21 far vertices. The local mode
+keeps those same fields at **exactly 0**. The trade-off is deliberate: rigid global consistency
+by default versus opt-in locality, with the user choosing the influence mode in Document →
+Solver advanced.
 
 Prepared-session routing in the editor:
 
 - only a **pin-pose drag** transaction calls `session.solve({ interactive: true })`: one prepared
   step from the previous solved positions with relative CG tolerance **1e-5 when the influence
-  region is active** (the pre-004 region-inactive routing keeps **1e-3**), and no per-frame
-  warning accumulation;
+  region is active** (the pre-004 and whole-layer region-inactive routing keeps **1e-3**), and no
+  per-frame warning accumulation;
 - a **strength-slider edit** changes the solver input (pin strengths), so it keeps the full
   non-interactive solve from rest and shows the converged result instead of a warm-started step;
 - pointer-up, import, load, reset, mesh/solver changes, and export call a full non-interactive
@@ -293,9 +318,9 @@ not the default behaviour.
 `w(d) = max(0, 1 − d/R)³` was implemented and reviewed; MLS then normalises the weights, so the
 kernel cancels in the normalisation. With one pin the mapping is a **full translation inside
 the whole radius** and a **hard cut to identity at the radius**, which visibly folds thin
-strokes even for a ~2-unit drag. ARAP is therefore the only local solver, and MLS keeps its
-original global inverse-distance kernel. The committed ink/MLS demo pose and posed SVG are
-unchanged byte-for-byte. The MLS far field remains global: **48.12%** of a one-pin 20-unit drag
+strokes even for a ~2-unit drag. ARAP's opt-in local radius mode is therefore the only local
+solver path, and MLS keeps its original global inverse-distance kernel. The committed ink/MLS
+demo pose and posed SVG are unchanged byte-for-byte. The MLS far field remains global: **48.12%** of a one-pin 20-unit drag
 beyond 40 units (review-pose union: **24.00%** over 21 far vertices).
 
 ### Pin constraints
@@ -487,20 +512,28 @@ solver settings, field, and export round-trip exactly.
   behaviour. Compact-support MLS was evaluated and rejected (D8): normalisation cancels the
   kernel, so one pin becomes a full translation inside the radius with a hard cut to identity
   at the radius, folding thin strokes even for ~2-unit drags.
-- **Local strain concentration and radius bluntness.** Restricting the ARAP domain removes the
-  far field but concentrates strain at the region edge: a centre-pin drag near 4.5 units can
-  fold one triangle on the coarse outer cage (3.4 units does not), and the resolved radius is a
-  blunt lever on a 3-unit cage. The smooth 35% band keeps the measured boundary jump at 4.6807
-  units (documented bound 6), but visual crease risk remains on other artworks; the radius is
-  explicit in the solver options rather than a UI control.
-- **Region convergence floor and iteration budget.** A frozen region boundary makes the
+- **Local strain concentration and radius bluntness (opt-in mode).** Restricting the ARAP domain
+  removes the far field but concentrates strain at the region edge: a centre-pin drag near 4.5
+  units can fold one triangle on the coarse outer cage (3.4 units does not), and the resolved
+  radius is a blunt lever on a 3-unit cage. The smooth 35% band keeps the measured boundary jump
+  at 4.6807 units (documented bound 6), but visual crease risk remains on other artworks; the
+  radius is explicit in the solver options. On a 214-path sketch with the local radius, only
+  ~20–40 vertices remained free and the frozen boundary produced spikes. This mode is now the
+  explicit `Local radius` option, not the default.
+- **Whole-layer mode is global and is the default.** `influence: 'layer'` removes the freeze/band
+  and the spikes, but the far field moves with the pose: measured mean **2.496 units** over 208
+  far vertices for a one-pin 20-unit drag and **1.9315 units** over 21 far vertices on the review
+  pose (local mode: exactly 0). It is the Photopea-style default; choose `Local radius` for
+  locality. It also pays the full-mesh global solve cost instead of the smaller regional system;
+  the prepared cache and interactive one-step path are otherwise shared.
+- **Region convergence floor and iteration budget.** A frozen local-region boundary makes the
   local/global iteration slow: when the region freezes at least one vertex, the effective
   positional bound is `max(tolerance, 1e-4 × bbox diagonal)` (~0.0095 units on the review
-  fixture) and the default budget is 64; a huge radius that freezes no vertices keeps the
-  requested tolerance exactly. Normal single-pin drags converge in 4–23 steps, but a heavily
-  folded pose can still hit the cap, oscillate by a few hundredths of a unit, and report
-  `converged: false` (with its inversion warning). The floor is a practical tolerance, not a
-  proof of absolute convergence.
+  fixture) and the default budget is 64; a huge radius that freezes no vertices and the
+  whole-layer mode keep the requested tolerance exactly. Normal single-pin drags converge in
+  4–23 steps, but a heavily folded pose can still hit the cap, oscillate by a few hundredths of
+  a unit, and report `converged: false` (with its inversion warning). The floor is a practical
+  tolerance, not a proof of absolute convergence.
 - **Mesh quality is not proven.** The loader validates schema references, orientation, and
   duplicate/repeated indices, but a hand-edited schema-valid mesh can still solve poorly.
 - **Warnings are diagnostics.** Solver/generation warnings are not serialized; the warning list

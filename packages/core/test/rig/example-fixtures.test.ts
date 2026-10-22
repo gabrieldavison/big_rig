@@ -72,9 +72,10 @@ async function buildPosedSession(): Promise<RigSession> {
     svg,
     source: { fileName: 'ink-gesture.svg' },
     mesh: { cage: 'ink' },
-    // The committed old-rig fixture pins the pre-004 `maxIterations: 10`; the
-    // default is now 64, but MLS solves directly so this is provenance only.
-    solver: { type: 'mls', maxIterations: 10 },
+    // The committed old-rig fixture pins the pre-004 `maxIterations: 10` and
+    // the pre-whole-layer `influence: 'local'`; MLS solves directly and ignores
+    // influence, so both values are deterministic provenance only.
+    solver: { type: 'mls', maxIterations: 10, influence: 'local' },
   });
 
   for (const [index, spec] of PINS.entries()) {
@@ -134,9 +135,11 @@ describe('committed example fixtures', () => {
       createdAt: FIXED_TIME,
     });
 
-    // The additive `influenceRadius` option is persisted as `'auto'`; the
-    // committed MLS pose itself is unchanged from the pre-feature fixture.
+    // The additive influence options are persisted (`'auto'` radius and the
+    // explicitly pinned legacy `'local'` mode); the committed MLS pose is
+    // unchanged, and the fixture is not silently switched to the new default.
     expect(document.solver.options.influenceRadius).toBe('auto');
+    expect(document.solver.options.influence).toBe('local');
     expect(`${JSON.stringify(document, null, 2)}\n`).toBe(rigText);
     expect(generated.exportSVG()).toBe(posedSvg);
     expect(generated.warnings).toEqual([]);
@@ -165,8 +168,9 @@ describe('committed example fixtures', () => {
       weights: 'uniform',
       fallback: 'mls',
       inversionPolicy: 'warn',
-      // The committed rig persists the additive option as `'auto'`.
+      // The committed rig persists the additive options as `'auto'`/`'local'`.
       influenceRadius: 'auto',
+      influence: 'local',
     });
     // The 1.0-unit ink cage density resolves to a 4-unit influence radius.
     expect(resolveInfluenceRadius(loaded.solver, loaded.mesh)).toBe(4);

@@ -54,8 +54,10 @@ test('compact status bar exposes the live task state and Details renders every g
   await expect(page.getByTestId('details-generator')).toHaveText('silhouette-cdt v2');
   await expect(page.getByTestId('status-mesh-time')).not.toHaveText('—');
   await expect(page.getByTestId('details-solver-type')).toHaveText('ARAP');
-  // Fresh import: outer cage 3.0-unit target edge resolves to 12 viewBox units.
-  await expect(page.getByTestId('details-solver-influence')).toHaveText('12 units (auto)');
+  // Fresh imports now default to whole-layer ARAP, so radius is not the readout.
+  await expect(page.getByTestId('details-solver-influence')).toHaveText(
+    'Whole layer (global)',
+  );
   await expect(page.getByTestId('details-tolerance')).toHaveText('0.000001');
   await expect(page.getByTestId('details-weights')).toHaveText('uniform');
   await expect(page.getByTestId('status-solve')).toHaveText('—');
@@ -77,11 +79,22 @@ test('compact status bar exposes the live task state and Details renders every g
 test('Details influence readout is ARAP-only and marks MLS as global', async ({ page }) => {
   await importFixture(page);
   await openDetails(page);
-  await expect(page.getByTestId('details-solver-influence')).toHaveText('12 units (auto)');
+  // Fresh ARAP sessions default to whole-layer mode.
+  await expect(page.getByTestId('details-solver-influence')).toHaveText(
+    'Whole layer (global)',
+  );
   await closeDetails(page);
 
   await showInspectorTab(page, 'document');
   await page.getByTestId('solver-advanced').locator('summary').click();
+  const influence = page.getByTestId('inspector-solver-influence');
+  await expect(influence).toHaveValue('layer');
+  await influence.selectOption('local');
+  await openDetails(page);
+  // The local radius remains available as an explicit opt-in.
+  await expect(page.getByTestId('details-solver-influence')).toHaveText('12 units (auto)');
+  await closeDetails(page);
+
   await page.getByTestId('inspector-solver-type').selectOption('mls');
   await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
 

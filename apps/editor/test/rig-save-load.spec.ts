@@ -203,6 +203,55 @@ test('saves with embedded source and loads it without a separate SVG', async ({ 
   expect(consoleCapture.errors).toEqual([]);
 });
 
+test('saves and reloads the ARAP whole-layer influence mode', async ({ page }) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+
+  await showInspectorTab(page, 'document');
+  const solverAdvanced = page.getByTestId('solver-advanced');
+  await solverAdvanced.locator('summary').click();
+  const influence = page.getByTestId('inspector-solver-influence');
+  // Whole layer is the default and the first option in the select.
+  await expect(influence).toHaveValue('layer');
+  await expect(influence.locator('option').first()).toHaveText('Whole layer');
+  // Whole-layer ARAP is global, so the resolved radius is not the readout.
+  expect(await detailsText(page, 'details-solver-influence')).toBe(
+    'Whole layer (global)',
+  );
+
+  await influence.selectOption('local');
+  await expect(influence).toHaveValue('local');
+  await expect(page.getByTestId('status-message')).toContainText('Solver ARAP');
+  expect(await detailsText(page, 'details-solver-influence')).toBe('12 units (auto)');
+
+  await influence.selectOption('layer');
+  await expect(influence).toHaveValue('layer');
+
+  const saved = await saveRig(page);
+  const document = saved.document as { solver: { options: { influence?: string } } };
+  expect(document.solver.options.influence).toBe('layer');
+
+  await loadSavedRig(page, saved.text, {
+    svg: { name: 'ink-gesture.svg', text: readFileSync(INK_GESTURE, 'utf8') },
+  });
+  await waitForLoad(page);
+  expect(await detailsText(page, 'details-solver-influence')).toBe(
+    'Whole layer (global)',
+  );
+  await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'false');
+
+  await showInspectorTab(page, 'document');
+  if ((await solverAdvanced.getAttribute('open')) === null) {
+    await solverAdvanced.locator('summary').click();
+  }
+  await expect(influence).toHaveValue('layer');
+  await influence.selectOption('local');
+  await expect(influence).toHaveValue('local');
+  expect(await detailsText(page, 'details-solver-influence')).toBe('12 units (auto)');
+
+  expect(consoleCapture.errors).toEqual([]);
+});
+
 test('the save caret opens options without downloading and Save Rig still saves once', async ({
   page,
 }) => {

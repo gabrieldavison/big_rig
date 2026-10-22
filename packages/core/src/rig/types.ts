@@ -91,6 +91,14 @@ export interface SolverOptions {
    * ARAP uses it when preparing its region-restricted solve.
    */
   influenceRadius?: number | 'auto';
+  /**
+   * ARAP influence mode. `'layer'` (default) solves the whole layer mesh
+   * globally, like Photopea, with no region freeze. `'local'` is the opt-in
+   * mode that restricts the solve to the posed pins' radius/band region and
+   * freezes the rest of the mesh at rest. MLS is always global and ignores
+   * this option.
+   */
+  influence?: 'local' | 'layer';
 }
 
 /** `SolverOptions` with every optional field resolved to a concrete value. */
@@ -100,9 +108,10 @@ export type ResolvedSolverOptions = Required<SolverOptions>;
  * Defaults for the v1 solver. Frozen so callers cannot mutate shared state.
  *
  * ARAP is the stored default for new rigs; MLS remains fully selectable through
- * the same option shape. Old rigs keep their persisted `solver.type`, so their
- * behaviour does not change on load. Iteration/tolerance values are kept even
- * though MLS solves directly so the public shape and snapshots stay stable.
+ * the same option shape. Old rigs keep their persisted `solver.type`; a rig
+ * written without `influence` adopts the whole-layer default below. Iteration/
+ * tolerance values are kept even though MLS solves directly so the public shape
+ * and snapshots stay stable.
  *
  * `inversionPolicy: 'warn'` keeps a finite inverted ARAP result and surfaces its
  * `arap-inverted-triangles` warning. `fallback: 'mls'` still covers non-finite
@@ -111,6 +120,10 @@ export type ResolvedSolverOptions = Required<SolverOptions>;
  *
  * `influenceRadius: 'auto'` derives the radius from the rest mesh cage density
  * (`resolveInfluenceRadius`), so rigs stored without the field keep working.
+ *
+ * `influence: 'layer'` is the whole-layer global ARAP default. The opt-in
+ * `'local'` mode keeps the feature-004 region-restricted behaviour. Rigs stored
+ * without the field load as `'layer'`.
  */
 export const DEFAULT_SOLVER_OPTIONS: Readonly<ResolvedSolverOptions> = Object.freeze({
   type: 'arap',
@@ -120,6 +133,7 @@ export const DEFAULT_SOLVER_OPTIONS: Readonly<ResolvedSolverOptions> = Object.fr
   fallback: 'mls',
   inversionPolicy: 'warn',
   influenceRadius: 'auto',
+  influence: 'layer',
 });
 
 /**
@@ -175,6 +189,13 @@ export function resolveSolverOptions(
     );
   }
 
+  const influence = options.influence ?? DEFAULT_SOLVER_OPTIONS.influence;
+  if (influence !== 'local' && influence !== 'layer') {
+    throw new RangeError(
+      `Solver influence must be "local" or "layer", received "${String(influence)}".`,
+    );
+  }
+
   return {
     type,
     maxIterations,
@@ -183,6 +204,7 @@ export function resolveSolverOptions(
     fallback,
     inversionPolicy,
     influenceRadius,
+    influence,
   };
 }
 

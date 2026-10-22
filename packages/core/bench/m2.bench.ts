@@ -80,16 +80,32 @@ function createPosedSession(solver: SolverOptions): PosedSession {
   return { session, pins: session.pins, movableIds };
 }
 
-const rawArapPosed = createPosedSession({ type: 'arap', fallback: 'none' });
+const rawArapPosed = createPosedSession({
+  type: 'arap',
+  fallback: 'none',
+  influence: 'local',
+});
 const rawMlsPosed = createPosedSession({ type: 'mls', fallback: 'none' });
 const defaultPosed = createPosedSession({
   type: DEFAULT_SOLVER_OPTIONS.type,
   fallback: DEFAULT_SOLVER_OPTIONS.fallback,
 });
-const commitPosed = createPosedSession({ type: 'arap', fallback: 'none' });
-const dragPosed = createPosedSession({ type: 'arap', fallback: 'none' });
+const commitPosed = createPosedSession({
+  type: 'arap',
+  fallback: 'none',
+  influence: 'local',
+});
+const dragPosed = createPosedSession({
+  type: 'arap',
+  fallback: 'none',
+  influence: 'local',
+});
 
-const arapOptions = resolveSolverOptions({ type: 'arap', fallback: 'none' });
+const arapOptions = resolveSolverOptions({
+  type: 'arap',
+  fallback: 'none',
+  influence: 'local',
+});
 const mlsOptions = resolveSolverOptions({ type: 'mls', fallback: 'none' });
 const arapSolver = createSolver('arap', arapOptions);
 const mlsSolver = createSolver('mls', mlsOptions);

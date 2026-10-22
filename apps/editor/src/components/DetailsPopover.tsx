@@ -53,11 +53,14 @@ export function DetailsPopover({ open, onClose, triggerRef, state }: DetailsPopo
       : solver.type !== 'arap'
         ? // MLS is the global solver and ignores the radius (D8).
           'MLS global'
-        : influenceRadius === null
-          ? '—'
-          : `${formatNumber(influenceRadius)} units${
-              solver.influenceRadius === 'auto' ? ' (auto)' : ''
-            }`;
+        : solver.influence === 'layer'
+          ? // Whole-layer ARAP is global by design; the resolved radius is unused.
+            'Whole layer (global)'
+          : influenceRadius === null
+            ? '—'
+            : `${formatNumber(influenceRadius)} units${
+                solver.influenceRadius === 'auto' ? ' (auto)' : ''
+              }`;
   const wasOpen = useRef(open);
 
   // The primitive restores focus on Escape, but an outside pointerdown is
