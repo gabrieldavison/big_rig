@@ -95,3 +95,10 @@ session.exportSVG(); // identical to fixtures/ink-gesture.posed.svg
 The paired files contain no external references, scripts, event handlers, or
 raster fallback. `ink-gesture.posed.svg` consists solely of 8 vector `<path>`
 elements with 112 subpaths and the source viewBox.
+
+## Additional artwork
+
+`sketch.svg` is a second hand-drawn test artwork (214 independent stroke paths,
+`fill="none"`, no committed rig). It is useful for exercising dense multi-path
+meshes, whole-layer deformation, and pin placement on thin strokes; it is not
+part of the `ink-gesture` rig/pose deliverable and has no paired fixtures.
