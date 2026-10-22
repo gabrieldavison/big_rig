@@ -1,6 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
-const EDITOR_URL = 'http://localhost:4780';
+// Must match apps/editor/vite.config.ts (and follow the same env override).
+const EDITOR_PORT = process.env['BIG_RIG_EDITOR_PORT'] ?? '24780';
+const EDITOR_URL = `http://localhost:${EDITOR_PORT}`;
 const RUNTIME_URL = 'http://localhost:4781';
 
 export default defineConfig({

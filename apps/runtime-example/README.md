@@ -14,9 +14,9 @@ npm run build
 npm run test:e2e:runtime # Playwright project "runtime-example"
 ```
 
-The editor keeps its own dev server on port 4780; `npm run test:e2e` runs both
-projects, and `--project=runtime-example` / `--project=editor` run them
-independently.
+The editor keeps its own dev server on port 24780 (override with
+`BIG_RIG_EDITOR_PORT`); `npm run test:e2e` runs both projects, and
+`--project=runtime-example` / `--project=editor` run them independently.
 
 ## Fixture loading
 

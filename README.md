@@ -70,21 +70,22 @@ Run all commands from the repository root.
 
 | Command | What it does |
 | --- | --- |
-| `npm run dev:editor` | Start the editor with Vite at <http://localhost:4780>. |
+| `npm run dev:editor` | Start the editor with Vite at <http://localhost:24780>. |
 | `npm run dev:runtime` | Start the portable runtime example at <http://localhost:4781>. |
 | `npm run build` | Build core (`tsc`), then the editor and runtime example (Vite). |
 | `npm run typecheck` | TypeScript check for the root configs and every workspace. |
 | `npm test` | Run Vitest unit, fixture, rig, and read-only visual tests. |
-| `npm run test:e2e` | Run all Playwright projects; starts both dev servers (ports 4780/4781). |
+| `npm run test:e2e` | Run all Playwright projects; starts both dev servers (ports 24780/4781). |
 | `npm run test:e2e:editor` | Run only the editor Playwright project. |
 | `npm run test:e2e:runtime` | Run only the runtime-example Playwright project. |
 | `npm run bench` | Run the Vitest benchmarks (real mesh generation, ARAP/MLS solves, preview, pose/reset). |
 
 Notes:
 
-- The dev servers use strict ports **4780** (editor) and **4781** (runtime example). Playwright
+- The dev servers use strict ports **24780** (editor) and **4781** (runtime example). Playwright
   starts them automatically; a normal `npm run dev:editor` or `npm run dev:runtime` is enough
-  for manual use.
+  for manual use. Set `BIG_RIG_EDITOR_PORT` to override the editor port (for example to run two
+  checkouts at the same time).
 - `npm test` is read-only by default. M3 visual evidence can be regenerated explicitly with
   `M3_WRITE_EVIDENCE=1` (see the M3 review); ordinary test runs do not rewrite evidence.
 - Playwright needs its Chromium download once per environment; browser installation is not
@@ -97,7 +98,7 @@ npm install
 npm run dev:editor
 ```
 
-1. Open <http://localhost:4780>. The empty editor shows **Open SVG…** (primary), **Load Rig…**,
+1. Open <http://localhost:24780>. The empty editor shows **Open SVG…** (primary), **Load Rig…**,
    and “or drop an .svg file anywhere”; the status bar is a compact one-line readout.
 2. Choose **Open SVG…** (or the header **Import…**, or drag the file anywhere) and pick
    `fixtures/ink-gesture.svg`.
