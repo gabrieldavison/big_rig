@@ -2,8 +2,9 @@
 
 This document describes how `big_rig` actually works, the conventions it relies on, what was
 measured, and where the implementation stops. It is grounded in the code and the M2/M3/M4
-review artifacts; numbers are copied from those reviews and are environment-specific rather
-than performance guarantees.
+review artifacts plus the feature-003/004 measurements. Numbers are environment-specific rather
+than performance guarantees; the feature-003 figures were measured on an Apple M1 Pro running
+macOS (Darwin 27.0.0) with Node 24.18.0, npm 11.16.0, and Chromium from Playwright 1.64.1.
 
 Related documents: [README](../README.md) · [Rig format](rig-format.md) ·
 [UI guidelines](ui-guidelines.md) · [Fixture guide](../fixtures/README.md) ·
@@ -20,11 +21,12 @@ SVG text
   → distance-transform dilation
   → marching-squares contours
   → RDP simplification + outer/hole classification
-  → constrained Delaunay triangulation with holes
-  → deterministic grid Steiner refinement
+  → cage mode: outer silhouette (default) or legacy ink with holes
+  → constrained Delaunay triangulation (holes only in ink mode)
+  → deterministic grid Steiner refinement at the per-mode target edge
   → mesh validation
   → pin insertion (rest mesh splits)
-  → solver (default MLS; ARAP selectable) from immutable rest geometry
+  → solver (default prepared ARAP whole-layer global solve, opt-in local region, MLS selectable and global) from immutable rest geometry
   → barycentric deformation field
   → adaptive Bézier reconstruction in root space
   → structure-preserving SVG export
@@ -89,7 +91,7 @@ On the fixture at defaults, raw ink coverage is 10.73% with 42 eight-connected c
 component. (Connectivity counts are resolution-sensitive; the investigation's 1120 px analysis
 reported 168 components.)
 
-### 3. Contours, simplification, and holes
+### 3. Contours, simplification, and cage modes
 
 - `extractContours` is a deterministic marching-squares level set at 0.5 with logical background
   padding so every loop closes. Diagonal ink corners are split into two segments: ink is
@@ -100,11 +102,24 @@ reported 168 components.)
   holes thinner than the tolerance can therefore stay dense.
 - Nesting depth sampled just outside each loop decides outer vs hole; each filtered hole is
   attached to the smallest containing outer. Holes below the default **0.02 units²** are
-  removed.
+  removed in `'ink'` mode only.
 
-Fixture evidence at defaults: **41 contours = 1 outer + 40 holes**, of which **27 holes**
-survive `minHoleArea`; contour points **16,823 → 719** after simplification (dominant outer
-9,710 → 257). No contour was eliminated or dropped.
+`MeshOptions.cage` selects the cage:
+
+- **`'outer'` (default)** keeps each simplified outer loop, discards hole loops, and triangulates
+  with `holes: []`. The cage deliberately spans holes and gaps; each outer group becomes one
+  component in the single `MeshData`. `minHoleArea` is not consulted.
+- **`'ink'` (legacy)** keeps the previous hole-aware behaviour: filtered holes are attached to
+  their containing outer and become constraint edges. Its output is byte-identical to the
+  pre-feature mesh, which remains the regression gate.
+- Dilation stays **0.5 viewBox units** in both modes. The per-mode density is **3.0** units for
+  `'outer'` and **1.0** for `'ink'`; an explicit caller value wins. The editor's Cage control is
+  an explicit caller: it re-applies the new mode's default (`outer` 3.0 / `ink` 1.0) in the same
+  rebuild, so a custom density is discarded when the cage is switched.
+
+Fixture contour evidence is unchanged: **41 contours = 1 outer + 40 holes**, of which **27
+holes** survive `minHoleArea`; contour points **16,823 → 719** after simplification (dominant
+outer 9,710 → 257). In outer mode those holes are deliberately not subtracted.
 
 ### 4. Triangulation and refinement
 
@@ -113,9 +128,9 @@ survive `minHoleArea`; contour points **16,823 → 719** after simplification (d
   self-touching loops, and hides all library types. `delaunator` + `@kninnug/constrainautor`
   was retained as a documented alternative but was not needed; `poly2tri` succeeded on the
   fixture on the first attempt.
-- Interior points are placed on a deterministic grid at roughly the **1.0-unit**
-  `targetEdgeLength`, kept a margin from constraints, and capped by safety limits. This is grid
-  refinement, not full Ruppert refinement.
+- Interior points are placed on a deterministic grid at the resolved `targetEdgeLength`, kept a
+  margin from constraints, and capped by safety limits. This is grid refinement, not full
+  Ruppert refinement.
 - Triangle winding is normalized; duplicate vertices/triangles and degenerate triangles are
   cleaned; the mesh is validated for finite vertices, in-range distinct indices, and positive
   orientation.
@@ -123,16 +138,22 @@ survive `minHoleArea`; contour points **16,823 → 719** after simplification (d
   `mesh-refinement-fallback`; if triangulation still fails, that component is skipped with a
   warning rather than emitting invalid geometry.
 
-Fixture mesh at defaults: **1,371 vertices / 2,142 triangles**, one component, 27 filtered
-holes, no warnings. Median edge `1.000`, p90 `1.475`, max `9.508`; minimum angle `0.50°`, with
-**173 triangles below 5°** in thin marks. Those boundary slivers are reported rather than
-silently removed (removing them would create holes).
+Fixture mesh at the new defaults: the outer cage produces **357 vertices / 455 triangles / 1
+component** with no warnings and no hole constraints. Median edge `2.884`, p90 `4.243`, max
+`9.508`; minimum angle `4.37°`, with **2 triangles below 5°**. Generation measured **~93 ms
+mean** (five samples, 91–97 ms; the benchmark reported ~99 ms mean). The legacy ink cage still
+produces **1,371 vertices / 2,142 triangles / 1 component**, no warnings, median edge `1.000`,
+p90 `1.475`, max `9.508`, minimum angle `0.50°`, and **173 triangles below 5°**; its vertices
+and triangles hash to `3932f5f9dd5bea2e5e8b9a72d6f352ecafa8dd154e2639f63851318a4fa67a24`
+(unchanged).
 
 ### 5. Determinism
 
 - No random IDs, unordered iteration, or nondeterministic triangulation is used.
-- Repeated generation on identical input produced byte-identical output in the task-06 and
-  task-21 checks.
+- `MESH_GENERATOR_VERSION` is **2** because the default output changed; the rig format version
+  is unchanged. The legacy ink path remains byte-identical to the pre-change hash above.
+- Repeated generation on identical input produced byte-identical output in the task-06,
+  task-21, and feature-003 checks.
 - Grid/CSR construction, contour ordering, and triangle ordering are deterministic.
 - Serialization is deterministic for identical state plus a fixed `meta.createdAt`; otherwise
   only `createdAt` changes.
@@ -141,30 +162,28 @@ silently removed (removing them would create holes).
 
 ## Solvers and the deformation field
 
-### Default solver: rigid MLS
+### Default solver: prepared ARAP
 
-The M2 review compared ARAP and MLS on a reproducible two-limb pose. The user approved its
-recommendation: **the default solver is rigid MLS**, with ARAP retained as a fully selectable
-alternative. This is a deliberate contract decision, not an accident of implementation.
+The M2 review originally selected rigid MLS as the default because a full ARAP solve on the
+ink cage took roughly **133 ms**, missed the <33 ms interactive target, and could invert on thin
+geometry. Feature 003 deliberately reverses that decision: the coarse outer cage reduces the
+fixture from 2,142 to 455 triangles, and a prepared ARAP session precomputes the edge list,
+degrees, component freezing, reduced Laplacian, and free-index map for one mesh/pin set. That
+cached object is built lazily on the first interactive frame after an invalidation and then
+reused across position-only pin moves; mesh, pin-set, and solver-option changes invalidate it.
+A drag frame runs **one warm-started local/global iteration** instead of a full solve.
+Commit/export does not use the session's prepared cache: a non-interactive solve runs `solveArap`,
+which prepares its own internal system once per call and then runs the full iteration loop from
+the immutable rest mesh. ARAP is locally rigid and shape-aware, so it avoids the global-bend
+behaviour that motivated MLS while remaining interactive. ARAP defaults to the whole-layer
+global solve (Photopea-style): no region freeze and no band. The opt-in `influence: 'local'`
+mode resolves an `influenceRadius` from the rest-mesh cage density (or the persisted option),
+freezes vertices outside the posed pins' regions at rest, and ramps a soft-to-rest band at the
+region edge. Feature 004 introduced that local mode; it remains available as the explicit
+locality trade-off. MLS stays fully selectable, remains the smooth global fallback/selection,
+and old rigs keep their stored solver type and load with the whole-layer default.
 
-Rigid MLS:
-
-- each pin contributes a rigid transform from `rest` to `position`;
-- weights are `w_i = strength_i / (||p - rest_i||² + ε²)` with `ε = 1e-6` viewBox units
-  (inverse-distance-squared falloff, no configurable radius in v1);
-- weighted rest/current centroids and the optimal proper rotation from the weighted covariance
-  define each vertex's transform;
-- fixed pins use `current = rest`; `strength = 0` pins do not contribute;
-- no contributing pins, or every contributing pin at rest, is the exact identity (a byte-exact
-  reset fast path).
-
-MLS is a direct O(vertices × pins) map with `iterations: 0`. It is global rather than
-shape-aware: distant/disconnected marks move together, and inverse-square weights can be very
-localized near a pin. That is the main quality trade-off.
-
-### ARAP (selectable)
-
-2D local/global ARAP remains available through the same `SolverOptions` and `Solver` contract:
+ARAP uses the same `SolverOptions` and `Solver` contract:
 
 - uniform edge weights over unique mesh edges, stored as a deterministic CSR graph Laplacian;
 - local step: per-triangle optimal proper rotation from cyclic rest/current edge vectors;
@@ -173,13 +192,136 @@ localized near a pin. That is the main quality trade-off.
 - hard pins (`strength = 1`) are eliminated from the reduced system; soft pins add a diagonal
   penalty;
 - components with no constraints are frozen at rest so the reduced matrix stays SPD;
-- default iteration cap **10** and absolute tolerance **1e-6** are kept in the option shape.
+- commit/export always solves from the immutable rest mesh with the default iteration cap
+  **64** and requested absolute tolerance **1e-6**. When the influence region is active and
+  actually freezes vertices (`frozenVertexCount > 0`), the positional convergence bound is
+  `max(options.tolerance, 1e-4 × rest-mesh bbox diagonal)` (about **0.0095 units** on the review
+  fixture). The floor is a deliberate, scale-aware practical tolerance: the local/global
+  iteration with a frozen boundary converges slowly (measured ~193–260 iterations to reach a
+  strict `1e-6` even for 0.5–3-unit drags), so normal drags settle visually well before that. A
+  region-inactive (global) solve keeps the requested tolerance exactly, and so does an
+  effectively-global huge radius that freezes no vertices; an explicitly persisted
+  `maxIterations`/`tolerance` still wins.
 
-ARAP is locally rigid and shape-aware, but on this fixture's thin geometry it is slow and can
-invert. With `fallback: 'mls'` and `inversionPolicy: 'fallback'`, a finite inverted ARAP result
-is replaced by MLS and emits `solver-fallback-mls`; non-finite results always fall back when
-`fallback: 'mls'`. With `inversionPolicy: 'warn'`, the finite ARAP result is returned with its
-`arap-inverted-triangles` warning. **MLS never silently falls back to ARAP.**
+**Region and band (feature 004 phase 2).** The region is the union of balls of radius `R`
+around the **rest** position of every *posed* pin (`strength > 0`, not fixed, position ≠ rest).
+The auto radius is `4 × mesh.generator.options.targetEdgeLength` (`INFLUENCE_RADIUS_EDGE_MULTIPLIER
+= 4`), giving **12 units** on the 3.0-unit outer cage and **4 units** on the legacy 1.0-unit ink
+cage; a persisted explicit value wins. The outer **35%** of the radius is a smoothstep band
+(`INFLUENCE_FALLOFF_BAND_RATIO = 0.35`; inner radius 7.8 units at R = 12) with a soft-to-rest
+constraint that reaches the full rest target at the outer edge. Vertices beyond `R` are hard
+Dirichlet constraints at rest. Region membership depends only on pin rest positions and
+posed-ness, so position-only drags reuse the prepared system; changing posed-ness rebuilds it
+once. Measured on the fixture outer cage (357 vertices / 455 triangles, environment below):
+
+| Region measurement | Result |
+| --- | --- |
+| Resolved radius / band inner (outer / ink cage) | **12 / 7.8 units** and **4 / 2.6 units** |
+| One-pin 20-unit drag: free / band / frozen | **41 / 5 / 311** vertices |
+| Three-pin review pose: free / band / frozen | **71 / 33 / 256** vertices (360-vertex posed mesh) |
+| Iteration budget (before / after) | **64 / 64** local/global iterations; requested tolerance **1e-6**, region floor **0.0095** on the local solve |
+| ARAP far field (>40 units), one-pin 20-unit drag | local mode: **12.48% → 0.00%** mean displacement, all 208 far vertices bitwise at rest; whole-layer mode: **2.496 units mean = 12.48%** of the drag |
+| ARAP far field (>40 units), three-pin review pose | local mode: **0.0000 units** over 21 far vertices; whole-layer mode: **1.9315 units mean / 1.9644 units max** |
+| ARAP near field (<5 units), same one-pin drag | **104.19% → 90.97%** mean displacement |
+| MLS far field (>40 units), same one-pin 20-unit drag | **48.12%** (global; unchanged by the ARAP region) |
+| MLS far field (>40 units), review pose union | **24.00%** over 21 far vertices |
+| Max band-boundary edge displacement jump | **4.6807 units** (documented bound **6**; no crease spike above twice the widest edge) |
+| Default-policy fallbacks, review pose | **0** commits and **0 of 10** sampled full-solve fractions; 8 of 10 contain finite inversions kept under `warn` |
+
+The opt-in local mode concentrates strain at the region edge: on the outer fixture a single-pin
+drag near **4.5 units** can fold one triangle (warned by default), while **3.4 units** stays
+fold-free. The dedicated editor folding test still covers the warning path; non-folding routing
+and save/reload tests use the smaller distance. This is a documented consequence of local
+radius, not a reason to swap solvers.
+
+**Influence modes: whole layer versus local radius.** `solver.options.influence` is additive and
+optional: `'layer'` (the default) returns an inactive region (radius recorded for diagnostics
+only, `active: false`, zero free/band/frozen counts) and prepares exactly the pre-region global
+ARAP system; the opt-in `'local'` mode applies the radius/band/freeze described above. Layer
+mode therefore produces bitwise the same positions as an explicit huge `influenceRadius` that
+freezes no vertex, and it keeps the caller's convergence tolerance rather than the regional
+floor. Both modes share the same pins, mesh, prepared-cache invalidation, and full/interactive
+solve routing; the mode is part of the prepared region fingerprint, so changing it without a
+re-prepare is rejected.
+
+The modes exist because the two failure shapes are different. Local radius removes far-field
+motion (0 on the fixture) but hard-freezes most of the mesh; on a 214-path sketch the review
+showed all but ~20–40 vertices frozen and spikes at the region boundary. Photopea instead warps
+the whole layer mesh globally, so its poses stay smooth and internally consistent but distant
+marks move with the drag. Whole layer is therefore the default, while local radius is the
+opt-in locality mode. On the fixture one-pin 20-unit drag the >40-unit far field moves **2.496
+units mean (12.48% of the drag)** across 208 vertices in whole-layer mode, and the three-pin
+review pose moves **1.9315 units mean / 1.9644 max** across 21 far vertices. The local mode
+keeps those same fields at **exactly 0**. The trade-off is deliberate: rigid global consistency
+by default versus opt-in locality, with the user choosing the influence mode in Document →
+Solver advanced.
+
+Prepared-session routing in the editor:
+
+- only a **pin-pose drag** transaction calls `session.solve({ interactive: true })`: one prepared
+  step from the previous solved positions with relative CG tolerance **1e-5 when the influence
+  region is active** (the pre-004 and whole-layer region-inactive routing keeps **1e-3**), and no
+  per-frame warning accumulation;
+- a **strength-slider edit** changes the solver input (pin strengths), so it keeps the full
+  non-interactive solve from rest and shows the converged result instead of a warm-started step;
+- pointer-up, import, load, reset, mesh/solver changes, and export call a full non-interactive
+  solve from rest, so the committed/exported pose is always the fully converged result; a
+  non-interactive `session.solve()` runs `solveArap`, which prepares its own internal system and
+  does not create or fill the session's prepared cache (export reuses the already-committed
+  field and only solves on demand when none is cached);
+- an interactive request with no posed pin is served by the full rest solve, so for example an
+  interactive solve immediately after reset is the exact identity fast path;
+- position-only pin moves reuse the prepared system and cached rest-field grid; pin-set, mesh,
+  and solver-option changes drop it;
+- the prepared object and warm-start positions are never serialized, and `restore()` clears
+  them.
+
+Finite inverted ARAP results are kept and warned, not silently swapped. The default
+`inversionPolicy: 'warn'` returns the finite ARAP result unchanged with its
+`arap-inverted-triangles` warning. An explicit `inversionPolicy: 'fallback'` opts back into
+substituting MLS and emitting `solver-fallback-mls`. With `fallback: 'mls'`, non-finite results
+still always fall back regardless of policy; with `fallback: 'none'` neither fallback occurs.
+**MLS never silently falls back to ARAP.** Interactive drag frames do not accumulate warnings,
+so the pointer-up commit remains the authoritative warning surface; both frames and commit keep
+the ARAP result for finite output. On the aggressive three-pin M2 review pose, the full
+64-iteration commit reports 8 inverted triangles and `converged: false`, keeps ARAP, and
+surfaces `arap-inverted-triangles`; **0 of 10** sampled drag fractions
+`0.1 … 1.0` emit `solver-fallback-mls` (8 of the 10 full solves contain finite inversions, which
+are kept). An explicit `inversionPolicy: 'fallback'` on the same pose still substitutes MLS and
+emits `solver-fallback-mls`. A non-folding single-pin editor drag also emits no fallback, and the
+editor drag test asserts no `solver-fallback-mls` during or after such a drag plus
+`arap-inverted-triangles` after a folding drag. With the local region, a centre-pin drag of
+**3.4 units** stays fold-free and **4.5 units** can fold one triangle; this is local strain
+concentration, reported rather than hidden. (Environment-specific measurements: Apple M1 Pro,
+macOS Darwin 27.0.0, Node 24.18.0, Chromium from Playwright 1.64.1.)
+
+### MLS (selectable, global)
+
+Rigid MLS remains available through the same option shape. It stays a smooth **global**
+fallback/selection: the influence radius and falloff band apply to ARAP only, not to MLS.
+
+- each pin contributes a rigid transform from `rest` to `position`;
+- weights are `w_i = strength_i / (||p - rest_i||² + ε²)` with `ε = 1e-6` viewBox units
+  (inverse-distance-squared falloff, global, no radius);
+- weighted rest/current centroids and the optimal proper rotation from the weighted covariance
+  define each vertex's transform;
+- fixed pins use `current = rest`; `strength = 0` pins do not contribute;
+- no contributing pins, or every contributing pin at rest, is the exact identity (a byte-exact
+  reset fast path).
+
+MLS is a direct O(vertices × pins) map with `iterations: 0`. Selecting it is a deliberate
+choice: it is global rather than shape-aware, so distant/disconnected marks move together, and
+inverse-square weights can be very localized near a pin. That trade-off is an MLS limitation,
+not the default behaviour.
+
+**Compact-support MLS was evaluated and rejected (decision D8).** A kernel such as
+`w(d) = max(0, 1 − d/R)³` was implemented and reviewed; MLS then normalises the weights, so the
+kernel cancels in the normalisation. With one pin the mapping is a **full translation inside
+the whole radius** and a **hard cut to identity at the radius**, which visibly folds thin
+strokes even for a ~2-unit drag. ARAP's opt-in local radius mode is therefore the only local
+solver path, and MLS keeps its original global inverse-distance kernel. The committed ink/MLS
+demo pose and posed SVG are unchanged byte-for-byte. The MLS far field remains global: **48.12%** of a one-pin 20-unit drag
+beyond 40 units (review-pose union: **24.00%** over 21 far vertices).
 
 ### Pin constraints
 
@@ -208,8 +350,12 @@ vertex, which keeps snapshots deterministic.
 ### Barycentric deformation field
 
 - A deterministic uniform grid over the **rest** triangles stores CSR cell → triangle lists in
-  ascending triangle-index order. The fixture grid is **38 × 57 cells** (cell size `1.396`
-  units, 6,669 cell→triangle entries).
+  ascending triangle-index order. The grid targets roughly one cell per triangle and is cached
+  per rest-mesh revision, so interactive solves do not rebuild it. Measured on the fixture
+  (environment-specific: Apple M1 Pro, macOS Darwin 27.0.0, Node 24.18.0, Chromium from
+  Playwright 1.64.1), the 455-triangle outer cage produces an **18 × 26 grid (468 cells, cell
+  edge 3.028 units)** and the legacy 2,142-triangle ink cage produces **38 × 57 (2,166 cells,
+  cell edge 1.396 units)**.
 - Point location uses barycentric `POINT_LOCATION_BARYCENTRIC_EPSILON = 1e-12`; a point may sit
   a hair outside an edge and still be located. Shared edges/vertices resolve to the first
   containing triangle in ascending index order and produce identical interpolated points.
@@ -253,14 +399,16 @@ original path data before option validation or any round-trip. `exportSvg` retur
 sanitized source text exactly. Reset therefore restores the source byte-for-byte; repeated
 pose/reset cycles showed no drift (10/10 core, 5/5 browser in the M2 review).
 
-Measured on the M2 review pose (default MLS, fixture 8 paths / 112 subpaths):
+Measured on the M2 review pose with the current defaults (outer cage; 8 paths / 112 subpaths;
+the aggressive pose keeps the folded ARAP result and surfaces `arap-inverted-triangles`):
 
-- the M3 review counted **630 → 751 drawing segments (1.19×)** for source vs export;
-- dense source-sample error stayed **≤ 0.0088 root units** at export tolerance (task-15
-  measurement; its own segment counting reported 683 → 751, so treat the absolute segment
-  baseline as counting-dependent, not the growth direction);
-- drag tolerance `0.05` emitted **650 segments**, 13.4% fewer than the 751 export segments;
-- built-core preview for all 8 paths was **3.6 ms median** at `0.01` (2.97 ms at `0.05`).
+- source vs export was **630 → 984 drawing segments (1.56×)**;
+- the drag-tolerance `0.05` preview is included in the **~5.50 ms** drag-frame bench;
+- final preview geometry and export were pixel-identical in the M3 visual test
+  (**0 / 336,000 pixels**); drag-tolerance preview differed by **29 / 336,000 pixels
+  (0.0086%)**;
+- dense source-sample error stayed **≤ 0.0088 root units** in the earlier task-15 measurement;
+  treat absolute segment counts as implementation-dependent, not the growth direction.
 
 The editor intentionally uses `curveTolerance: 0.05` while dragging and flushes `0.01` on
 pointer-up and at the end of a strength edit. Final preview and export use the same
@@ -284,34 +432,48 @@ core re-parses it, path/subpath counts match, no script/event handler/external h
 raster `<image>` is introduced, and path data contains no `NaN`/`Infinity`. Identity returns
 the sanitized source exactly.
 
-Fixture review-pose export: 12,220 → 23,859 bytes (1.95×), 630 → 751 drawing segments (1.19×),
-8 paths / 112 subpaths before and after, built-core export median **5.63 ms** (plan target
-<300 ms). The no-op source-vs-identity-export raster diff was **0 / 336,000 pixels**.
+Fixture review-pose export with the current defaults (64-iteration budget): 12,220 → **32,362
+bytes (2.65×)**, 630 → **984 drawing segments (1.56×)**, 8 paths / 112 subpaths before and after,
+built-core export median **~5.9 ms** (plan target <300 ms). The local/source raster diff was
+**5,130 / 336,000 pixels (1.5268%)**, confined to the posed limbs. The no-op
+source-vs-identity-export raster diff was **0 / 336,000 pixels**.
 
 ## Measured performance
 
-These figures are from the M2/M3 reviews on the fixture at default mesh settings. They are
-headless measurements on the recorded Node/Chromium environment, not a guarantee for other
-machines or artworks.
+Feature-003/004 figures are from the fixture at the new defaults on **Apple M1 Pro, macOS
+(Darwin 27.0.0), Node 24.18.0, npm 11.16.0, Chromium from Playwright 1.64.1**; they are
+headless measurements, not a guarantee for other machines or artworks. The final task-05 bench
+run is recorded here. The earlier M2/M3 figures are
+retained only where they describe historical comparisons.
 
 | Measurement | Result | Notes |
 | --- | --- | --- |
-| Mesh generation | **~110 ms mean**, ~117 ms median (100–147 ms) | Plan target <1 s: pass. |
-| Default MLS solve + field + all vertices | **~3.7–4.4 ms mean** (MLS core median ~1.18 ms solve) | Browser default drag solve **~0.7–0.8 ms**. |
-| ARAP solve + field + all vertices | **~136.7 ms mean**; core median ~131.5 ms | Explicit ARAP; 10 iterations. |
-| Default MLS interactive update (solve + preview) | Well under **33 ms** | ~2–4 ms core; browser status ~0.7 ms + ~1.5 ms. |
-| ARAP interactive update | **~133–138 ms** | Misses the 33 ms target by roughly 4×; this drove the default switch to MLS. |
-| Preview regeneration, 8 paths | **~1.2–3.6 ms** | Depends on tolerance/reconstruction path. |
-| Export | **~5.6 ms median** | Plan target <300 ms: pass. |
-| 3 pose + solve + reset cycles (default MLS) | **~3.9 ms mean** | Reset exact, no drift. |
-| Reset exactness | **10/10 core, 5/5 browser** | Byte-identical `d` strings. |
+| Outer-cage mesh generation | **~101 ms mean** (95–118 ms, 5 samples); bench ~101 ms | 357 vertices / 455 triangles / 1 component. |
+| Ink-cage mesh generation (legacy) | **~109 ms mean** (108–111 ms); bench ~109 ms | 1,371 / 2,142 regression output. |
+| Prepared ARAP `prepareArap` (region restricted) | **~0.78 ms mean** in the bench (0.59–1.28 ms) | Built once per region/pin-set revision; the unrestricted measurement on the same pose was ~1.56 ms (one run). |
+| One warm-started ARAP step (region restricted) | **~0.21 ms mean** in the bench (0.20–0.27 ms) | One local/global iteration; CG tolerance `1e-5` when the region is active. Unrestricted one-run step ~1.55 ms. |
+| Interactive session solve (step + field) | **~1.17 ms** (one measured interactive frame) | Reuses the prepared system and rest grid. |
+| ARAP commit solve (region restricted, default 64-iteration budget) | **~15.94 ms mean** in the bench (14.55–18.44 ms) | Full solve from rest plus field build on the aggressive folded three-pin review pose, which still hits the cap. Normal single-pin commits converge much earlier: ~1.0 ms for 0.5 units (4 steps), ~1.7 ms for 3 units (12 steps), ~3.0 ms for 10 units (23 steps). |
+| Fallback count, three-pin M2 pose | **0 commit** and **0 of 10 sampled full-solve fractions** (`solver-fallback-mls`); **8 of 10** contain finite inversions kept under `warn` | Fractions `0.1 … 1.0` from rest to the review targets. Explicit `inversionPolicy: 'fallback'` still opts into MLS substitution. |
+| Settle: interactive vs commit, review pose | **6.5123 → 0.0216 units** after 64 steps | First interactive step vs the default 64-step ARAP commit on the region-restricted 3-pin pose; the 12-step delta is **5.4197** against that commit. |
+| Drag frame total (one interactive step + 8-path preview) | **~5.50 ms mean** in the bench (5.21–5.92 ms) | Includes solve and the 0.05-tolerance preview; plan target <33 ms: pass. |
+| MLS selectable commit on outer cage | **~0.78 ms mean** in the bench (0.49–1.15 ms) | Full global solve + field + transform; no prepared ARAP system. |
+| Preview regeneration, 8 paths | **~6.05 ms mean** in the bench at tolerance `0.02` (5.70–6.45 ms) | Drag frames use `0.05` (included in the drag-frame row). |
+| Export | **~5.9 ms median** | Plan target <300 ms: pass. |
+| 3 pose + solve + reset cycles (default ARAP) | **~46.96 ms mean** in the bench (45.48–48.45 ms) | Includes three regional full ARAP solves on the folded review pose; reset remains exact. |
+| Reset exactness | **10/10 core, 5/5 browser** (M2 evidence) | Byte-identical `d` strings. |
 
-**Interactive caveat, stated honestly:** ARAP does **not** meet the plan's <33 ms interactive
-target on this fixture at the default mesh and 10-iteration cap. A raw ARAP run at the review
-pose (fallback disabled) also produced one inverted triangle and `converged: false`. MLS is
-fast and inversion-free and is therefore the default; ARAP remains available for locally rigid
-poses or comparison, but it is not the interactive default. The full evidence, including raw
-ARAP/MLS edge-stretch and area-ratio tables, is in
+**Interactive caveat, stated honestly:** the prepared one-step drag path is comfortably inside
+the plan's <33 ms target, but it is a warm-start approximation. With ARAP kept (the default
+`warn` policy, or fallback disabled) the max vertex delta falls from **6.5123** after one step
+to **0.0216** after the default 64 warm-started steps on the region-restricted three-pin fixture
+pose (the 12-step delta is **5.4197**), so pointer-up still commits the authoritative full solve
+from rest. The aggressive pose inverts under ARAP and the commit
+keeps that finite folded ARAP result with `arap-inverted-triangles`; it no longer substitutes
+MLS. Locality concentrates strain, so a single-pin centre drag near 4.5 units can fold one
+triangle on the outer cage; 3.4 units stays fold-free and is used by the non-folding routing
+tests. The full historical evidence, including raw ARAP/MLS
+edge-stretch and area-ratio tables, is in
 [M2 review](../md/features/001_initial_implementation/reviews/m2-review.md).
 
 Visual/fidelity caveats are in the
@@ -323,13 +485,17 @@ solver settings, field, and export round-trip exactly.
 
 ## Technical compromises and limitations
 
-- **Thin bridges and slivers.** Dilation joins thin/disconnected ink into one component, but
-  boundary slivers remain (173 triangles below 5° on the fixture). Thin regions can invert under
-  ARAP; MLS avoids inversion but is global. A pin placed within a few thousandths of a vertex
-  can create a very thin split triangle (the M2 control pose amplified ARAP distortion).
+- **Thin bridges and ARAP inversion.** Dilation joins thin/disconnected ink into one component,
+  but thin regions can still invert under ARAP. The outer cage has 2 sub-5° triangles on the
+  fixture (down from 173 in the ink cage), yet the aggressive three-pin M2 pose still reports 8
+  inverted triangles at the commit cap. The default `inversionPolicy: 'warn'` keeps that finite
+  folded ARAP result and surfaces `arap-inverted-triangles`; it does not substitute MLS. Explicit
+  `inversionPolicy: 'fallback'` remains available, and non-finite output still falls back to MLS
+  when `fallback: 'mls'`. A pin placed within a few thousandths of a vertex can create a very
+  thin split triangle.
 - **Bézier growth.** Adaptive reconstruction is bounded by tolerance/depth but still grows
-  segments (~1.19×) and output size (~1.95×) on the review pose. Nonlinear/larger poses can grow
-  more. Drag previews are looser (`0.05`) until pointer-up.
+  segments (~1.56×) and output size (~2.65×) on the current-default review pose. Nonlinear or
+  larger poses can grow more. Drag previews are looser (`0.05`) until pointer-up.
 - **Unsupported content.** Text, images, filters, masks, clip paths, `<use>`, and
   `foreignObject` content are preserved but not deformed; definition/reference paths are not
   deformed either. Users should not expect those features to follow a pose.
@@ -340,9 +506,34 @@ solver settings, field, and export round-trip exactly.
 - **Outside-mesh fallback.** `nearest` is continuous but folds at the boundary; `mls` is
   discontinuous at the boundary (measured ~1.96-unit gap). Posed clicks outside the deformed
   mesh are rejected rather than extrapolated.
-- **Global MLS behavior.** No radius/region influence: distant marks move as a group, and
-  inverse-square weights can over-localize near a pin. `strength` is the only influence control
-  in v1.
+- **MLS is global when selected.** MLS has no radius/region influence: distant marks move as a
+  group, and inverse-square weights can over-localize near a pin. `strength` is the only
+  influence control in v1. This is a limitation of the selectable MLS solver, not the default
+  behaviour. Compact-support MLS was evaluated and rejected (D8): normalisation cancels the
+  kernel, so one pin becomes a full translation inside the radius with a hard cut to identity
+  at the radius, folding thin strokes even for ~2-unit drags.
+- **Local strain concentration and radius bluntness (opt-in mode).** Restricting the ARAP domain
+  removes the far field but concentrates strain at the region edge: a centre-pin drag near 4.5
+  units can fold one triangle on the coarse outer cage (3.4 units does not), and the resolved
+  radius is a blunt lever on a 3-unit cage. The smooth 35% band keeps the measured boundary jump
+  at 4.6807 units (documented bound 6), but visual crease risk remains on other artworks; the
+  radius is explicit in the solver options. On a 214-path sketch with the local radius, only
+  ~20–40 vertices remained free and the frozen boundary produced spikes. This mode is now the
+  explicit `Local radius` option, not the default.
+- **Whole-layer mode is global and is the default.** `influence: 'layer'` removes the freeze/band
+  and the spikes, but the far field moves with the pose: measured mean **2.496 units** over 208
+  far vertices for a one-pin 20-unit drag and **1.9315 units** over 21 far vertices on the review
+  pose (local mode: exactly 0). It is the Photopea-style default; choose `Local radius` for
+  locality. It also pays the full-mesh global solve cost instead of the smaller regional system;
+  the prepared cache and interactive one-step path are otherwise shared.
+- **Region convergence floor and iteration budget.** A frozen local-region boundary makes the
+  local/global iteration slow: when the region freezes at least one vertex, the effective
+  positional bound is `max(tolerance, 1e-4 × bbox diagonal)` (~0.0095 units on the review
+  fixture) and the default budget is 64; a huge radius that freezes no vertices and the
+  whole-layer mode keep the requested tolerance exactly. Normal single-pin drags converge in
+  4–23 steps, but a heavily folded pose can still hit the cap, oscillate by a few hundredths of
+  a unit, and report `converged: false` (with its inversion warning). The floor is a practical
+  tolerance, not a proof of absolute convergence.
 - **Mesh quality is not proven.** The loader validates schema references, orientation, and
   duplicate/repeated indices, but a hand-edited schema-valid mesh can still solve poorly.
 - **Warnings are diagnostics.** Solver/generation warnings are not serialized; the warning list
@@ -351,19 +542,24 @@ solver settings, field, and export round-trip exactly.
   code-splitting optimization is included.
 - **No animation.** This is a static pose editor. Named poses are schema-only in v1.
 
-## Future improvements
+## Future improvements (unapproved possibilities)
 
-- **Radius/region pin influence.** Replace or supplement `strength` with a configurable
-  radius/falloff or region control, so MLS can be locally shaped instead of globally weighted.
-- **Mesh bridges and regions.** Manual bridges or semantic regions could connect or isolate
-  disconnected marks without a uniform global dilation.
-- **Rotation around a pin.** Add a rotation handle/constraint (explicitly out of scope for v1).
-- **Worker-based meshing/solving.** Mesh generation and ARAP are synchronous and block the main
-  thread; moving them behind a worker would improve responsiveness on larger artwork or slower
-  machines.
-- **Animation runtime.** Timelines, keyframes, and playback are a separate product surface; the
-  current core would need a per-frame pose API and an animation-specific runtime.
-- **Shape-aware MLS / hybrid solver.** Use ARAP-quality local rigidity with MLS robustness, or
-  blend solvers per region.
-- **Human and vector-editor validation.** Open exported poses in a vector editor and perform
-  live human drag review; these remain unverified (see the M2/M3 gates).
+The following are recorded for context only. **None is approved, scheduled, or partially
+implemented.**
+
+- **P2 — Texture-warp drag preview (unapproved possibility).** Rasterise once per drag and draw
+  the posed triangles; commit the vector refit on release. Would remove refit wobble and the
+  drag-tolerance pop, but adds a new rendering subsystem with seam/DPR/alpha edge cases.
+- **P3 — Per-pin radius control (unapproved possibility).** The resolved global solve radius is
+  implemented without a UI control; a per-pin radius slider or a `strength` definition that does
+  not cancel would add schema/UI and is not approved.
+- **P4 — Preview/commit tolerance unification (unapproved possibility).** Remove
+  `DRAG_PREVIEW_CURVE_TOLERANCE` or set it to the export tolerance; cheap, but worth revisiting
+  with P2.
+- **P5 — Traced-source cleanup (unapproved possibility).** Pre-simplify traced SVGs; lower value
+  now that holes no longer constrain the default cage.
+- **Adjacent possibilities (unapproved).** Rotation around a pin, worker-based meshing/solving,
+  shape-aware MLS or a hybrid solver, animation runtime, and human/vector-editor validation.
+  These are not part of v1 or feature 003.
+- **Deliberately not copied from Photopea.** Ear clipping, one mesh per contour, pin-to-nearest-
+  vertex snapping, pin depth ordering, and pin rotation.

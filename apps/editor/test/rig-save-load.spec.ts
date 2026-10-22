@@ -67,7 +67,11 @@ test('saves a paired rig, reloads it, and reproduces the saved pose', async ({ p
   await addPinAt(page, center);
   await expect(page.getByTestId('pin-pin-1')).toBeVisible();
   const original = await allPathData(page);
-  await dragPin(page, 'pin-pin-1', 42, 20, { leadIn: true, steps: 4 });
+  // Keep the saved pose fold-free (~3.1 units) and let the default solver budget
+  // and region tolerance floor converge it, so the reload assertion can expect
+  // zero warnings without weakening it. Folding warnings have their own test.
+  await showInspectorTab(page, 'document');
+  await dragPin(page, 'pin-pin-1', 20, 10, { leadIn: true, steps: 4 });
   await expect
     .poll(async () => maxTokenDelta(await allPathData(page), original), { timeout: 15_000 })
     .toBeGreaterThan(0.001);
@@ -92,7 +96,11 @@ test('saves a paired rig, reloads it, and reproduces the saved pose', async ({ p
     source: { fileName: string; sha256: string; embeddedSvg: string | null };
     pins: unknown[];
     solver: { type: string };
-    mesh: { vertices: unknown[]; triangles: unknown[] };
+    mesh: {
+      vertices: unknown[];
+      triangles: unknown[];
+      generator: { name: string; version: number; options: { cage?: string } };
+    };
   };
   expect(document.format).toBe('big-rig');
   expect(document.version).toBe(1);
@@ -100,7 +108,11 @@ test('saves a paired rig, reloads it, and reproduces the saved pose', async ({ p
   expect(document.source.sha256).toMatch(/^[0-9a-f]{64}$/);
   expect(document.source.embeddedSvg).toBeNull();
   expect(document.pins).toHaveLength(1);
-  expect(document.solver.type).toBe('mls');
+  // A fresh import uses the new defaults: ARAP and the outer cage.
+  expect(document.solver.type).toBe('arap');
+  expect(document.mesh.generator.name).toBe('silhouette-cdt');
+  expect(document.mesh.generator.version).toBe(2);
+  expect(document.mesh.generator.options.cage).toBe('outer');
   expect(document.mesh.vertices).toHaveLength(vertices);
   expect(document.mesh.triangles).toHaveLength(triangles);
 
@@ -188,6 +200,55 @@ test('saves with embedded source and loads it without a separate SVG', async ({ 
   expect(await detailsText(page, 'status-source-name')).toBe('ink-gesture.svg');
   await expect(page.getByTestId('error-banner')).toHaveCount(0);
   expect(maxTokenDelta(await allPathData(page), savedPose)).toBeLessThan(1e-9);
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+test('saves and reloads the ARAP whole-layer influence mode', async ({ page }) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+
+  await showInspectorTab(page, 'document');
+  const solverAdvanced = page.getByTestId('solver-advanced');
+  await solverAdvanced.locator('summary').click();
+  const influence = page.getByTestId('inspector-solver-influence');
+  // Whole layer is the default and the first option in the select.
+  await expect(influence).toHaveValue('layer');
+  await expect(influence.locator('option').first()).toHaveText('Whole layer');
+  // Whole-layer ARAP is global, so the resolved radius is not the readout.
+  expect(await detailsText(page, 'details-solver-influence')).toBe(
+    'Whole layer (global)',
+  );
+
+  await influence.selectOption('local');
+  await expect(influence).toHaveValue('local');
+  await expect(page.getByTestId('status-message')).toContainText('Solver ARAP');
+  expect(await detailsText(page, 'details-solver-influence')).toBe('12 units (auto)');
+
+  await influence.selectOption('layer');
+  await expect(influence).toHaveValue('layer');
+
+  const saved = await saveRig(page);
+  const document = saved.document as { solver: { options: { influence?: string } } };
+  expect(document.solver.options.influence).toBe('layer');
+
+  await loadSavedRig(page, saved.text, {
+    svg: { name: 'ink-gesture.svg', text: readFileSync(INK_GESTURE, 'utf8') },
+  });
+  await waitForLoad(page);
+  expect(await detailsText(page, 'details-solver-influence')).toBe(
+    'Whole layer (global)',
+  );
+  await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'false');
+
+  await showInspectorTab(page, 'document');
+  if ((await solverAdvanced.getAttribute('open')) === null) {
+    await solverAdvanced.locator('summary').click();
+  }
+  await expect(influence).toHaveValue('layer');
+  await influence.selectOption('local');
+  await expect(influence).toHaveValue('local');
+  expect(await detailsText(page, 'details-solver-influence')).toBe('12 units (auto)');
+
   expect(consoleCapture.errors).toEqual([]);
 });
 

@@ -58,6 +58,8 @@ export interface DeformationFieldOptions {
    * fallback is then the identity.
    */
   mlsPins?: readonly Pin[];
+  /** Prebuilt rest-mesh triangle grid. When omitted, one is built from `restMesh`. */
+  restGrid?: TriangleGrid;
 }
 
 /** Rest → current mapping plus its inverse, bound to one solved pose. */
@@ -173,7 +175,7 @@ export function createDeformationField(
   const outside = resolveOutsideFallback(options.outside);
   const solved = Float64Array.from(positions);
   const isIdentity = isIdentityPositions(restMesh, solved);
-  const restGrid: TriangleGrid = createTriangleGrid(restMesh);
+  const restGrid: TriangleGrid = options.restGrid ?? createTriangleGrid(restMesh);
 
   let mlsTransform: MlsPointTransform | null = null;
   if (outside === 'mls') {

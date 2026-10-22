@@ -115,6 +115,83 @@ describe('rig serialize/load round-trip', () => {
     expect(loaded.mesh.vertices).toEqual(session.mesh.vertices);
   });
 
+  it('defaults a missing cage to ink and round-trips an explicit outer cage', async () => {
+    const legacyDocument = await serializeRig(syntheticSession(), { createdAt: FIXED_TIME });
+    const legacyOptions = { ...legacyDocument.mesh.generator.options };
+    delete legacyOptions.cage;
+    const legacy = {
+      ...legacyDocument,
+      mesh: {
+        ...legacyDocument.mesh,
+        generator: { ...legacyDocument.mesh.generator, options: legacyOptions },
+      },
+    };
+
+    const loadedLegacy = await loadRig({ svg: SQUARE_SVG, rig: legacy });
+    expect(loadedLegacy.mesh.generator.options.cage).toBe('ink');
+
+    const outerSession = await generatedSession();
+    const outerDocument = await serializeRig(outerSession, { createdAt: FIXED_TIME });
+    expect(outerDocument.mesh.generator.options.cage).toBe('outer');
+
+    const loadedOuter = await loadRig({ svg: SQUARE_SVG, rig: outerDocument });
+    expect(loadedOuter.mesh.generator).toEqual(outerSession.mesh.generator);
+    expect(loadedOuter.mesh.generator.options.cage).toBe('outer');
+  });
+
+  it('round-trips influenceRadius and defaults a rig without it to "auto"', async () => {
+    const session = await posedSession();
+    session.setSolverOptions({ influenceRadius: 7.5 });
+    const document = await serializeRig(session, { createdAt: FIXED_TIME });
+
+    expect(document.solver.options.influenceRadius).toBe(7.5);
+
+    const loaded = await loadRig({ svg: SQUARE_SVG, rig: document });
+    expect(loaded.solver.influenceRadius).toBe(7.5);
+    expect(loaded.solver).toEqual(session.solver);
+
+    // `'auto'` is written explicitly, so it survives serialization too.
+    session.setSolverOptions({ influenceRadius: 'auto' });
+    const autoDocument = await serializeRig(session, { createdAt: FIXED_TIME });
+    expect(autoDocument.solver.options.influenceRadius).toBe('auto');
+    const autoLoaded = await loadRig({ svg: SQUARE_SVG, rig: autoDocument });
+    expect(autoLoaded.solver.influenceRadius).toBe('auto');
+
+    // A rig written before the field existed still loads with the default.
+    const legacyOptions = { ...document.solver.options };
+    delete (legacyOptions as { influenceRadius?: number | 'auto' }).influenceRadius;
+    const legacy = {
+      ...document,
+      solver: { ...document.solver, options: legacyOptions },
+    };
+    expect(JSON.stringify(legacy)).not.toContain('influenceRadius');
+    const legacyLoaded = await loadRig({ svg: SQUARE_SVG, rig: legacy });
+    expect(legacyLoaded.solver.influenceRadius).toBe('auto');
+  });
+
+  it('round-trips influence, keeping local explicit and defaulting absent to "layer"', async () => {
+    const session = await posedSession();
+    session.setSolverOptions({ influence: 'local' });
+    const document = await serializeRig(session, { createdAt: FIXED_TIME });
+
+    expect(document.solver.options.influence).toBe('local');
+
+    const loaded = await loadRig({ svg: SQUARE_SVG, rig: document });
+    expect(loaded.solver.influence).toBe('local');
+    expect(loaded.solver).toEqual(session.solver);
+
+    // A rig written before the field existed loads with the whole-layer default.
+    const legacyOptions = { ...document.solver.options };
+    delete (legacyOptions as { influence?: 'local' | 'layer' }).influence;
+    const legacy = {
+      ...document,
+      solver: { ...document.solver, options: legacyOptions },
+    };
+    expect(JSON.stringify(legacy)).not.toContain('"influence"');
+    const legacyLoaded = await loadRig({ svg: SQUARE_SVG, rig: legacy });
+    expect(legacyLoaded.solver.influence).toBe('layer');
+  });
+
   it('reuses the stored mesh instead of regenerating it', async () => {
     const session = syntheticSession();
     const document = await serializeRig(session, { createdAt: FIXED_TIME });

@@ -6,12 +6,23 @@ drawing. They are generated through the public core pipeline, not hand-authored:
 | File | Purpose | Bytes |
 | --- | --- | ---: |
 | `ink-gesture.svg` | Source artwork (unchanged, SHA-256 `68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954`) | 12,220 |
-| `ink-gesture.rig.json` | Paired `big-rig` v1 rig (`source.embeddedSvg: null`) | 197,013 |
+| `ink-gesture.rig.json` | Paired `big-rig` v1 rig (`source.embeddedSvg: null`) | 197,093 |
 | `ink-gesture.posed.svg` | Vector export of the saved pose | 31,873 |
 
 Root viewBox: `11.969478988647461 -0.8742710113525392 55.97249526977539 81.67250747680664`.
-The rig records the same file name, SHA-256, and viewBox. Its default mesh has
-1,377 vertices / 2,154 triangles, and its solver is the default MLS configuration.
+The rig records the same file name, SHA-256, and viewBox. Its mesh uses the legacy
+ink cage (`cage: "ink"`, generator version 2, target edge length 1.0) and has
+1,377 vertices / 2,154 triangles; its solver is MLS. The committed rig intentionally
+keeps the legacy ink cage and MLS solver as the old-rig compatibility proof; fresh imports use
+the outer cage (3.0-unit target edge) and ARAP, whose default influence is whole layer. ARAP's
+opt-in local radius mode adds the resolved region plus smooth falloff band; MLS remains a smooth
+global fallback/selection, so its global reach is a documented limitation. A compact-support MLS
+variant was evaluated and rejected (D8) because normalisation cancels the kernel; it folded thin
+strokes even for ~2-unit drags. Its provenance was refreshed to the current
+`inversionPolicy: "warn"` default and the additive `influenceRadius: "auto"` option, with
+`influence: "local"` pinned explicitly: MLS ignores influence, so this records the pre-whole-layer
+old-rig provenance and keeps the committed files deterministic after the default became layer.
+The saved pose and posed SVG are unchanged from the pre-feature fixture.
 
 ## Pins and saved pose
 
@@ -36,9 +47,9 @@ triangles).
 ## How the files were produced
 
 The one-off generator is kept at `scripts/generate-example-fixtures.mjs`. It uses
-only public core entry points: `createSession` (real sanitize → parse → default
-mesh pipeline), `addPin`, `setPinPosition`, `solve`, `serializeRig`, and
-`exportSVG`. The rig is written in paired mode with two-space JSON plus a final
+only public core entry points: `createSession` (real sanitize → parse → mesh
+pipeline with the legacy ink cage), `addPin`, `setPinPosition`, `solve`,
+`serializeRig`, and `exportSVG`. The rig is written in paired mode with two-space JSON plus a final
 newline (the editor's Save Rig format) and a fixed
 `meta.createdAt` of `2026-10-20T00:00:00.000Z`; the posed SVG is the raw
 `exportSVG()` output.

@@ -34,6 +34,7 @@ export function DetailsPopover({ open, onClose, triggerRef, state }: DetailsPopo
   const selectedPin =
     rig?.session.pins.find((pin) => pin.id === rig.selectedPinId) ?? null;
   const solver = rig?.session.solver ?? null;
+  const influenceRadius = rig?.session.influenceRadius ?? null;
   const sourceHash = artwork?.sourceHash ?? null;
   const rigFile = state.rigFile;
   const sourceText = artwork === null ? 'No document' : artwork.fileName;
@@ -46,6 +47,20 @@ export function DetailsPopover({ open, onClose, triggerRef, state }: DetailsPopo
     selectedPin === null
       ? '—'
       : `${formatNumber(selectedPin.position.x)}, ${formatNumber(selectedPin.position.y)}`;
+  const influenceText =
+    solver === null
+      ? '—'
+      : solver.type !== 'arap'
+        ? // MLS is the global solver and ignores the radius (D8).
+          'MLS global'
+        : solver.influence === 'layer'
+          ? // Whole-layer ARAP is global by design; the resolved radius is unused.
+            'Whole layer (global)'
+          : influenceRadius === null
+            ? '—'
+            : `${formatNumber(influenceRadius)} units${
+                solver.influenceRadius === 'auto' ? ' (auto)' : ''
+              }`;
   const wasOpen = useRef(open);
 
   // The primitive restores focus on Escape, but an outside pointerdown is
@@ -152,6 +167,10 @@ export function DetailsPopover({ open, onClose, triggerRef, state }: DetailsPopo
               <dd data-testid="details-solver-type">
                 {solver === null ? '—' : solver.type.toUpperCase()}
               </dd>
+            </div>
+            <div>
+              <dt>Influence</dt>
+              <dd data-testid="details-solver-influence">{influenceText}</dd>
             </div>
             <div>
               <dt>Tolerance</dt>

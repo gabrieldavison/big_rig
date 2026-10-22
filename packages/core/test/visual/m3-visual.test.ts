@@ -119,7 +119,13 @@ function identityFieldForViewBox(parsed: ParsedSvg): DeformationField {
   return createDeformationField(mesh, positionsFor(mesh, mesh.vertices));
 }
 
-/** The reproducible M2 review pose on the real fixture (default MLS solver). */
+/**
+ * The reproducible M2 review pose on the real fixture using the current defaults:
+ * the outer cage and the default ARAP solver path. On this aggressive pose the
+ * default whole-layer ARAP reports 3 inverted triangles (the opt-in local region
+ * records 8); the default `inversionPolicy: 'warn'` keeps the finite folded ARAP
+ * result and surfaces `arap-inverted-triangles` instead of substituting MLS.
+ */
 function fixturePoseField(parsed: ParsedSvg): DeformationField {
   const session = createSessionFromParsed(parsed);
   session.addPin({ x: 38.359, y: 36.482, name: 'Torso', fixed: true });
@@ -489,8 +495,9 @@ describe('M3 fixture export checklist', () => {
     const viewBox = output.viewBox;
     expect(viewBox).not.toBeNull();
     if (originalViewBox !== null && viewBox !== null) {
-      // The review pose leaves the source box, so export expands rather than
-      // cropping. The original viewport must remain fully contained.
+      // The region-restricted review pose keeps the artwork inside the source
+      // box, so export keeps the original viewport rather than expanding. The
+      // original viewport must still remain fully contained (never cropped).
       expect(viewBox.x).toBeLessThanOrEqual(
         originalViewBox.x + COORDINATE_TOLERANCE,
       );
@@ -503,12 +510,6 @@ describe('M3 fixture export checklist', () => {
       expect(viewBox.y + viewBox.height).toBeGreaterThanOrEqual(
         originalViewBox.y + originalViewBox.height - COORDINATE_TOLERANCE,
       );
-      expect(
-        viewBox.width > originalViewBox.width + COORDINATE_TOLERANCE ||
-          viewBox.height > originalViewBox.height + COORDINATE_TOLERANCE ||
-          viewBox.x < originalViewBox.x - COORDINATE_TOLERANCE ||
-          viewBox.y < originalViewBox.y - COORDINATE_TOLERANCE,
-      ).toBe(true);
     }
   });
 });

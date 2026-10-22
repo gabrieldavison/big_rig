@@ -1,0 +1,207 @@
+{
+  "solver": {
+    "type": "arap",
+    "maxIterations": 64,
+    "tolerance": 1e-6
+  },
+  "mesh": {
+    "vertices": 357,
+    "triangles": 455,
+    "targetEdgeLength": 3
+  },
+  "radius": 12,
+  "inner": 7.800000000000001,
+  "onePin": {
+    "radius": 12,
+    "bandInnerRadius": 7.800000000000001,
+    "ownerVertices": [
+      247
+    ],
+    "freeVertexCount": 41,
+    "bandVertexCount": 5,
+    "frozenVertexCount": 311,
+    "active": true
+  },
+  "review": {
+    "radius": 12,
+    "region": {
+      "radius": 12,
+      "bandInnerRadius": 7.800000000000001,
+      "ownerVertices": [
+        358,
+        359
+      ],
+      "freeVertexCount": 71,
+      "bandVertexCount": 33,
+      "frozenVertexCount": 256,
+      "active": true
+    },
+    "vertices": 360
+  },
+  "nearBefore": {
+    "mean": 104.18555487620966,
+    "count": 27
+  },
+  "nearAfter": {
+    "mean": 90.96964834557723,
+    "count": 27
+  },
+  "farBefore": {
+    "mean": 12.479610626896315,
+    "count": 208
+  },
+  "farAfter": {
+    "mean": 0,
+    "count": 208
+  },
+  "mlsFar": {
+    "mean": 48.122043613179436,
+    "count": 208
+  },
+  "reviewMlsFar": {
+    "percent": 24.001585461724282,
+    "count": 21
+  },
+  "pathMetrics": [
+    {
+      "index": 0,
+      "bbox": [
+        13.740000000000018,
+        0.7800000000000002,
+        66.23000000000003,
+        78.85999999999999
+      ],
+      "localMax": 7.308662448038806,
+      "globalMax": 6.050461341828265
+    },
+    {
+      "index": 1,
+      "bbox": [
+        32.3,
+        55.51,
+        32.959999999999994,
+        55.949999999999996
+      ],
+      "localMax": 2.2242870320149724,
+      "globalMax": 4.13142153055135
+    },
+    {
+      "index": 2,
+      "bbox": [
+        19.499999999999996,
+        53.769999999999996,
+        19.689999999999998,
+        53.92
+      ],
+      "localMax": 0.09184550585816326,
+      "globalMax": 2.847236787210893
+    },
+    {
+      "index": 3,
+      "bbox": [
+        30.69,
+        61.42,
+        31.650000000000002,
+        62.06
+      ],
+      "localMax": 0.2850401766674388,
+      "globalMax": 3.7703796241998737
+    },
+    {
+      "index": 4,
+      "bbox": [
+        37.07,
+        32.61,
+        37.44,
+        33.49
+      ],
+      "localMax": 1.0048591735576161e-14,
+      "globalMax": 2.137136808059029
+    },
+    {
+      "index": 5,
+      "bbox": [
+        30.12,
+        29.88,
+        31.39,
+        31.34
+      ],
+      "localMax": 0,
+      "globalMax": 2.7368020424978736
+    },
+    {
+      "index": 6,
+      "bbox": [
+        31.56,
+        32.15999999999999,
+        32.18,
+        32.43999999999999
+      ],
+      "localMax": 0,
+      "globalMax": 2.647718288142477
+    },
+    {
+      "index": 7,
+      "bbox": [
+        24.89,
+        38.38,
+        25.23,
+        38.99
+      ],
+      "localMax": 0,
+      "globalMax": 2.6811015445375754
+    }
+  ],
+  "frozenMismatch": 0,
+  "band": {
+    "maxBoundaryJump": 4.680707546121985,
+    "maxBandEdgeJump": 4.680707546121985
+  },
+  "fallbacks": {
+    "commitFallbacks": 0,
+    "commitInversions": 8,
+    "frameFallbacks": 0,
+    "inversionFrames": 0
+  },
+  "raster": {
+    "width": 480,
+    "height": 700,
+    "diffLocalGlobal": {
+      "changed": 32729,
+      "total": 336000,
+      "ratio": 0.09740773809523809
+    },
+    "diffSourceLocal": {
+      "changed": 5130,
+      "total": 336000,
+      "ratio": 0.015267857142857142
+    },
+    "sourceInk": {
+      "inkPixels": 41255,
+      "centroidX": 190.71598594109804,
+      "centroidY": 308.342406980972,
+      "minX": 16,
+      "minY": 16,
+      "maxX": 463,
+      "maxY": 683
+    },
+    "localInk": {
+      "inkPixels": 40674,
+      "centroidX": 184.6910065398043,
+      "centroidY": 316.0377145104981,
+      "minX": 16,
+      "minY": 27,
+      "maxX": 433,
+      "maxY": 683
+    },
+    "globalInk": {
+      "inkPixels": 41262,
+      "centroidX": 176.37014686636616,
+      "centroidY": 334.12607241529736,
+      "minX": 4,
+      "minY": 46,
+      "maxX": 421,
+      "maxY": 699
+    }
+  }
+}

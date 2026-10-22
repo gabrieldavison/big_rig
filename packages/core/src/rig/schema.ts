@@ -59,6 +59,7 @@ export const rigMeshGeneratorOptionsSchema = z.object({
   targetEdgeLength: positiveFiniteNumber,
   minHoleArea: nonNegativeFiniteNumber,
   maxComponents: positiveInteger.optional(),
+  cage: z.enum(['ink', 'outer']).optional(),
 });
 
 export const rigMeshGeneratorSchema = z.object({
@@ -100,6 +101,14 @@ export const rigSolverSchema = z.object({
     weights: z.literal('uniform'),
     fallback: z.enum(['mls', 'none']),
     inversionPolicy: z.enum(['warn', 'fallback']),
+    /** Optional for rigs written before feature 004; the loader resolves `'auto'`. */
+    influenceRadius: z.union([z.literal('auto'), positiveFiniteNumber]).optional(),
+    /**
+     * Optional ARAP influence mode. Rigs written before this field omit it and
+     * load as the whole-layer default `'layer'`; no format-version bump is
+     * needed.
+     */
+    influence: z.enum(['local', 'layer']).optional(),
   }),
 });
 

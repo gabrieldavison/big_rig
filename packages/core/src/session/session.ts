@@ -14,9 +14,11 @@
  * by earlier snapshots. `snapshot()` deep-clones and freezes, and `restore()`
  * deep-clones the snapshot again, so the live session cannot corrupt history.
  *
- * Any pin or mesh edit invalidates the cached field; the next read re-solves
- * from rest. Poses are never accumulated: a solve always starts from
- * `session.mesh` (the rest mesh) and the pins' `rest`/`position` values.
+ * Any pin or mesh edit invalidates the cached field. Position-only pin changes
+ * keep the prepared ARAP system for interactive drag frames, while mesh, pin-set,
+ * and solver-option changes drop it. Commit solves are never accumulated: they
+ * always start from `session.mesh` (the rest mesh) and the pins'
+ * `rest`/`position` values.
  */
 
 import {
@@ -25,6 +27,7 @@ import {
   type MeshData,
   type MeshOptions,
 } from '../mesh/generate.js';
+import { createTriangleGrid, type TriangleGrid } from '../mesh/pointLocation.js';
 import { serializeRig as serializeRigDocument } from '../rig/serialize.js';
 import type { RigDocument } from '../rig/schema.js';
 import type { SerializeRigOptions } from '../rig/serialize.js';
@@ -40,7 +43,18 @@ import {
   type SolverOptions,
   type SourceMetadata,
 } from '../rig/types.js';
-import { createSolver } from '../solvers/index.js';
+import {
+  applyArapFallback,
+  createSolver,
+  isPosedPin,
+  prepareArap,
+  resolveInfluenceRadius,
+  solveArap,
+  stepArap,
+  type ArapPrepared,
+  type SolveInput,
+  type SolveResult,
+} from '../solvers/index.js';
 import { parseSvg } from '../svg/document.js';
 import type { ParsedSvg } from '../svg/document.js';
 import { exportSvg, type ExportOptions } from '../svg/export.js';
@@ -64,10 +78,41 @@ import {
 } from './field.js';
 import { insertMeshVertex, PinInsertionError } from './pins.js';
 
+/** Relative CG tolerance for one interactive ARAP step. */
+export const INTERACTIVE_CG_TOLERANCE = 1e-3;
+
+/**
+ * Relative CG tolerance for one interactive step when the influence region is
+ * active. The constrained region system is smaller but numerically stiffer at
+ * its frozen boundary; the tighter solve keeps interactive frames on the same
+ * solution branch as the commit instead of stopping at a coarse residual.
+ */
+export const INTERACTIVE_REGION_CG_TOLERANCE = 1e-5;
+
 /** Stable failure codes for a rejected mesh rebuild. */
 export type MeshRebuildErrorCode =
   | 'mesh-generation-failed'
   | 'pin-reinsertion-failed';
+
+/**
+ * Stable per-mesh identity for the prepared-solver key.
+ *
+ * Mesh objects are replaced on every mesh revision, so reference identity is the
+ * cache revision. A WeakMap keeps the key deterministic without serialising the
+ * mesh or retaining old revisions.
+ */
+const meshIdentities = new WeakMap<MeshData, number>();
+let nextMeshIdentity = 1;
+
+function meshIdentity(mesh: MeshData): number {
+  let identity = meshIdentities.get(mesh);
+  if (identity === undefined) {
+    identity = nextMeshIdentity;
+    nextMeshIdentity += 1;
+    meshIdentities.set(mesh, identity);
+  }
+  return identity;
+}
 
 /**
  * Raised when a mesh rebuild cannot be applied safely.
@@ -96,6 +141,12 @@ export interface MeshRebuildResult {
   readonly warnings: readonly Warning[];
 }
 
+/** Options for {@link RigSession.solve}. */
+export interface SolveOptions {
+  /** One warm-started ARAP step for interactive drag frames. Defaults to a full solve. */
+  interactive?: boolean;
+}
+
 /** Public session contract for editor/runtime consumers. */
 export interface RigSession {
   /** Parsed source document; the session never mutates it. */
@@ -104,6 +155,8 @@ export interface RigSession {
   readonly mesh: MeshData;
   readonly pins: readonly Pin[];
   readonly solver: Readonly<ResolvedSolverOptions>;
+  /** Resolved influence radius in viewBox units for the current mesh and solver options. */
+  readonly influenceRadius: number;
   readonly poses: readonly Pose[];
   readonly warnings: readonly Warning[];
 
@@ -132,10 +185,14 @@ export interface RigSession {
   restore(snapshot: SessionSnapshot): void;
 
   /**
-   * Run the configured solver (task 10 registry, with its documented ARAP → MLS
-   * fallback) from the immutable rest mesh and cache/return the field.
+   * Run the configured solver (with its documented ARAP → MLS fallback) and
+   * cache/return the field.
+   *
+   * A normal call performs a full solve from the immutable rest mesh. With
+   * `interactive: true`, ARAP performs exactly one warm-started prepared step
+   * for drag frames; MLS keeps its existing registry path.
    */
-  solve(): DeformationField;
+  solve(options?: SolveOptions): DeformationField;
   /** The current deformation field; solves on demand when the cached one is stale. */
   getDeformationField(): DeformationField;
   /** True when the current pose leaves every rest vertex exactly unchanged. */
@@ -270,6 +327,14 @@ class RigSessionImpl implements RigSession {
   private _warnings: readonly Warning[];
   /** Cached field for the current mesh/pins; `null` means "solve on demand". */
   private _field: DeformationField | null;
+  /** Prepared ARAP system for the current mesh/options/pin set. */
+  private _prepared: ArapPrepared | null;
+  /** Deterministic key for `_prepared`; pin positions are deliberately excluded. */
+  private _preparedKey: string | null;
+  /** Previous solved positions used to warm-start interactive steps. */
+  private _lastPositions: Float64Array | null;
+  /** Rest-mesh point-location grid reused across fields for one mesh revision. */
+  private _restGrid: { mesh: MeshData; grid: TriangleGrid } | null;
   /** Construction-time outside-mesh behavior; not part of rig state. */
   private readonly _outside: OutsideFallback;
 
@@ -295,6 +360,10 @@ class RigSessionImpl implements RigSession {
     this._poses = deepFreeze(state.poses.map(clonePose));
     this._warnings = deepFreeze(state.warnings.map(cloneWarning));
     this._field = null;
+    this._prepared = null;
+    this._preparedKey = null;
+    this._lastPositions = null;
+    this._restGrid = null;
     this._outside = state.outside;
   }
 
@@ -312,6 +381,10 @@ class RigSessionImpl implements RigSession {
 
   get solver(): Readonly<ResolvedSolverOptions> {
     return this._solver;
+  }
+
+  get influenceRadius(): number {
+    return resolveInfluenceRadius(this._solver, this._mesh);
   }
 
   get poses(): readonly Pose[] {
@@ -362,7 +435,8 @@ class RigSessionImpl implements RigSession {
 
     this._mesh = deepFreeze(insertion.mesh);
     this._pins = deepFreeze([...this._pins, pin]);
-    this.invalidateField();
+    this._restGrid = null;
+    this.invalidateSolveState();
     return this._pins[this._pins.length - 1]!;
   }
 
@@ -383,14 +457,14 @@ class RigSessionImpl implements RigSession {
       strength: patch.strength ?? pin.strength,
     };
     this._pins = deepFreeze(this.replacePin(index, updated));
-    this.invalidateField();
+    this.invalidateSolveState();
   }
 
   deletePin(id: string): void {
     const index = this.pinIndex(id);
     const next = this._pins.filter((_, pinIndex) => pinIndex !== index);
     this._pins = deepFreeze(next.map(clonePin));
-    this.invalidateField();
+    this.invalidateSolveState();
   }
 
   setPinFixed(id: string, fixed: boolean): void {
@@ -403,7 +477,7 @@ class RigSessionImpl implements RigSession {
       fixed,
     };
     this._pins = deepFreeze(this.replacePin(index, updated));
-    this.invalidateField();
+    this.invalidateSolveState();
   }
 
   setPinPosition(id: string, x: number, y: number): void {
@@ -426,12 +500,20 @@ class RigSessionImpl implements RigSession {
       rest: { ...pin.rest },
       position: { x, y },
     };
+    const posednessChanged = isPosedPin(pin) !== isPosedPin(updated);
     this._pins = deepFreeze(this.replacePin(index, updated));
-    this.invalidateField();
+    if (posednessChanged) {
+      // The region owner set changed; force exactly one re-prepare on the next
+      // interactive step instead of reusing a system built for the old set.
+      this.invalidatePrepared();
+    }
+    this.clearWarmStartWhenAtRest();
+    this.invalidateFieldOnly();
   }
 
   setPins(positions: Readonly<Record<string, readonly [number, number]>>): void {
     const knownIds = new Set(this._pins.map((pin) => pin.id));
+    const posedBefore = new Map(this._pins.map((pin) => [pin.id, isPosedPin(pin)]));
     const newWarnings: Warning[] = [];
 
     const nextPins = this._pins.map((pin): Pin => {
@@ -466,8 +548,13 @@ class RigSessionImpl implements RigSession {
       });
     }
 
+    const posednessChanged = nextPins.some(
+      (pin) => posedBefore.get(pin.id) !== isPosedPin(pin),
+    );
     this._pins = deepFreeze(nextPins);
-    this.invalidateField();
+    if (posednessChanged) this.invalidatePrepared();
+    this.clearWarmStartWhenAtRest();
+    this.invalidateFieldOnly();
     if (newWarnings.length > 0) {
       this._warnings = deepFreeze([
         ...this._warnings,
@@ -483,7 +570,8 @@ class RigSessionImpl implements RigSession {
       position: { ...pin.rest },
     }));
     this._pins = deepFreeze(reset);
-    this.invalidateField();
+    this.clearWarmStartWhenAtRest();
+    this.invalidateFieldOnly();
   }
 
   rebuildMesh(options: MeshOptions = {}): MeshRebuildResult {
@@ -528,7 +616,8 @@ class RigSessionImpl implements RigSession {
     this._mesh = deepFreeze(workingMesh);
     this._pins = deepFreeze(nextPins.map(clonePin));
     this._warnings = deepFreeze(mergeWarnings(generated.warnings));
-    this.invalidateField();
+    this._restGrid = null;
+    this.invalidateSolveState();
 
     return {
       mesh: this._mesh,
@@ -540,7 +629,7 @@ class RigSessionImpl implements RigSession {
   setSolverOptions(options: Partial<SolverOptions>): void {
     const resolved = resolveSolverOptions({ ...this._solver, ...options });
     this._solver = deepFreeze(resolved);
-    this.invalidateField();
+    this.invalidateSolveState();
   }
 
   snapshot(): SessionSnapshot {
@@ -562,28 +651,54 @@ class RigSessionImpl implements RigSession {
     this._solver = restored.solver;
     this._poses = restored.poses ?? [];
     this._warnings = restored.warnings;
-    this.invalidateField();
+    this._restGrid = null;
+    this.invalidateSolveState();
   }
 
   get isIdentity(): boolean {
     return this.getDeformationField().isIdentity;
   }
 
-  solve(): DeformationField {
-    const registry = createSolver(this._solver.type, this._solver);
-    const result = registry.solveWithFallback({
+  solve(options: SolveOptions = {}): DeformationField {
+    // Interactive is only an acceleration: when no pin is posed, use the full
+    // rest solve so the result class (including exact identity) is preserved.
+    const interactive = options.interactive === true && this.hasPosedPins();
+    const input: SolveInput = {
       restMesh: this._mesh,
       pins: this._pins,
       options: this._solver,
-    });
+    };
 
-    if (result.warnings.length > 0) {
+    let result: SolveResult;
+    if (this._solver.type === 'arap') {
+      if (interactive) {
+        const prepared = this.ensurePrepared();
+        result = stepArap(prepared, this._pins, this._solver, {
+          previous: this._lastPositions ?? undefined,
+          cgTolerance: prepared.region.active
+            ? INTERACTIVE_REGION_CG_TOLERANCE
+            : INTERACTIVE_CG_TOLERANCE,
+        });
+      } else {
+        result = solveArap(input);
+      }
+      result = applyArapFallback(input, result, this._solver);
+    } else {
+      // MLS keeps the existing registry path and never builds a prepared ARAP
+      // system. `interactive` only suppresses per-frame warning growth.
+      const registry = createSolver(this._solver.type, this._solver);
+      result = registry.solveWithFallback(input);
+    }
+
+    if (!interactive && result.warnings.length > 0) {
       this._warnings = deepFreeze(mergeWarnings(this._warnings, result.warnings));
     }
 
+    this._lastPositions = result.positions;
     this._field = createDeformationField(this._mesh, result.positions, {
       outside: this._outside,
       mlsPins: this._pins,
+      restGrid: this.getRestGrid(),
     });
     return this._field;
   }
@@ -634,9 +749,11 @@ class RigSessionImpl implements RigSession {
     // nothing to append.
     const appendCount = this._mesh.vertices.length - previousVertexCount;
     if (appendCount === 0) {
+      this._lastPositions = previousPositions;
       this._field = createDeformationField(this._mesh, previousPositions, {
         outside: this._outside,
         mlsPins: this._pins,
+        restGrid: this.getRestGrid(),
       });
       return inserted;
     }
@@ -646,16 +763,18 @@ class RigSessionImpl implements RigSession {
       extended.set(previousPositions);
       extended[previousPositions.length] = appended.x;
       extended[previousPositions.length + 1] = appended.y;
+      this._lastPositions = extended;
       this._field = createDeformationField(this._mesh, extended, {
         outside: this._outside,
         mlsPins: this._pins,
+        restGrid: this.getRestGrid(),
       });
       return inserted;
     }
 
     // Unexpected topology change: leave the field stale so the next read solves
     // from rest rather than reusing positions for a different vertex count.
-    this.invalidateField();
+    this.invalidateSolveState();
     return inserted;
   }
 
@@ -683,8 +802,63 @@ class RigSessionImpl implements RigSession {
     this._warnings = deepFreeze([...this._warnings, cloneWarning(warning)]);
   }
 
-  private invalidateField(): void {
+  private hasPosedPins(): boolean {
+    return this._pins.some((pin) => isPosedPin(pin));
+  }
+
+  private preparedKey(): string {
+    const pins = this._pins
+      .map(
+        (pin) =>
+          `${pin.meshVertex}:${pin.fixed ? 1 : 0}:${pin.strength}:${isPosedPin(pin) ? 1 : 0}`,
+      )
+      .join(';');
+    return `mesh:${meshIdentity(this._mesh)}|options:${JSON.stringify(this._solver)}|pins:${pins}`;
+  }
+
+  private ensurePrepared(): ArapPrepared {
+    const key = this.preparedKey();
+    if (this._prepared === null || this._preparedKey !== key) {
+      this._prepared = prepareArap(this._mesh, this._pins, this._solver);
+      this._preparedKey = key;
+    }
+    return this._prepared;
+  }
+
+  private getRestGrid(): TriangleGrid {
+    if (this._restGrid === null || this._restGrid.mesh !== this._mesh) {
+      this._restGrid = {
+        mesh: this._mesh,
+        grid: createTriangleGrid(this._mesh),
+      };
+    }
+    return this._restGrid.grid;
+  }
+
+  private invalidateFieldOnly(): void {
     this._field = null;
+  }
+
+  /**
+   * Drop a warm start that belongs to a previous pose once no pin remains
+   * posed. Without this, reset → re-pose would feed the old solved positions
+   * into the first interactive frame as a stale warm start.
+   */
+  private clearWarmStartWhenAtRest(): void {
+    if (!this.hasPosedPins()) this._lastPositions = null;
+  }
+
+  /** Drop only the prepared region/system, keeping the warm-start positions. */
+  private invalidatePrepared(): void {
+    this._prepared = null;
+    this._preparedKey = null;
+  }
+
+  private invalidateSolveState(): void {
+    this._field = null;
+    this._prepared = null;
+    this._preparedKey = null;
+    this._lastPositions = null;
   }
 }
 

@@ -15,14 +15,15 @@
   "mesh": {
     "generator": {
       "name": "silhouette-cdt",
-      "version": 1,
+      "version": 2,
       "options": {
         "rasterResolution": 2048,
         "dilation": 0.5,
         "simplifyTolerance": 0.08,
         "targetEdgeLength": 1,
         "minHoleArea": 0.02,
-        "maxComponents": 128
+        "maxComponents": 128,
+        "cage": "ink"
       }
     },
     "vertices": [
@@ -16407,7 +16408,9 @@
       "tolerance": 0.000001,
       "weights": "uniform",
       "fallback": "mls",
-      "inversionPolicy": "fallback"
+      "inversionPolicy": "warn",
+      "influenceRadius": "auto",
+      "influence": "local"
     }
   },
   "meta": {

@@ -373,6 +373,12 @@ interface HistoryEntry {
 }
 
 interface PendingTransaction {
+  /**
+   * What the transaction coalesces. Only a `'pose'` drag feeds the interactive
+   * solver path: a strength edit changes the solver input (pin strengths), so it
+   * must run the full solve on every frame.
+   */
+  readonly kind: 'pose' | 'strength';
   readonly entry: HistoryEntry;
   changed: boolean;
 }
@@ -494,10 +500,14 @@ export function createEditorStore(
     if (entry !== null) pushEntry(entry);
   };
 
-  const beginTransaction = (selectedPinId?: string | null): boolean => {
+  const beginTransaction = (
+    kind: PendingTransaction['kind'],
+    selectedPinId?: string | null,
+  ): boolean => {
     const rig = state.rig;
     if (rig === null || transaction !== null) return false;
     transaction = {
+      kind,
       entry: {
         snapshot: rig.session.snapshot(),
         selectedPinId:
@@ -533,10 +543,17 @@ export function createEditorStore(
   }
 
   /**
-   * Solve once and regenerate all preview paths. `session.solve()` always starts
-   * from the immutable rest mesh; no deformed positions are fed back.
+   * Solve once and regenerate all preview paths.
+   *
+   * Only a pointer **pose** drag asks the session for the interactive path: one
+   * warm-started ARAP step against the prepared system, so a drag frame stays
+   * cheap. Strength-edit transactions change the solver input (pin strengths)
+   * and therefore re-solve fully, as does every other call site (pointer-up via
+   * `flushPreviewNow`, import, load, history, reset, mesh/solver changes), so the
+   * committed pose is always the converged one.
    */
   const renderPose = (rig: RigEditorState): RenderedPose => {
+    const interactive = transaction?.kind === 'pose';
     if (!pinPoseChanged(rig.session.pins)) {
       return {
         field: null,
@@ -550,7 +567,7 @@ export function createEditorStore(
 
     try {
       const solveStart = now();
-      const field = rig.session.solve();
+      const field = rig.session.solve({ interactive });
       const solveMs = now() - solveStart;
 
       const previewStart = now();
@@ -1164,7 +1181,7 @@ export function createEditorStore(
       if (!rig.session.pins.some((pin) => pin.id === id)) return;
       // Pointer-down already set the selection. Capture the current primary so
       // dragging a secondary pin cannot silently re-primary the group.
-      beginTransaction();
+      beginTransaction('pose');
     },
 
     endPinDrag() {
@@ -1198,7 +1215,9 @@ export function createEditorStore(
     beginPinStrengthEdit(id) {
       const rig = selectPinInState(id);
       if (rig === null) return;
-      beginTransaction(id);
+      // A strength edit is coalesced into one history entry but is not a pose
+      // drag: each frame changes the solver input, so frames must solve fully.
+      beginTransaction('strength', id);
     },
 
     endPinStrengthEdit() {
@@ -1538,7 +1557,8 @@ export function createEditorStore(
         next.tolerance === current.tolerance &&
         next.weights === current.weights &&
         next.fallback === current.fallback &&
-        next.inversionPolicy === current.inversionPolicy
+        next.inversionPolicy === current.inversionPolicy &&
+        next.influence === current.influence
       ) {
         return;
       }

@@ -1,5 +1,6 @@
 /// <reference types="node" />
 
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 
@@ -14,10 +15,14 @@ import {
   generateMesh,
   meshBounds,
   parseSvg,
+  prepareArap,
   solveArap,
+  stepArap,
   triangleSignedArea,
+  type ArapPrepared,
   type MeshData,
   type Pin,
+  type SolveResult,
   type Vec2,
 } from '../../src/index';
 
@@ -102,6 +107,42 @@ function maxCoordinateError(actual: Float64Array, expected: Float64Array): numbe
     if (error > maximum) maximum = error;
   }
   return maximum;
+}
+
+function hashSolve(result: SolveResult): string {
+  const hash = createHash('sha256');
+  hash.update(
+    Buffer.from(result.positions.buffer, result.positions.byteOffset, result.positions.byteLength),
+  );
+  hash.update(`|${result.iterations}|${result.converged}`);
+  return hash.digest('hex');
+}
+
+function restPositions(mesh: MeshData): Float64Array {
+  const positions = new Float64Array(mesh.vertices.length * 2);
+  for (let index = 0; index < mesh.vertices.length; index += 1) {
+    const vertex = mesh.vertices[index]!;
+    positions[index * 2] = vertex.x;
+    positions[index * 2 + 1] = vertex.y;
+  }
+  return positions;
+}
+
+function preparedSnapshot(prepared: ArapPrepared) {
+  return {
+    edges: prepared.edges.map((edge) => ({ ...edge, triangles: [...edge.triangles] })),
+    degrees: Array.from(prepared.degrees),
+    isHard: Array.from(prepared.isHard),
+    frozenTarget: Array.from(prepared.frozenTarget),
+    freeIndex: Array.from(prepared.freeIndex),
+    freeVertices: [...prepared.freeVertices],
+    matrix: {
+      size: prepared.matrix.size,
+      rowOffsets: Array.from(prepared.matrix.rowOffsets),
+      columnIndices: Array.from(prepared.matrix.columnIndices),
+      values: Array.from(prepared.matrix.values),
+    },
+  };
 }
 
 function maxHardPinError(pins: readonly Pin[], positions: Float64Array): number {
@@ -257,10 +298,10 @@ describe('ARAP constrained deformation', () => {
     expect(result.positions).toHaveLength(mesh.vertices.length * 2);
     expect(allFinite(result.positions)).toBe(true);
     expect(maxHardPinError(pins, result.positions)).toBeLessThan(1e-12);
-    // The default 10-iteration cap is not required to reach the absolute 1e-6
-    // tolerance on a large corner move; it must still report a stable, finite pose.
+    // The default 64-iteration budget plus the region-active tolerance floor
+    // must still report a stable, finite pose on a large corner move.
     expect(result.iterations).toBeGreaterThan(0);
-    expect(result.iterations).toBeLessThanOrEqual(10);
+    expect(result.iterations).toBeLessThanOrEqual(64);
     expect(result.invertedTriangles).toEqual([]);
     expect(maxEdgeStretch(mesh, result.positions)).toBeLessThan(3);
 
@@ -361,6 +402,23 @@ describe('ARAP input validation', () => {
   });
 });
 
+describe('ARAP empty mesh ordering', () => {
+  it('returns the empty result before resolving options', () => {
+    const empty = makeMesh([], []);
+    const result = solveArap({
+      restMesh: empty,
+      pins: [],
+      options: { type: 'arap', maxIterations: 0 },
+    });
+
+    expect(result.positions).toHaveLength(0);
+    expect(result.iterations).toBe(0);
+    expect(result.converged).toBe(true);
+    expect(result.invertedTriangles).toEqual([]);
+    expect(result.warnings.map((warning) => warning.code)).toContain('arap-empty-mesh');
+  });
+});
+
 describe('ARAP inversion detection', () => {
   it('reports a triangle whose signed area changes sign', () => {
     // Swap two vertices of the first triangle; all vertices are hard-constrained
@@ -398,6 +456,207 @@ describe('ARAP inversion detection', () => {
     expect(
       result.warnings.some((warning) => warning.code === 'arap-inverted-triangles'),
     ).toBe(true);
+  });
+});
+
+describe('ARAP prepared solver', () => {
+  it('matches solveArap across the converged prepared steps and the recorded hash', () => {
+    const bbox = fixtureMesh.stats.bbox;
+    const center = {
+      x: (bbox.minX + bbox.maxX) / 2,
+      y: (bbox.minY + bbox.maxY) / 2,
+    };
+    const width = bbox.maxX - bbox.minX;
+    const height = bbox.maxY - bbox.minY;
+    const anchorIndex = nearestVertex(fixtureMesh, center);
+    const leftIndex = nearestVertex(fixtureMesh, {
+      x: center.x - width * 0.15,
+      y: center.y + height * 0.1,
+    });
+    const left = fixtureMesh.vertices[leftIndex]!;
+    const pins = [
+      pinAt(fixtureMesh, 'pin-1', anchorIndex, { fixed: true }),
+      pinAt(fixtureMesh, 'pin-2', leftIndex, {
+        position: { x: left.x + 1.5, y: left.y + 0.75 },
+      }),
+    ];
+    const settings = options({
+      type: 'arap',
+      maxIterations: 10,
+      tolerance: 1e-6,
+      influence: 'local',
+    });
+    const prepared = prepareArap(fixtureMesh, pins, settings);
+    const solved = solveArap({ restMesh: fixtureMesh, pins, options: settings });
+
+    let previous: Float64Array | undefined;
+    let final: SolveResult | undefined;
+    for (let iteration = 1; iteration <= solved.iterations; iteration += 1) {
+      final = stepArap(prepared, pins, settings, previous === undefined ? undefined : { previous });
+      previous = final.positions;
+    }
+
+    expect(final).toBeDefined();
+    const stepped = final!;
+
+    expect(Array.from(stepped.positions)).toEqual(Array.from(solved.positions));
+    expect(stepped.iterations).toBe(1);
+    // The region-active tolerance floor reaches convergence inside the explicit
+    // 10-iteration cap (recorded at 5 steps on this fixture).
+    expect(solved.iterations).toBe(5);
+    expect(solved.converged).toBe(true);
+    expect(stepped.converged).toBe(solved.converged);
+    expect(stepped.invertedTriangles).toEqual(solved.invertedTriangles);
+    expect(hashSolve(solved)).toBe(
+      // Feature 004 task 03 restricts the solve to the posed pin's region, so
+      // the prepared and full paths still agree bit-for-bit with a new hash.
+      // Follow-up 03/05: the region-active tolerance floor and default 64 budget
+      // move the converged result; the hash was re-recorded after the change.
+      'c359de740152096f5194bafd03d6ccfea35b04bedef7d08f1d88157ef06904ce',
+    );
+    expect(prepared.region.active).toBe(true);
+  });
+
+  it('reuses a prepared system without mutating it', () => {
+    const mesh = gridMesh(4, 3);
+    const last = mesh.vertices.length - 1;
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { fixed: true }),
+      pinAt(mesh, 'pin-2', last, { position: { x: 5.5, y: 4.25 } }),
+    ];
+    const settings = options({ type: 'arap' });
+    const prepared = prepareArap(mesh, pins, settings);
+    const before = preparedSnapshot(prepared);
+
+    const first = stepArap(prepared, pins, settings);
+    const second = stepArap(prepared, pins, settings);
+
+    expect(Array.from(second.positions)).toEqual(Array.from(first.positions));
+    expect(preparedSnapshot(prepared)).toEqual(before);
+    expect(Object.isFrozen(prepared)).toBe(true);
+    for (const pin of pins) {
+      expect(prepared.frozenTarget[pin.meshVertex * 2]).toBe(0);
+      expect(prepared.frozenTarget[pin.meshVertex * 2 + 1]).toBe(0);
+    }
+  });
+
+  it('moves less from a solved warm start than from rest in one step', () => {
+    const mesh = gridMesh(6, 6);
+    const last = mesh.vertices.length - 1;
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { fixed: true }),
+      pinAt(mesh, 'pin-2', last, { position: { x: 8.5, y: 7.5 } }),
+    ];
+    const settings = options({ type: 'arap', maxIterations: 10 });
+    const solved = solveArap({ restMesh: mesh, pins, options: settings });
+    const prepared = prepareArap(mesh, pins, settings);
+
+    const warm = stepArap(prepared, pins, settings, { previous: solved.positions });
+    const cold = stepArap(prepared, pins, settings);
+
+    const warmMove = maxCoordinateError(warm.positions, solved.positions);
+    const coldMove = maxCoordinateError(cold.positions, restPositions(mesh));
+
+    expect(allFinite(warm.positions)).toBe(true);
+    expect(warmMove).toBeLessThan(coldMove);
+  });
+
+  it('rejects a pin set that differs from the prepared system', () => {
+    const mesh = gridMesh(4, 3);
+    const last = mesh.vertices.length - 1;
+    const first = pinAt(mesh, 'pin-1', 0, { fixed: true });
+    const second = pinAt(mesh, 'pin-2', last, { position: { x: 5.5, y: 4.25 } });
+    const basePins = [first, second];
+    const settings = options({ type: 'arap' });
+    const prepared = prepareArap(mesh, basePins, settings);
+
+    expect(() =>
+      stepArap(
+        prepared,
+        [...basePins, pinAt(mesh, 'pin-3', 1)],
+        settings,
+      ),
+    ).toThrow(RangeError);
+    expect(() => stepArap(prepared, [first], settings)).toThrow(RangeError);
+    expect(() =>
+      stepArap(prepared, [first, { ...second, strength: 0.5 }], settings),
+    ).toThrow(RangeError);
+    expect(() =>
+      stepArap(prepared, [{ ...first, fixed: false }, second], settings),
+    ).toThrow(RangeError);
+    expect(() =>
+      stepArap(prepared, [first, { ...second, strength: 0.5 }], settings),
+    ).toThrow(/Rebuild with prepareArap/);
+
+    const moved = stepArap(
+      prepared,
+      [first, { ...second, position: { x: 6, y: 4.5 } }],
+      settings,
+    );
+    expect(moved.iterations).toBe(1);
+    expect(allFinite(moved.positions)).toBe(true);
+  });
+
+  it('reports inversion and finiteness exactly as solveArap does on a hostile pose', () => {
+    const pins = [
+      pinAt(square, 'pin-1', 0, { fixed: true }),
+      pinAt(square, 'pin-2', 1, { position: { x: 0, y: 1 } }),
+      pinAt(square, 'pin-3', 2, { position: { x: 1, y: 0 } }),
+      pinAt(square, 'pin-4', 3, { fixed: true }),
+    ];
+    const settings = options({ type: 'arap' });
+    const prepared = prepareArap(square, pins, settings);
+    const stepped = stepArap(prepared, pins, settings);
+    const solved = solveArap({ restMesh: square, pins, options: settings });
+
+    expect(allFinite(stepped.positions)).toBe(true);
+    expect(stepped.invertedTriangles).toEqual(solved.invertedTriangles);
+    expect(stepped.warnings.map((warning) => warning.code)).toEqual(
+      solved.warnings.map((warning) => warning.code),
+    );
+  });
+
+  it('keeps a detached component with no pins at rest', () => {
+    const mesh = makeMesh(
+      [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 1, y: 1 },
+        { x: 0, y: 1 },
+        { x: 10, y: 0 },
+        { x: 11, y: 0 },
+        { x: 11, y: 1 },
+        { x: 10, y: 1 },
+      ],
+      [
+        [0, 1, 2],
+        [0, 2, 3],
+        [4, 5, 6],
+        [4, 6, 7],
+      ],
+    );
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { fixed: true }),
+      pinAt(mesh, 'pin-2', 2, { position: { x: 1.5, y: 1.5 } }),
+    ];
+    // Keep the detached component outside the influence radius so it stays at
+    // rest, as in the pre-region component-freezing behaviour.
+    const settings = options({ type: 'arap', influenceRadius: 1, influence: 'local' });
+    const prepared = prepareArap(mesh, pins, settings);
+
+    expect(prepared.freeIndex[4]).toBe(-1);
+    expect(prepared.frozenTarget[4 * 2]).toBe(10);
+    expect(prepared.frozenTarget[4 * 2 + 1]).toBe(0);
+
+    const stepped = stepArap(prepared, pins, settings);
+    const solved = solveArap({ restMesh: mesh, pins, options: settings });
+    for (let vertex = 4; vertex < mesh.vertices.length; vertex += 1) {
+      const rest = mesh.vertices[vertex]!;
+      expect(stepped.positions[vertex * 2]).toBe(rest.x);
+      expect(stepped.positions[vertex * 2 + 1]).toBe(rest.y);
+      expect(solved.positions[vertex * 2]).toBe(rest.x);
+      expect(solved.positions[vertex * 2 + 1]).toBe(rest.y);
+    }
   });
 });
 

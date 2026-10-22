@@ -308,12 +308,14 @@ describe('pin IDs and solver options', () => {
 
   it('defines the v1 solver option shape once with plan defaults', () => {
     expect(DEFAULT_SOLVER_OPTIONS).toEqual({
-      type: 'mls',
-      maxIterations: 10,
+      type: 'arap',
+      maxIterations: 64,
       tolerance: 1e-6,
       weights: 'uniform',
       fallback: 'mls',
-      inversionPolicy: 'fallback',
+      inversionPolicy: 'warn',
+      influenceRadius: 'auto',
+      influence: 'layer',
     });
     expect(resolveSolverOptions()).toEqual({ ...DEFAULT_SOLVER_OPTIONS });
     expect(resolveSolverOptions({ type: 'arap' })).toEqual({

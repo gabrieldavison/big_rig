@@ -1,5 +1,6 @@
 /// <reference types="node" />
 
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 
@@ -147,13 +148,26 @@ function meshForSvg(svg: string, options = {}): MeshData {
 const fixtureText = readFixture();
 const fixtureParsed = parseSvg(fixtureText);
 
+/** Pre-change default (`cage: 'ink'`, target edge 1.0) fixture output. */
+const INK_FIXTURE_HASH =
+  '3932f5f9dd5bea2e5e8b9a72d6f352ecafa8dd154e2639f63851318a4fa67a24';
+
+function meshHash(mesh: MeshData): string {
+  return createHash('sha256')
+    .update(JSON.stringify(mesh.vertices) + JSON.stringify(mesh.triangles))
+    .digest('hex');
+}
+
 const fixtureStart = performance.now();
 const fixtureMesh = generateMesh(fixtureParsed);
 const fixtureGenerationMilliseconds = performance.now() - fixtureStart;
+const fixtureInkMesh = generateMesh(fixtureParsed, { cage: 'ink' });
 
 const fixturePipeline = pipelineMaskAndHoles(fixtureParsed);
 const fixtureQuality = analyzeMeshQuality(fixtureMesh.vertices, fixtureMesh.triangles);
+const fixtureInkQuality = analyzeMeshQuality(fixtureInkMesh.vertices, fixtureInkMesh.triangles);
 const fixtureValidation = validateMesh(fixtureMesh.vertices, fixtureMesh.triangles);
+const fixtureInkValidation = validateMesh(fixtureInkMesh.vertices, fixtureInkMesh.triangles);
 
 const rectangleSvg =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 8">' +
@@ -167,19 +181,35 @@ const exactingOptions = {
   simplifyTolerance: 0,
   targetEdgeLength: 1,
   minHoleArea: 0.02,
+  cage: 'ink' as const,
 };
 
 describe('mesh options and metadata', () => {
-  it('uses the plan defaults exactly', () => {
+  it('uses the outer cage defaults exactly', () => {
     expect(DEFAULT_MESH_OPTIONS).toEqual({
       rasterResolution: 2048,
       dilation: 0.5,
       simplifyTolerance: 0.08,
-      targetEdgeLength: 1,
+      targetEdgeLength: 3,
       minHoleArea: 0.02,
       maxComponents: 128,
+      cage: 'outer',
     });
     expect(resolveMeshOptions()).toEqual({ ...DEFAULT_MESH_OPTIONS });
+    expect(resolveMeshOptions({})).toEqual({ ...DEFAULT_MESH_OPTIONS });
+  });
+
+  it('resolves per-mode density and honors explicit overrides', () => {
+    expect(resolveMeshOptions({ cage: 'ink' })).toEqual({
+      ...DEFAULT_MESH_OPTIONS,
+      cage: 'ink',
+      targetEdgeLength: 1,
+    });
+    expect(resolveMeshOptions({ cage: 'outer' })).toEqual({ ...DEFAULT_MESH_OPTIONS });
+    expect(resolveMeshOptions({ cage: 'outer', targetEdgeLength: 1 })).toEqual({
+      ...DEFAULT_MESH_OPTIONS,
+      targetEdgeLength: 1,
+    });
     expect(
       resolveMeshOptions({
         rasterResolution: 1024,
@@ -188,6 +218,7 @@ describe('mesh options and metadata', () => {
         targetEdgeLength: 2,
         minHoleArea: 0.05,
         maxComponents: 4,
+        cage: 'ink',
       }),
     ).toEqual({
       rasterResolution: 1024,
@@ -196,21 +227,36 @@ describe('mesh options and metadata', () => {
       targetEdgeLength: 2,
       minHoleArea: 0.05,
       maxComponents: 4,
+      cage: 'ink',
     });
+  });
+
+  it('keeps the legacy ink cage byte-identical to the pre-change hash', () => {
+    expect(resolveMeshOptions({ cage: 'ink' }).targetEdgeLength).toBe(1);
+    expect(meshHash(fixtureInkMesh)).toBe(INK_FIXTURE_HASH);
+    expect(fixtureInkMesh.stats.vertexCount).toBe(1371);
+    expect(fixtureInkMesh.stats.triangleCount).toBe(2142);
   });
 
   it('records resolved generator options on the mesh', () => {
     expect(fixtureMesh.generator.name).toBe('silhouette-cdt');
-    expect(fixtureMesh.generator.version).toBe(1);
+    expect(fixtureMesh.generator.version).toBe(2);
     expect(fixtureMesh.generator.options).toEqual({ ...DEFAULT_MESH_OPTIONS });
     expect(fixtureMesh.stats.vertexCount).toBe(fixtureMesh.vertices.length);
     expect(fixtureMesh.stats.triangleCount).toBe(fixtureMesh.triangles.length);
+
+    expect(fixtureInkMesh.generator.version).toBe(2);
+    expect(fixtureInkMesh.generator.options.cage).toBe('ink');
+    expect(fixtureInkMesh.generator.options.targetEdgeLength).toBe(1);
   });
 
   it('rejects invalid option values', () => {
     expect(() => resolveMeshOptions({ targetEdgeLength: 0 })).toThrow(RangeError);
     expect(() => resolveMeshOptions({ dilation: -1 })).toThrow(RangeError);
     expect(() => resolveMeshOptions({ maxComponents: 0 })).toThrow(RangeError);
+    expect(() =>
+      resolveMeshOptions({ cage: 'holes' as unknown as 'ink' }),
+    ).toThrow(RangeError);
   });
 });
 
@@ -266,41 +312,58 @@ describe('simple polygon meshes', () => {
   });
 });
 
-describe('ink-gesture fixture mesh', () => {
-  it('generates a finite, valid mesh with plausible counts', () => {
+describe('ink-gesture fixture meshes', () => {
+  it('generates finite, valid outer and ink meshes with plausible per-mode counts', () => {
     expect(fixtureValidation.valid).toBe(true);
+    expect(fixtureInkValidation.valid).toBe(true);
+
+    // Measured outer cage: 357 vertices / 455 triangles, one component.
     expect(fixtureMesh.stats.components).toBe(1);
-    expect(fixtureMesh.stats.vertexCount).toBeGreaterThan(400);
-    expect(fixtureMesh.stats.vertexCount).toBeLessThan(5000);
-    expect(fixtureMesh.stats.triangleCount).toBeGreaterThan(500);
-    expect(fixtureMesh.stats.triangleCount).toBeLessThan(5000);
+    expect(fixtureMesh.stats.vertexCount).toBeGreaterThan(100);
+    expect(fixtureMesh.stats.vertexCount).toBeLessThan(1000);
+    expect(fixtureMesh.stats.triangleCount).toBeGreaterThan(100);
+    expect(fixtureMesh.stats.triangleCount).toBeLessThan(1500);
+
+    // Ink cage keeps the legacy density and count.
+    expect(fixtureInkMesh.stats.components).toBe(1);
+    expect(fixtureInkMesh.stats.vertexCount).toBeGreaterThan(400);
+    expect(fixtureInkMesh.stats.vertexCount).toBeLessThan(5000);
+    expect(fixtureInkMesh.stats.triangleCount).toBeGreaterThan(500);
+    expect(fixtureInkMesh.stats.triangleCount).toBeLessThan(5000);
     expect(fixtureMesh.warnings).toHaveLength(0);
+    expect(fixtureInkMesh.warnings).toHaveLength(0);
 
     // AABB covers the fixture viewBox with the 0.5-unit dilation margin.
     const viewBox = fixtureParsed.viewBox;
     if (viewBox === null) throw new Error('Fixture must have a viewBox.');
-    expect(fixtureMesh.stats.bbox.minX).toBeLessThan(viewBox.x + 2);
-    expect(fixtureMesh.stats.bbox.maxX).toBeGreaterThan(viewBox.x + viewBox.width - 2);
-    expect(fixtureMesh.stats.bbox.minY).toBeLessThan(viewBox.y + 2);
-    expect(fixtureMesh.stats.bbox.maxY).toBeGreaterThan(viewBox.y + viewBox.height - 2);
+    for (const mesh of [fixtureMesh, fixtureInkMesh]) {
+      expect(mesh.stats.bbox.minX).toBeLessThan(viewBox.x + 2);
+      expect(mesh.stats.bbox.maxX).toBeGreaterThan(viewBox.x + viewBox.width - 2);
+      expect(mesh.stats.bbox.minY).toBeLessThan(viewBox.y + 2);
+      expect(mesh.stats.bbox.maxY).toBeGreaterThan(viewBox.y + viewBox.height - 2);
+    }
   });
 
-  it('has no degenerate or inverted triangles', () => {
-    expect(fixtureQuality.degenerateTriangleCount).toBe(0);
-    expect(fixtureQuality.duplicateVertexCount).toBe(0);
-    expect(fixtureQuality.duplicateTriangleCount).toBe(0);
-    expect(fixtureQuality.minTriangleArea).toBeGreaterThan(0);
-    expect(fixtureQuality.minAngleDegrees).toBeGreaterThan(0.1);
+  it('has no degenerate or inverted triangles in either mode', () => {
+    for (const quality of [fixtureQuality, fixtureInkQuality]) {
+      expect(quality.degenerateTriangleCount).toBe(0);
+      expect(quality.duplicateVertexCount).toBe(0);
+      expect(quality.duplicateTriangleCount).toBe(0);
+      expect(quality.minTriangleArea).toBeGreaterThan(0);
+      expect(quality.minAngleDegrees).toBeGreaterThan(0.1);
+    }
 
-    for (const [ia, ib, ic] of fixtureMesh.triangles) {
-      const a = fixtureMesh.vertices[ia];
-      const b = fixtureMesh.vertices[ib];
-      const c = fixtureMesh.vertices[ic];
-      if (a === undefined || b === undefined || c === undefined) {
-        throw new Error('Fixture mesh has an invalid triangle index.');
+    for (const mesh of [fixtureMesh, fixtureInkMesh]) {
+      for (const [ia, ib, ic] of mesh.triangles) {
+        const a = mesh.vertices[ia];
+        const b = mesh.vertices[ib];
+        const c = mesh.vertices[ic];
+        if (a === undefined || b === undefined || c === undefined) {
+          throw new Error('Fixture mesh has an invalid triangle index.');
+        }
+        expect(triangleSignedArea(a, b, c)).toBeGreaterThan(0);
+        expect(Number.isFinite(a.x + a.y + b.x + b.y + c.x + c.y)).toBe(true);
       }
-      expect(triangleSignedArea(a, b, c)).toBeGreaterThan(0);
-      expect(Number.isFinite(a.x + a.y + b.x + b.y + c.x + c.y)).toBe(true);
     }
   });
 
@@ -308,18 +371,20 @@ describe('ink-gesture fixture mesh', () => {
     expect(fixturePipeline.holes).toHaveLength(27);
   });
 
-  it('covers points sampled inside the dilated mask', () => {
+  it('covers every point sampled inside the dilated ink mask in both modes', () => {
     const samples = interiorMaskSamples(fixturePipeline.dilated, 600);
     expect(samples.length).toBeGreaterThan(400);
 
-    let covered = 0;
-    for (const sample of samples) {
-      if (isCovered(fixtureMesh, sample)) covered += 1;
+    for (const mesh of [fixtureMesh, fixtureInkMesh]) {
+      let covered = 0;
+      for (const sample of samples) {
+        if (isCovered(mesh, sample)) covered += 1;
+      }
+      expect(covered).toBe(samples.length);
     }
-    expect(covered).toBe(samples.length);
   });
 
-  it('does not cover points inside filtered holes', () => {
+  it('covers filtered hole points in outer mode and excludes them in ink mode', () => {
     expect(fixturePipeline.holes.length).toBeGreaterThan(0);
 
     let checked = 0;
@@ -327,24 +392,28 @@ describe('ink-gesture fixture mesh', () => {
       const sample = insideLoopPoint(hole);
       expect(sample).not.toBeNull();
       if (sample === null) continue;
-      expect(isCovered(fixtureMesh, sample)).toBe(false);
+      expect(isCovered(fixtureMesh, sample)).toBe(true);
+      expect(isCovered(fixtureInkMesh, sample)).toBe(false);
       checked += 1;
     }
     expect(checked).toBe(fixturePipeline.holes.length);
   });
 
-  it('measures generation time at defaults', () => {
+  it('measures generation time at outer defaults', () => {
     expect(fixtureGenerationMilliseconds).toBeLessThan(1000);
   });
 });
 
 describe('determinism', () => {
-  it('produces byte-equivalent vertex and triangle arrays', () => {
-    const repeated = generateMesh(fixtureParsed);
-    expect(JSON.stringify(repeated.vertices)).toBe(JSON.stringify(fixtureMesh.vertices));
-    expect(JSON.stringify(repeated.triangles)).toBe(JSON.stringify(fixtureMesh.triangles));
-    expect(repeated.generator).toEqual(fixtureMesh.generator);
-    expect(repeated.stats).toEqual(fixtureMesh.stats);
+  it('produces byte-equivalent vertex and triangle arrays in both modes', () => {
+    for (const options of [{}, { cage: 'ink' as const }]) {
+      const first = generateMesh(fixtureParsed, options);
+      const repeated = generateMesh(fixtureParsed, options);
+      expect(JSON.stringify(repeated.vertices)).toBe(JSON.stringify(first.vertices));
+      expect(JSON.stringify(repeated.triangles)).toBe(JSON.stringify(first.triangles));
+      expect(repeated.generator).toEqual(first.generator);
+      expect(repeated.stats).toEqual(first.stats);
+    }
   });
 });
 

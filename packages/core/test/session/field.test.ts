@@ -250,6 +250,38 @@ function sessionFrom(mesh: MeshData, options: { solver?: { type: 'arap' | 'mls' 
   });
 }
 
+describe('deformation field rest grid option', () => {
+  it('produces the same fields with an explicit rest grid and with the default grid', () => {
+    const mesh = gridMesh(4, 3);
+    const positions = restPositions(mesh);
+    for (let index = 0; index < positions.length; index += 2) {
+      positions[index] = positions[index]! + Math.sin(index) * 0.5;
+      positions[index + 1] = positions[index + 1]! + Math.cos(index) * 0.5;
+    }
+
+    const defaultField = createDeformationField(mesh, positions);
+    const gridField = createDeformationField(mesh, positions, {
+      restGrid: createTriangleGrid(mesh),
+    });
+    const probes: Vec2[] = [
+      { x: 0.5, y: 0.5 },
+      { x: 2.25, y: 1.75 },
+      { x: 3.5, y: 2.5 },
+      { x: -1, y: -1 },
+      { x: 6, y: 5 },
+    ];
+
+    expect(gridField.isIdentity).toBe(defaultField.isIdentity);
+    expect(transform(gridField, probes)).toEqual(transform(defaultField, probes));
+    for (const probe of probes) {
+      const posed = gridField.transformPoint(probe.x, probe.y);
+      expect(gridField.inverseTransformPoint(posed.x, posed.y)).toEqual(
+        defaultField.inverseTransformPoint(posed.x, posed.y),
+      );
+    }
+  });
+});
+
 describe('deformation field identity and rigid motion', () => {
   it('is an exact identity field for identity positions', () => {
     const mesh = gridMesh(3, 3);
@@ -680,9 +712,9 @@ describe('session deformation field', () => {
     expect(resolved.isIdentity).toBe(false);
   });
 
-  it('returns an exact identity field after reset for the default MLS solver', () => {
+  it('returns an exact identity field after reset for the default ARAP solver', () => {
     const session = sessionFrom(fixtureMesh);
-    expect(session.solver.type).toBe('mls');
+    expect(session.solver.type).toBe('arap');
     const anchor = session.addPin(largestTriangleCentroid(fixtureMesh));
     session.setPinPosition(anchor.id, anchor.position.x + 3, anchor.position.y - 2);
     session.solve();
