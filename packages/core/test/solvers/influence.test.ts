@@ -1,9 +1,9 @@
 /**
  * Influence-radius option and resolution (feature 004 task 02).
  *
- * ARAP consumes the resolved radius for its region and falloff band; MLS stays
- * the global solver and ignores it (deviation D8). These tests cover option
- * validation, mesh-dependent `'auto'` resolution, and the falloff-band helper.
+ * ARAP consumes the resolved radius for its region and falloff band. These tests
+ * cover option validation, mesh-dependent `'auto'` resolution, and the
+ * falloff-band helper.
  *
  * The `'auto'` cases use synthetic meshes that record the real fixture generator
  * densities (outer cage 3.0, ink cage 1.0), because the resolver reads nothing
@@ -63,7 +63,7 @@ const OUTER_FIXTURE_MESH = meshWithTargetEdgeLength(3.0);
 const INK_FIXTURE_MESH = meshWithTargetEdgeLength(1.0);
 
 describe('influence radius constants', () => {
-  it('records the plan §3.2 multiplier, band ratio, and fallback radius', () => {
+  it('records the plan §3.2 multiplier, band ratio, and region radius', () => {
     expect(INFLUENCE_RADIUS_EDGE_MULTIPLIER).toBe(4);
     expect(INFLUENCE_FALLOFF_BAND_RATIO).toBe(0.35);
     expect(DEFAULT_INFLUENCE_RADIUS).toBe(12);
@@ -93,7 +93,6 @@ describe('influence solver option', () => {
   it('defaults to whole-layer and keeps the local opt-in', () => {
     expect(DEFAULT_SOLVER_OPTIONS.influence).toBe('layer');
     expect(resolveSolverOptions({}).influence).toBe('layer');
-    expect(resolveSolverOptions({ type: 'arap' }).influence).toBe('layer');
     expect(resolveSolverOptions({ influence: 'layer' }).influence).toBe('layer');
     expect(resolveSolverOptions({ influence: 'local' }).influence).toBe('local');
   });
@@ -119,9 +118,7 @@ describe('resolveInfluenceRadius', () => {
     const explicit = resolveSolverOptions({ influenceRadius: 7.5 });
     expect(resolveInfluenceRadius(explicit, OUTER_FIXTURE_MESH)).toBe(7.5);
     expect(resolveInfluenceRadius(explicit, INK_FIXTURE_MESH)).toBe(7.5);
-    expect(resolveInfluenceRadius({ type: 'arap', influenceRadius: 7.5 }, OUTER_FIXTURE_MESH)).toBe(
-      7.5,
-    );
+    expect(resolveInfluenceRadius({ influenceRadius: 7.5 }, OUTER_FIXTURE_MESH)).toBe(7.5);
   });
 
   it('falls back to the default radius when the mesh density is unusable', () => {
@@ -139,7 +136,7 @@ describe('resolveInfluenceRadius', () => {
     for (const value of invalid) {
       expect(() =>
         resolveInfluenceRadius(
-          { type: 'arap', influenceRadius: value as SolverOptions['influenceRadius'] },
+          { influenceRadius: value as SolverOptions['influenceRadius'] },
           OUTER_FIXTURE_MESH,
         ),
       ).toThrow(RangeError);

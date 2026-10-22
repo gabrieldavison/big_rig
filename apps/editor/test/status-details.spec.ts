@@ -76,7 +76,7 @@ test('compact status bar exposes the live task state and Details renders every g
   expect(consoleCapture.errors).toEqual([]);
 });
 
-test('Details influence readout is ARAP-only and marks MLS as global', async ({ page }) => {
+test('Details influence readout is ARAP-only', async ({ page }) => {
   await importFixture(page);
   await openDetails(page);
   // Fresh ARAP sessions default to whole-layer mode.
@@ -93,14 +93,6 @@ test('Details influence readout is ARAP-only and marks MLS as global', async ({ 
   await openDetails(page);
   // The local radius remains available as an explicit opt-in.
   await expect(page.getByTestId('details-solver-influence')).toHaveText('12 units (auto)');
-  await closeDetails(page);
-
-  await page.getByTestId('inspector-solver-type').selectOption('mls');
-  await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
-
-  await openDetails(page);
-  // MLS is the global solver and ignores the ARAP influence radius (D8).
-  await expect(page.getByTestId('details-solver-influence')).toHaveText('MLS global');
 });
 
 test('Escape closes Details, restores focus, and does not clear the selected pin', async ({

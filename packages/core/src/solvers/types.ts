@@ -1,10 +1,9 @@
 /**
  * Shared solver contract.
  *
- * Task 09 implements the 2D ARAP solver behind this interface; task 10 adds the
- * MLS solver and the registry/fallback selection. Keeping the input/output
- * shape here lets later tasks depend on the interface without importing a
- * particular solver implementation.
+ * The 2D ARAP solver implements this interface. Keeping the input/output shape
+ * here lets callers depend on the interface without importing a particular
+ * solver implementation.
  *
  * `SolverOptions` is deliberately **not** redefined here. The single owner is
  * `rig/types.ts` (task 08), so the editor, session, rig schema, and every solver
@@ -32,11 +31,11 @@ export interface SolveResult {
   converged: boolean;
   /** Triangle indices whose signed area collapsed or changed sign. */
   invertedTriangles: number[];
-  /** Non-fatal solve diagnostics (linear-solve failure, inversion, non-finite output). */
+  /** Non-fatal solve diagnostics (linear-solve failure, inversion). */
   warnings: Warning[];
 }
 
-/** Common interface for ARAP, MLS, and the registry. */
+/** Common interface for the ARAP solver. */
 export interface Solver {
   solve(input: SolveInput): SolveResult;
 }

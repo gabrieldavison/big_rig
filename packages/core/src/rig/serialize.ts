@@ -197,13 +197,10 @@ export async function serializeRig(
       meshVertex: pin.meshVertex,
     })),
     solver: {
-      type: session.solver.type,
       options: {
         maxIterations: session.solver.maxIterations,
         tolerance: session.solver.tolerance,
         weights: session.solver.weights,
-        fallback: session.solver.fallback,
-        inversionPolicy: session.solver.inversionPolicy,
         influenceRadius: session.solver.influenceRadius,
         influence: session.solver.influence,
       },

@@ -126,18 +126,6 @@ describe('rig schema validation', () => {
         solver: { ...document.solver, options: { ...document.solver.options, maxIterations: 0 } },
       }),
     ).toThrow(/solver\.options\.maxIterations/);
-
-    expect(() =>
-      migrateRig({
-        ...document,
-        solver: { ...document.solver, options: { ...document.solver.options, fallback: 'arap' } },
-      }),
-    ).toThrow(/solver\.options\.fallback/);
-
-    // A document missing `type` must not fall back to a hardcoded solver.
-    expect(() =>
-      migrateRig({ ...document, solver: { options: document.solver.options } }),
-    ).toThrow(/solver\.type/);
   });
 
   it('accepts an optional influenceRadius and rejects invalid values', async () => {

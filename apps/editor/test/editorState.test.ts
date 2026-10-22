@@ -281,18 +281,15 @@ describe('rig cage provenance', () => {
     const loaded = await loadRig({ svg: svgText, rig: rigText });
     expect(loaded.mesh.generator.options.cage).toBe('ink');
     expect(loaded.mesh.generator.options.targetEdgeLength).toBe(1);
-    expect(loaded.solver.type).toBe('mls');
 
     // A default import (generateMesh with no options) records the outer cage and
     // ARAP, and that is exactly what Save Rig writes out.
     const parsed = parseSvg(svgText);
     const imported = createSessionFromParsed(parsed, { mesh: generateMesh(parsed) });
     expect(imported.mesh.generator.options.cage).toBe('outer');
-    expect(imported.solver.type).toBe('arap');
 
     const saved = await serializeRig(imported, { fileName: 'ink-gesture.svg' });
     expect(saved.mesh.generator.options.cage).toBe('outer');
-    expect(saved.solver.type).toBe('arap');
     expect(saved.version).toBe(1);
 
     // A stored rig without a `cage` field (an old rig) resolves to ink on load.

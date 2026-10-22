@@ -295,10 +295,6 @@ function warningKey(warning: Pick<EditorWarning, 'code' | 'message'>): string {
 const SOLVER_WARNING_CODES = new Set([
   'arap-not-converged',
   'arap-inverted-triangles',
-  'arap-non-finite',
-  'solver-fallback-mls',
-  'mls-inverted-triangles',
-  'mls-non-finite',
 ]);
 
 function coalesceSolverWarnings(warnings: readonly Warning[]): Warning[] {
@@ -1545,13 +1541,11 @@ export function createEditorStore(
       const current = rig.session.solver;
       const next = { ...current, ...patch };
       if (
-        next.type === current.type &&
         next.maxIterations === current.maxIterations &&
         next.tolerance === current.tolerance &&
         next.weights === current.weights &&
-        next.fallback === current.fallback &&
-        next.inversionPolicy === current.inversionPolicy &&
-        next.influence === current.influence
+        next.influence === current.influence &&
+        next.influenceRadius === current.influenceRadius
       ) {
         return;
       }
@@ -1570,9 +1564,9 @@ export function createEditorStore(
         const solver = rig.session.solver;
         commitRig(
           applyRenderedPose(rig, rendered),
-          `Solver ${solver.type.toUpperCase()} · ${solver.maxIterations} iteration${
+          `Solver ARAP · ${solver.maxIterations} iteration${
             solver.maxIterations === 1 ? '' : 's'
-          } · fallback ${solver.fallback}.`,
+          }.`,
           true,
         );
       } catch (error) {

@@ -40,6 +40,13 @@ const SOURCE_VIEWBOX = [
   55.97249526977539,
   81.67250747680664,
 ] as const;
+/** The folded ARAP pose extends below the source viewport, so the export grows. */
+const POSED_VIEWBOX = [
+  11.969478988647461,
+  -0.8742710113525392,
+  55.9724952697754,
+  83.13047587389661,
+] as const;
 const EXPECTED_VERTICES = 1377;
 const EXPECTED_TRIANGLES = 2154;
 
@@ -72,10 +79,6 @@ async function buildPosedSession(): Promise<RigSession> {
     svg,
     source: { fileName: 'ink-gesture.svg' },
     mesh: { cage: 'ink' },
-    // The committed old-rig fixture pins the pre-004 `maxIterations: 10` and
-    // the pre-whole-layer `influence: 'local'`; MLS solves directly and ignores
-    // influence, so both values are deterministic provenance only.
-    solver: { type: 'mls', maxIterations: 10, influence: 'local' },
   });
 
   for (const [index, spec] of PINS.entries()) {
@@ -135,14 +138,17 @@ describe('committed example fixtures', () => {
       createdAt: FIXED_TIME,
     });
 
-    // The additive influence options are persisted (`'auto'` radius and the
-    // explicitly pinned legacy `'local'` mode); the committed MLS pose is
-    // unchanged, and the fixture is not silently switched to the new default.
+    // The fixture is generated with the default solver settings, so the saved
+    // options are the whole-layer ARAP defaults.
     expect(document.solver.options.influenceRadius).toBe('auto');
-    expect(document.solver.options.influence).toBe('local');
+    expect(document.solver.options.influence).toBe('layer');
     expect(`${JSON.stringify(document, null, 2)}\n`).toBe(rigText);
     expect(generated.exportSVG()).toBe(posedSvg);
-    expect(generated.warnings).toEqual([]);
+    // The documented pose folds under whole-layer ARAP; this is the intended,
+    // honest result of the example.
+    expect(generated.warnings.map((warning) => warning.code)).toEqual([
+      'arap-inverted-triangles',
+    ]);
     expect(generatedField.isIdentity).toBe(false);
   });
 
@@ -162,15 +168,11 @@ describe('committed example fixtures', () => {
     expect(loaded.mesh.generator.options.dilation).toBe(0.5);
 
     expect(loaded.solver).toEqual({
-      type: 'mls',
-      maxIterations: 10,
+      maxIterations: 64,
       tolerance: 1e-6,
       weights: 'uniform',
-      fallback: 'mls',
-      inversionPolicy: 'warn',
-      // The committed rig persists the additive options as `'auto'`/`'local'`.
       influenceRadius: 'auto',
-      influence: 'local',
+      influence: 'layer',
     });
     // The 1.0-unit ink cage density resolves to a 4-unit influence radius.
     expect(resolveInfluenceRadius(loaded.solver, loaded.mesh)).toBe(4);
@@ -230,10 +232,10 @@ describe('committed example fixtures', () => {
       parsed.paths.reduce((count, record) => count + record.path.subpaths.length, 0),
     ).toBe(112);
     expect(parsed.viewBox).toEqual({
-      x: SOURCE_VIEWBOX[0],
-      y: SOURCE_VIEWBOX[1],
-      width: SOURCE_VIEWBOX[2],
-      height: SOURCE_VIEWBOX[3],
+      x: POSED_VIEWBOX[0],
+      y: POSED_VIEWBOX[1],
+      width: POSED_VIEWBOX[2],
+      height: POSED_VIEWBOX[3],
     });
     for (const record of parsed.paths) {
       expect(record.path.subpaths.length).toBeGreaterThan(0);
@@ -243,7 +245,14 @@ describe('committed example fixtures', () => {
   });
 
   it('matches the editor preview within raster tolerance', () => {
-    const previewSvg = svgWithPreviewPathData(generated.parsed, generatedField);
+    // The export expands its viewport to fit the folded pose, so the preview is
+    // rasterized against the export's root viewport for a 1:1 comparison.
+    const previewSvg = svgWithPreviewPathData(
+      generated.parsed,
+      generatedField,
+      {},
+      parseSvg(posedSvg).root,
+    );
     const preview = rasterizeSvg(previewSvg, { width: 480 });
     const exported = rasterizeSvg(posedSvg, { width: 480 });
 

@@ -21,7 +21,7 @@ export function StatusBar({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const warningCount = state.warnings.length;
   const pinCount = state.rig?.session.pins.length ?? 0;
-  const solverType = state.rig?.session.solver.type ?? null;
+  const hasRig = state.rig !== null;
   const working = state.phase === 'loading' || state.busy !== null;
 
   const closeDetails = useCallback(() => {
@@ -83,9 +83,7 @@ export function StatusBar({
           title="Active solver"
         >
           Solver{' '}
-          <strong data-testid="status-solver-type">
-            {solverType === null ? '—' : solverType.toUpperCase()}
-          </strong>
+          <strong data-testid="status-solver-type">{hasRig ? 'ARAP' : '—'}</strong>
         </span>
         <span
           className="status-bar__item"

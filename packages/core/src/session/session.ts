@@ -3,8 +3,8 @@
  *
  * A session holds the parsed source document, the immutable rest mesh, pins,
  * solver options, optional poses, and warnings. It owns the current deformation
- * field: `solve()` runs the configured solver registry from the immutable rest
- * mesh and returns a field, `getDeformationField()` returns the cached field
+ * field: `solve()` runs the ARAP solver from the immutable rest mesh and returns
+ * a field, `getDeformationField()` returns the cached field
  * (solving on demand), and `addPinAtCurrent()` inverse-maps a posed click back to
  * rest space so a pin can be added while the artwork is posed. Export and rig
  * persistence are thin wrappers over `exportSvg` (task 16) and `serializeRig`
@@ -44,12 +44,10 @@ import {
   type SourceMetadata,
 } from '../rig/types.js';
 import {
-  applyArapFallback,
-  createSolver,
+  arapSolver,
   isPosedPin,
   prepareArap,
   resolveInfluenceRadius,
-  solveArap,
   stepArap,
   type ArapPrepared,
   type SolveInput,
@@ -71,10 +69,7 @@ import {
 } from './immutable.js';
 import {
   createDeformationField,
-  resolveOutsideFallback,
   type DeformationField,
-  type DeformationFieldOptions,
-  type OutsideFallback,
 } from './field.js';
 import { insertMeshVertex, PinInsertionError } from './pins.js';
 
@@ -185,12 +180,11 @@ export interface RigSession {
   restore(snapshot: SessionSnapshot): void;
 
   /**
-   * Run the configured solver (with its documented ARAP → MLS fallback) and
-   * cache/return the field.
+   * Run ARAP and cache/return the field.
    *
    * A normal call performs a full solve from the immutable rest mesh. With
    * `interactive: true`, ARAP performs exactly one warm-started prepared step
-   * for drag frames; MLS keeps its existing registry path.
+   * for drag frames.
    */
   solve(options?: SolveOptions): DeformationField;
   /** The current deformation field; solves on demand when the cached one is stale. */
@@ -239,13 +233,6 @@ export interface SessionInitOptions {
   poses?: readonly Pose[];
   /** Additional warnings to append (for example from a loader). */
   warnings?: readonly Warning[];
-  /**
-   * Construction-time deformation-field behavior. `outside` selects the
-   * outside-mesh fallback (default `'nearest'`); the MLS fallback always uses the
-   * session's own pins, so `mlsPins` is ignored here. This is session
-   * configuration, not rig state: it is not part of snapshots.
-   */
-  field?: DeformationFieldOptions;
 }
 
 /** Options for the async `createSession` convenience factory. */
@@ -335,8 +322,6 @@ class RigSessionImpl implements RigSession {
   private _lastPositions: Float64Array | null;
   /** Rest-mesh point-location grid reused across fields for one mesh revision. */
   private _restGrid: { mesh: MeshData; grid: TriangleGrid } | null;
-  /** Construction-time outside-mesh behavior; not part of rig state. */
-  private readonly _outside: OutsideFallback;
 
   constructor(
     parsed: ParsedSvg,
@@ -348,7 +333,6 @@ class RigSessionImpl implements RigSession {
       solver: Readonly<ResolvedSolverOptions>;
       poses: readonly Pose[];
       warnings: readonly Warning[];
-      outside: OutsideFallback;
     },
   ) {
     this.parsed = parsed;
@@ -364,7 +348,6 @@ class RigSessionImpl implements RigSession {
     this._preparedKey = null;
     this._lastPositions = null;
     this._restGrid = null;
-    this._outside = state.outside;
   }
 
   get source(): SourceMetadata {
@@ -670,24 +653,16 @@ class RigSessionImpl implements RigSession {
     };
 
     let result: SolveResult;
-    if (this._solver.type === 'arap') {
-      if (interactive) {
-        const prepared = this.ensurePrepared();
-        result = stepArap(prepared, this._pins, this._solver, {
-          previous: this._lastPositions ?? undefined,
-          cgTolerance: prepared.region.active
-            ? INTERACTIVE_REGION_CG_TOLERANCE
-            : INTERACTIVE_CG_TOLERANCE,
-        });
-      } else {
-        result = solveArap(input);
-      }
-      result = applyArapFallback(input, result, this._solver);
+    if (interactive) {
+      const prepared = this.ensurePrepared();
+      result = stepArap(prepared, this._pins, this._solver, {
+        previous: this._lastPositions ?? undefined,
+        cgTolerance: prepared.region.active
+          ? INTERACTIVE_REGION_CG_TOLERANCE
+          : INTERACTIVE_CG_TOLERANCE,
+      });
     } else {
-      // MLS keeps the existing registry path and never builds a prepared ARAP
-      // system. `interactive` only suppresses per-frame warning growth.
-      const registry = createSolver(this._solver.type, this._solver);
-      result = registry.solveWithFallback(input);
+      result = arapSolver.solve(input);
     }
 
     if (!interactive && result.warnings.length > 0) {
@@ -696,8 +671,6 @@ class RigSessionImpl implements RigSession {
 
     this._lastPositions = result.positions;
     this._field = createDeformationField(this._mesh, result.positions, {
-      outside: this._outside,
-      mlsPins: this._pins,
       restGrid: this.getRestGrid(),
     });
     return this._field;
@@ -751,8 +724,6 @@ class RigSessionImpl implements RigSession {
     if (appendCount === 0) {
       this._lastPositions = previousPositions;
       this._field = createDeformationField(this._mesh, previousPositions, {
-        outside: this._outside,
-        mlsPins: this._pins,
         restGrid: this.getRestGrid(),
       });
       return inserted;
@@ -765,8 +736,6 @@ class RigSessionImpl implements RigSession {
       extended[previousPositions.length + 1] = appended.y;
       this._lastPositions = extended;
       this._field = createDeformationField(this._mesh, extended, {
-        outside: this._outside,
-        mlsPins: this._pins,
         restGrid: this.getRestGrid(),
       });
       return inserted;
@@ -877,8 +846,6 @@ export function createSessionFromParsed(
   const warnings = mergeWarnings(parsed.warnings, mesh.warnings, options.warnings ?? []);
   const solver = resolveSolverOptions(options.solver ?? DEFAULT_SOLVER_OPTIONS);
 
-  const outside = resolveOutsideFallback(options.field?.outside);
-
   return new RigSessionImpl(parsed, {
     source: sourceFromParsed(parsed, options.source),
     mesh,
@@ -887,7 +854,6 @@ export function createSessionFromParsed(
     solver,
     poses: options.poses ?? [],
     warnings,
-    outside,
   });
 }
 

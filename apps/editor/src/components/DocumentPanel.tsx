@@ -409,24 +409,6 @@ export function DocumentPanel({
             <p className="panel__hint">No rig yet.</p>
           ) : (
             <>
-              <label className="field-row" htmlFor="inspector-solver-type">
-                <span className="field-row__label">Type</span>
-                <select
-                  id="inspector-solver-type"
-                  className="select-input"
-                  value={solver.type}
-                  onChange={(event) =>
-                    onSolverChange({
-                      type: event.currentTarget.value === 'mls' ? 'mls' : 'arap',
-                    })
-                  }
-                  data-testid="inspector-solver-type"
-                  disabled={disabled}
-                >
-                  <option value="arap">ARAP</option>
-                  <option value="mls">MLS</option>
-                </select>
-              </label>
               <label className="field-row" htmlFor="inspector-solver-influence">
                 <span className="field-row__label">Influence</span>
                 <select
@@ -462,47 +444,10 @@ export function DocumentPanel({
                   disabled={disabled}
                 />
               </label>
-              <label className="field-row" htmlFor="inspector-solver-fallback">
-                <span className="field-row__label">Fallback policy</span>
-                <select
-                  id="inspector-solver-fallback"
-                  className="select-input"
-                  value={solver.fallback}
-                  onChange={(event) =>
-                    onSolverChange({
-                      fallback: event.currentTarget.value === 'none' ? 'none' : 'mls',
-                    })
-                  }
-                  data-testid="inspector-solver-fallback"
-                  disabled={disabled}
-                >
-                  <option value="mls">Fall back to MLS</option>
-                  <option value="none">No fallback</option>
-                </select>
-              </label>
-              <label className="field-row" htmlFor="inspector-solver-inversion">
-                <span className="field-row__label">Inversion policy</span>
-                <select
-                  id="inspector-solver-inversion"
-                  className="select-input"
-                  value={solver.inversionPolicy}
-                  onChange={(event) =>
-                    onSolverChange({
-                      inversionPolicy:
-                        event.currentTarget.value === 'warn' ? 'warn' : 'fallback',
-                    })
-                  }
-                  data-testid="inspector-solver-inversion"
-                  disabled={disabled}
-                >
-                  <option value="fallback">Warn and fall back</option>
-                  <option value="warn">Warn only</option>
-                </select>
-              </label>
               <dl className="property-list">
                 <div>
                   <dt>Type</dt>
-                  <dd data-testid="inspector-solver-current">{solver.type.toUpperCase()}</dd>
+                  <dd data-testid="inspector-solver-current">ARAP</dd>
                 </div>
                 <div>
                   <dt>Tolerance</dt>

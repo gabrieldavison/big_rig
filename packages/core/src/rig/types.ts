@@ -74,29 +74,28 @@ export interface Pose {
  * The v1 solver option shape from plan §5.1.
  *
  * **Ownership decision:** this is the single definition of `SolverOptions`.
- * Tasks 09 (ARAP) and 10 (MLS/registry) must import it from here rather than
- * redefining an equivalent shape. `resolveSolverOptions` fills the documented
+ * The ARAP solver, the session, the rig schema, and the editor must import it
+ * from here rather than redefining an equivalent shape. `resolveSolverOptions` fills the documented
  * defaults and validates values; task 09 should consume the resolved form.
  */
 export interface SolverOptions {
-  type: 'arap' | 'mls';
+  /** Local/global iterations for the ARAP solve. Default 64. */
   maxIterations?: number;
+  /** Position convergence tolerance in viewBox units. Default 1e-6. */
   tolerance?: number;
+  /** Only `'uniform'` is supported. */
   weights?: 'uniform';
-  fallback?: 'mls' | 'none';
-  inversionPolicy?: 'warn' | 'fallback';
   /**
    * Influence radius in viewBox units, or `'auto'` to derive it from the rest
    * mesh cage density. Resolve it with `resolveInfluenceRadius` (solvers module);
    * ARAP uses it when preparing its region-restricted solve.
    */
-  influenceRadius?: number | 'auto';
+  influenceRadius?: 'auto' | number;
   /**
    * ARAP influence mode. `'layer'` (default) solves the whole layer mesh
    * globally, like Photopea, with no region freeze. `'local'` is the opt-in
    * mode that restricts the solve to the posed pins' radius/band region and
-   * freezes the rest of the mesh at rest. MLS is always global and ignores
-   * this option.
+   * freezes the rest of the mesh at rest.
    */
   influence?: 'local' | 'layer';
 }
@@ -107,17 +106,6 @@ export type ResolvedSolverOptions = Required<SolverOptions>;
 /**
  * Defaults for the v1 solver. Frozen so callers cannot mutate shared state.
  *
- * ARAP is the stored default for new rigs; MLS remains fully selectable through
- * the same option shape. Old rigs keep their persisted `solver.type`; a rig
- * written without `influence` adopts the whole-layer default below. Iteration/
- * tolerance values are kept even though MLS solves directly so the public shape
- * and snapshots stay stable.
- *
- * `inversionPolicy: 'warn'` keeps a finite inverted ARAP result and surfaces its
- * `arap-inverted-triangles` warning. `fallback: 'mls'` still covers non-finite
- * output; an explicit `inversionPolicy: 'fallback'` opt-in restores the old
- * finite-inversion substitution.
- *
  * `influenceRadius: 'auto'` derives the radius from the rest mesh cage density
  * (`resolveInfluenceRadius`), so rigs stored without the field keep working.
  *
@@ -126,12 +114,9 @@ export type ResolvedSolverOptions = Required<SolverOptions>;
  * without the field load as `'layer'`.
  */
 export const DEFAULT_SOLVER_OPTIONS: Readonly<ResolvedSolverOptions> = Object.freeze({
-  type: 'arap',
   maxIterations: 64,
   tolerance: 1e-6,
   weights: 'uniform',
-  fallback: 'mls',
-  inversionPolicy: 'warn',
   influenceRadius: 'auto',
   influence: 'layer',
 });
@@ -145,11 +130,6 @@ export const DEFAULT_SOLVER_OPTIONS: Readonly<ResolvedSolverOptions> = Object.fr
 export function resolveSolverOptions(
   options: Partial<SolverOptions> = {},
 ): ResolvedSolverOptions {
-  const type = options.type ?? DEFAULT_SOLVER_OPTIONS.type;
-  if (type !== 'arap' && type !== 'mls') {
-    throw new RangeError(`Solver type must be "arap" or "mls", received "${String(type)}".`);
-  }
-
   const maxIterations = options.maxIterations ?? DEFAULT_SOLVER_OPTIONS.maxIterations;
   if (!Number.isInteger(maxIterations) || maxIterations < 1) {
     throw new RangeError('Solver maxIterations must be a positive integer.');
@@ -163,18 +143,6 @@ export function resolveSolverOptions(
   const weights = options.weights ?? DEFAULT_SOLVER_OPTIONS.weights;
   if (weights !== 'uniform') {
     throw new RangeError(`Solver weights must be "uniform", received "${String(weights)}".`);
-  }
-
-  const fallback = options.fallback ?? DEFAULT_SOLVER_OPTIONS.fallback;
-  if (fallback !== 'mls' && fallback !== 'none') {
-    throw new RangeError(`Solver fallback must be "mls" or "none", received "${String(fallback)}".`);
-  }
-
-  const inversionPolicy = options.inversionPolicy ?? DEFAULT_SOLVER_OPTIONS.inversionPolicy;
-  if (inversionPolicy !== 'warn' && inversionPolicy !== 'fallback') {
-    throw new RangeError(
-      `Solver inversionPolicy must be "warn" or "fallback", received "${String(inversionPolicy)}".`,
-    );
   }
 
   const influenceRadius = options.influenceRadius ?? DEFAULT_SOLVER_OPTIONS.influenceRadius;
@@ -197,12 +165,9 @@ export function resolveSolverOptions(
   }
 
   return {
-    type,
     maxIterations,
     tolerance,
     weights,
-    fallback,
-    inversionPolicy,
     influenceRadius,
     influence,
   };

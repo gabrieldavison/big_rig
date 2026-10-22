@@ -21,7 +21,6 @@ import {
   validateMesh,
   type MeshData,
   type ParsedSvg,
-  type Pin,
   type Vec2,
 } from '../../src/index';
 
@@ -243,11 +242,8 @@ function assertValidMesh(mesh: MeshData): void {
 const fixtureParsed: ParsedSvg = parseSvg(readFixture());
 const fixtureMesh: MeshData = generateMesh(fixtureParsed);
 
-function sessionFrom(mesh: MeshData, options: { solver?: { type: 'arap' | 'mls' } } = {}) {
-  return createSessionFromParsed(parseSvg(syntheticSvg), {
-    mesh,
-    ...(options.solver === undefined ? {} : { solver: options.solver }),
-  });
+function sessionFrom(mesh: MeshData) {
+  return createSessionFromParsed(parseSvg(syntheticSvg), { mesh });
 }
 
 describe('deformation field rest grid option', () => {
@@ -290,7 +286,6 @@ describe('deformation field identity and rigid motion', () => {
     expect(field.isIdentity).toBe(true);
     expect(field.restMesh).toBe(mesh);
     expect(field.positions).toHaveLength(mesh.vertices.length * 2);
-    expect(field.outside).toBe('nearest');
 
     for (const point of [
       { x: 0, y: 0 },
@@ -516,7 +511,7 @@ describe('deformation field mapping', () => {
     expect(() => field.transformPoints(new Float64Array([1, 2, 3]))).toThrow(RangeError);
   });
 
-  it('uses the documented nearest fallback outside the mesh with finite output', () => {
+  it('uses the documented nearest surface point outside the mesh with finite output', () => {
     const mesh = squareMesh();
     const field = createDeformationField(mesh, translatedPositions(mesh, 2, 3));
 
@@ -528,57 +523,20 @@ describe('deformation field mapping', () => {
     const boundary = field.transformPoint(10, 5);
     const justOutside = field.transformPoint(10 + 1e-7, 5);
     expect(Math.hypot(boundary.x - justOutside.x, boundary.y - justOutside.y)).toBeLessThan(1e-6);
-
-    // The 'mls' fallback is still finite and, without pins, is the identity.
-    const mlsField = createDeformationField(mesh, translatedPositions(mesh, 2, 3), {
-      outside: 'mls',
-    });
-    expect(mlsField.outside).toBe('mls');
-    expect(mlsField.transformPoint(15, 5)).toEqual({ x: 15, y: 5 });
   });
 
-  it('evaluates the MLS outside fallback from pins, finitely on the fixture', () => {
-    const pin: Pin = {
-      id: 'pin-1',
-      name: 'Pin 1',
-      rest: { x: 40, y: 40 },
-      position: { x: 44, y: 37 },
-      fixed: false,
-      strength: 1,
-      meshVertex: 0,
-    };
-    const field = createDeformationField(fixtureMesh, restPositions(fixtureMesh), {
-      outside: 'mls',
-      mlsPins: [pin],
-    });
+  it('maps outside points to the nearest triangle without field options', () => {
+    const mesh = squareMesh();
+    const field = createDeformationField(mesh, translatedPositions(mesh, 2, 3));
 
-    // Rest positions are the exact identity, so the documented identity fast path
-    // wins even for points outside the mesh.
-    expect(field.isIdentity).toBe(true);
-    expect(field.transformPoint(-20, -20)).toEqual({ x: -20, y: -20 });
-
-    const moved = createDeformationField(fixtureMesh, translatedPositions(fixtureMesh, 3, -1), {
-      outside: 'mls',
-      mlsPins: [pin],
-    });
-    expect(moved.isIdentity).toBe(false);
-    const probes: Vec2[] = [
-      { x: -20, y: -20 },
-      { x: 120, y: 40 },
-      { x: 40, y: 140 },
-      { x: 1e4, y: -1e4 },
-    ];
-    for (const probe of probes) {
-      const mapped = moved.transformPoint(probe.x, probe.y);
-      expect(Number.isFinite(mapped.x)).toBe(true);
-      expect(Number.isFinite(mapped.y)).toBe(true);
-    }
-    // The MLS fallback is not the nearest-point clamp.
-    expect(moved.transformPoint(-20, -20)).not.toEqual({ x: -20, y: -20 });
+    // Nearest mapping is the only outside behavior; there is no mode to select.
+    expect('outside' in field).toBe(false);
+    expect(field.transformPoint(15, 5)).toEqual({ x: 12, y: 8 });
+    expect(field.transformPoint(-100, 100)).toEqual({ x: 2, y: 13 });
   });
 
   it('round-trips interior points through the inverse mapping', () => {
-    const session = sessionFrom(fixtureMesh, { solver: { type: 'mls' } });
+    const session = sessionFrom(fixtureMesh);
     const anchor = session.addPin(largestTriangleCentroid(fixtureMesh));
     session.setPinPosition(anchor.id, anchor.position.x + 2, anchor.position.y + 1);
     const field = session.solve();
@@ -609,15 +567,10 @@ describe('deformation field mapping', () => {
     expect(field.inverseTransformPoint(-500, -500)).toBeNull();
   });
 
-  it('validates positions length and outside options', () => {
+  it('validates positions length', () => {
     const mesh = squareMesh();
     expect(() => createDeformationField(mesh, new Float64Array(4))).toThrow(RangeError);
-    expect(
-      () =>
-        createDeformationField(mesh, restPositions(mesh), {
-          outside: 'bogus' as unknown as 'nearest',
-        }),
-    ).toThrow(RangeError);
+    expect(() => createDeformationField(mesh, restPositions(mesh))).not.toThrow();
   });
 });
 
@@ -655,18 +608,8 @@ describe('session deformation field', () => {
     expect(session.isIdentity).toBe(true);
   });
 
-  it('uses the MLS solver when configured', () => {
-    const session = sessionFrom(squareMesh(), { solver: { type: 'mls' } });
-    const pin = session.addPin({ x: 5, y: 5 });
-    session.setPinPosition(pin.id, 7, 4);
-    const field = session.solve();
-
-    const mapped = field.transformPoint(pin.rest.x, pin.rest.y);
-    expect(Math.hypot(mapped.x - 7, mapped.y - 4)).toBeLessThan(1e-9);
-  });
-
   it('adds a pin at a posed click without jumping the pose', () => {
-    const session = sessionFrom(fixtureMesh, { solver: { type: 'mls' } });
+    const session = sessionFrom(fixtureMesh);
     const anchor = session.addPin(largestTriangleCentroid(fixtureMesh));
     session.setPinPosition(anchor.id, anchor.position.x + 3, anchor.position.y - 2);
 
@@ -696,7 +639,7 @@ describe('session deformation field', () => {
     expect(after.transformPoint(restTarget.x, restTarget.y).y).toBeCloseTo(posed.y, 12);
 
     // A later explicit solve keeps the pose close (measured, not exact: adding a
-    // vertex changes the MLS constraint set slightly).
+    // vertex changes the ARAP constraint set slightly).
     const resolved = session.solve();
     let jump = 0;
     for (let index = 0; index < before.positions.length; index += 2) {
@@ -714,7 +657,7 @@ describe('session deformation field', () => {
 
   it('returns an exact identity field after reset for the default ARAP solver', () => {
     const session = sessionFrom(fixtureMesh);
-    expect(session.solver.type).toBe('arap');
+    expect(session.solver.influence).toBe('layer');
     const anchor = session.addPin(largestTriangleCentroid(fixtureMesh));
     session.setPinPosition(anchor.id, anchor.position.x + 3, anchor.position.y - 2);
     session.solve();
@@ -727,53 +670,8 @@ describe('session deformation field', () => {
     );
   });
 
-  it('adds a pin at a posed click for the default MLS solver too', () => {
-    const session = sessionFrom(fixtureMesh);
-    const anchor = session.addPin(largestTriangleCentroid(fixtureMesh));
-    session.setPinPosition(anchor.id, anchor.position.x + 3, anchor.position.y - 2);
-
-    const before = session.solve();
-    const restTarget = largestTriangleCentroid(session.mesh);
-    const posed = before.transformPoint(restTarget.x, restTarget.y);
-
-    const inserted = session.addPinAtCurrent(posed.x, posed.y);
-    expect(Math.hypot(inserted.rest.x - restTarget.x, inserted.rest.y - restTarget.y))
-      .toBeLessThan(PIN_POINT_EPSILON);
-
-    const after = session.getDeformationField();
-    let immediateJump = 0;
-    for (let index = 0; index < before.positions.length; index += 2) {
-      immediateJump = Math.max(
-        immediateJump,
-        Math.hypot(
-          after.positions[index]! - before.positions[index]!,
-          after.positions[index + 1]! - before.positions[index + 1]!,
-        ),
-      );
-    }
-    expect(immediateJump).toBe(0);
-
-    const resolved = session.solve();
-    let reSolveShift = 0;
-    for (let index = 0; index < before.positions.length; index += 2) {
-      reSolveShift = Math.max(
-        reSolveShift,
-        Math.hypot(
-          resolved.positions[index]! - before.positions[index]!,
-          resolved.positions[index + 1]! - before.positions[index + 1]!,
-        ),
-      );
-    }
-    expect(reSolveShift).toBeLessThan(0.01);
-
-    // The inserted hard pin is honored exactly by the re-solve.
-    const mapped = resolved.transformPoint(inserted.rest.x, inserted.rest.y);
-    expect(Math.hypot(mapped.x - inserted.position.x, mapped.y - inserted.position.y))
-      .toBeLessThan(1e-6);
-  });
-
   it('rejects posed clicks outside the deformed mesh with a warning', () => {
-    const session = sessionFrom(squareMesh(), { solver: { type: 'mls' } });
+    const session = sessionFrom(squareMesh());
     const pin = session.addPin({ x: 5, y: 5 });
     session.setPinPosition(pin.id, 6, 6);
 
@@ -825,7 +723,7 @@ describe('determinism', () => {
 
   it('produces identical session fields across sessions', () => {
     const build = () => {
-      const session = sessionFrom(fixtureMesh, { solver: { type: 'mls' } });
+      const session = sessionFrom(fixtureMesh);
       const pin = session.addPin(largestTriangleCentroid(fixtureMesh));
       session.setPinPosition(pin.id, pin.position.x - 1.5, pin.position.y + 2.25);
       return { positions: Array.from(session.solve().positions), warnings: session.warnings.map((w) => w.code) };

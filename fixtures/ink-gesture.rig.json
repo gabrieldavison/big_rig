@@ -16402,15 +16402,12 @@
     }
   ],
   "solver": {
-    "type": "mls",
     "options": {
-      "maxIterations": 10,
+      "maxIterations": 64,
       "tolerance": 0.000001,
       "weights": "uniform",
-      "fallback": "mls",
-      "inversionPolicy": "warn",
       "influenceRadius": "auto",
-      "influence": "local"
+      "influence": "layer"
     }
   },
   "meta": {

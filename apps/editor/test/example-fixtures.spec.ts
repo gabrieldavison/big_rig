@@ -10,7 +10,6 @@ import {
   captureConsoleErrors,
   detailsNumber,
   detailsText,
-  expectWarningsBadgeAbsent,
   filePayload,
   loadRigFiles,
   maxTokenDelta,
@@ -120,9 +119,12 @@ test('the editor loads the committed example rig and reproduces its pose', async
   expect(await detailsText(page, 'status-source-name')).toBe('ink-gesture.svg');
   expect(await detailsText(page, 'status-source-hash')).toMatch(/^68e26c4a…$/);
   await expect(page.getByTestId('status-pins')).toHaveText('6');
-  await expectWarningsBadgeAbsent(page);
-  expect(await detailsNumber(page, 'details-warnings')).toBe(0);
-  await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
+  // The committed rig's pins fold the ARAP pose, so the load-time solve reports
+  // one coalesced inverted-triangles warning instead of a clean pose.
+  await expect(page.getByTestId('status-warnings')).toBeVisible();
+  expect(await detailsNumber(page, 'details-warnings')).toBe(1);
+  await expect(page.getByTestId('warning-list')).toContainText('arap-inverted-triangles');
+  await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
   await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'false');
   expect(await detailsNumber(page, 'status-vertices')).toBe(1377);
   expect(await detailsNumber(page, 'status-triangles')).toBe(2154);

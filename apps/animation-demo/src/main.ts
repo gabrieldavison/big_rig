@@ -86,7 +86,7 @@ async function bootstrap(demoShell: DemoShell): Promise<void> {
     const clips = buildClips(saved);
 
     demoShell.setBadges({
-      solver: `${session.solver.type.toUpperCase()} · ${session.pins.length} pins`,
+      solver: `ARAP · ${session.pins.length} pins`,
       mesh: `${session.mesh.vertices.length} verts · ${session.mesh.triangles.length} tris`,
       paths: `${view.pathCount} paths patched`,
     });

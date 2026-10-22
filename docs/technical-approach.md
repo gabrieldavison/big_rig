@@ -26,7 +26,7 @@ SVG text
   → deterministic grid Steiner refinement at the per-mode target edge
   → mesh validation
   → pin insertion (rest mesh splits)
-  → solver (default prepared ARAP whole-layer global solve, opt-in local region, MLS selectable and global) from immutable rest geometry
+  → ARAP solve (prepared whole-layer global by default, opt-in local region) from immutable rest geometry
   → barycentric deformation field
   → adaptive Bézier reconstruction in root space
   → structure-preserving SVG export
@@ -162,28 +162,27 @@ and triangles hash to `3932f5f9dd5bea2e5e8b9a72d6f352ecafa8dd154e2639f63851318a4
 
 ## Solvers and the deformation field
 
-### Default solver: prepared ARAP
+### ARAP solver
 
-The M2 review originally selected rigid MLS as the default because a full ARAP solve on the
-ink cage took roughly **133 ms**, missed the <33 ms interactive target, and could invert on thin
-geometry. Feature 003 deliberately reverses that decision: the coarse outer cage reduces the
-fixture from 2,142 to 455 triangles, and a prepared ARAP session precomputes the edge list,
+ARAP is the only deformation solver. A prepared ARAP session precomputes the edge list,
 degrees, component freezing, reduced Laplacian, and free-index map for one mesh/pin set. That
 cached object is built lazily on the first interactive frame after an invalidation and then
 reused across position-only pin moves; mesh, pin-set, and solver-option changes invalidate it.
 A drag frame runs **one warm-started local/global iteration** instead of a full solve.
 Commit/export does not use the session's prepared cache: a non-interactive solve runs `solveArap`,
 which prepares its own internal system once per call and then runs the full iteration loop from
-the immutable rest mesh. ARAP is locally rigid and shape-aware, so it avoids the global-bend
-behaviour that motivated MLS while remaining interactive. ARAP defaults to the whole-layer
+the immutable rest mesh. ARAP is locally rigid and shape-aware. Its defaults are the whole-layer
 global solve (Photopea-style): no region freeze and no band. The opt-in `influence: 'local'`
 mode resolves an `influenceRadius` from the rest-mesh cage density (or the persisted option),
 freezes vertices outside the posed pins' regions at rest, and ramps a soft-to-rest band at the
 region edge. Feature 004 introduced that local mode; it remains available as the explicit
-locality trade-off. MLS stays fully selectable, remains the smooth global fallback/selection,
-and old rigs keep their stored solver type and load with the whole-layer default.
+locality trade-off. There is no solver-selection field in the rig format, the session, the
+editor, or the runtime, and nothing substitutes a second deformation model.
 
-ARAP uses the same `SolverOptions` and `Solver` contract:
+The solver options are
+`{ maxIterations?, tolerance?, weights?, influenceRadius?, influence? }` with defaults
+`{ maxIterations: 64, tolerance: 1e-6, weights: 'uniform', influenceRadius: 'auto', influence:
+'layer' }`; ARAP implements the `Solver` contract:
 
 - uniform edge weights over unique mesh edges, stored as a deterministic CSR graph Laplacian;
 - local step: per-triangle optimal proper rotation from cyclic rest/current edge vectors;
@@ -223,13 +222,11 @@ once. Measured on the fixture outer cage (357 vertices / 455 triangles, environm
 | ARAP far field (>40 units), one-pin 20-unit drag | local mode: **12.48% → 0.00%** mean displacement, all 208 far vertices bitwise at rest; whole-layer mode: **2.496 units mean = 12.48%** of the drag |
 | ARAP far field (>40 units), three-pin review pose | local mode: **0.0000 units** over 21 far vertices; whole-layer mode: **1.9315 units mean / 1.9644 units max** |
 | ARAP near field (<5 units), same one-pin drag | **104.19% → 90.97%** mean displacement |
-| MLS far field (>40 units), same one-pin 20-unit drag | **48.12%** (global; unchanged by the ARAP region) |
-| MLS far field (>40 units), review pose union | **24.00%** over 21 far vertices |
 | Max band-boundary edge displacement jump | **4.6807 units** (documented bound **6**; no crease spike above twice the widest edge) |
-| Default-policy fallbacks, review pose | **0** commits and **0 of 10** sampled full-solve fractions; 8 of 10 contain finite inversions kept under `warn` |
+| Inversions on the aggressive review pose | **8 of 10** sampled full-solve fractions (`0.1 … 1.0`) contain finite inverted triangles, kept and warned (historical M2 measurement) |
 
 The opt-in local mode concentrates strain at the region edge: on the outer fixture a single-pin
-drag near **4.5 units** can fold one triangle (warned by default), while **3.4 units** stays
+drag near **4.5 units** can fold one triangle (reported as `arap-inverted-triangles`), while **3.4 units** stays
 fold-free. The dedicated editor folding test still covers the warning path; non-folding routing
 and save/reload tests use the smaller distance. This is a documented consequence of local
 radius, not a reason to swap solvers.
@@ -276,52 +273,18 @@ Prepared-session routing in the editor:
 - the prepared object and warm-start positions are never serialized, and `restore()` clears
   them.
 
-Finite inverted ARAP results are kept and warned, not silently swapped. The default
-`inversionPolicy: 'warn'` returns the finite ARAP result unchanged with its
-`arap-inverted-triangles` warning. An explicit `inversionPolicy: 'fallback'` opts back into
-substituting MLS and emitting `solver-fallback-mls`. With `fallback: 'mls'`, non-finite results
-still always fall back regardless of policy; with `fallback: 'none'` neither fallback occurs.
-**MLS never silently falls back to ARAP.** Interactive drag frames do not accumulate warnings,
-so the pointer-up commit remains the authoritative warning surface; both frames and commit keep
-the ARAP result for finite output. On the aggressive three-pin M2 review pose, the full
-64-iteration commit reports 8 inverted triangles and `converged: false`, keeps ARAP, and
-surfaces `arap-inverted-triangles`; **0 of 10** sampled drag fractions
-`0.1 … 1.0` emit `solver-fallback-mls` (8 of the 10 full solves contain finite inversions, which
-are kept). An explicit `inversionPolicy: 'fallback'` on the same pose still substitutes MLS and
-emits `solver-fallback-mls`. A non-folding single-pin editor drag also emits no fallback, and the
-editor drag test asserts no `solver-fallback-mls` during or after such a drag plus
-`arap-inverted-triangles` after a folding drag. With the local region, a centre-pin drag of
-**3.4 units** stays fold-free and **4.5 units** can fold one triangle; this is local strain
-concentration, reported rather than hidden. (Environment-specific measurements: Apple M1 Pro,
-macOS Darwin 27.0.0, Node 24.18.0, Chromium from Playwright 1.64.1.)
-
-### MLS (selectable, global)
-
-Rigid MLS remains available through the same option shape. It stays a smooth **global**
-fallback/selection: the influence radius and falloff band apply to ARAP only, not to MLS.
-
-- each pin contributes a rigid transform from `rest` to `position`;
-- weights are `w_i = strength_i / (||p - rest_i||² + ε²)` with `ε = 1e-6` viewBox units
-  (inverse-distance-squared falloff, global, no radius);
-- weighted rest/current centroids and the optimal proper rotation from the weighted covariance
-  define each vertex's transform;
-- fixed pins use `current = rest`; `strength = 0` pins do not contribute;
-- no contributing pins, or every contributing pin at rest, is the exact identity (a byte-exact
-  reset fast path).
-
-MLS is a direct O(vertices × pins) map with `iterations: 0`. Selecting it is a deliberate
-choice: it is global rather than shape-aware, so distant/disconnected marks move together, and
-inverse-square weights can be very localized near a pin. That trade-off is an MLS limitation,
-not the default behaviour.
-
-**Compact-support MLS was evaluated and rejected (decision D8).** A kernel such as
-`w(d) = max(0, 1 − d/R)³` was implemented and reviewed; MLS then normalises the weights, so the
-kernel cancels in the normalisation. With one pin the mapping is a **full translation inside
-the whole radius** and a **hard cut to identity at the radius**, which visibly folds thin
-strokes even for a ~2-unit drag. ARAP's opt-in local radius mode is therefore the only local
-solver path, and MLS keeps its original global inverse-distance kernel. The committed ink/MLS
-demo pose and posed SVG are unchanged byte-for-byte. The MLS far field remains global: **48.12%** of a one-pin 20-unit drag
-beyond 40 units (review-pose union: **24.00%** over 21 far vertices).
+Finite inverted ARAP results are kept and warned. The solve returns the finite ARAP result with
+its `arap-inverted-triangles` warning and a `converged` flag; there is no substitution policy and
+no second solver to switch to. Output that is **not** finite never reaches the field: the ARAP
+solve paths call the finite guard and throw a typed `SolveError` (`code: 'non-finite-solve'`) out
+of `RigSession.solve()`, which the editor already renders as a status/error message instead of a
+NaN pose. The committed example pose demonstrates the finite case: it folds, and the reported
+`arap-inverted-triangles` warning (4 inverted triangles) is the intended result. Interactive drag
+frames do not accumulate warnings, so the pointer-up commit remains the authoritative warning
+surface. On the aggressive three-pin M2 review pose (historical measurement), the full
+64-iteration commit reports 8 inverted triangles and `converged: false` and keeps the ARAP
+result. (Environment-specific measurements: Apple M1 Pro, macOS Darwin 27.0.0, Node 24.18.0,
+Chromium from Playwright 1.64.1.)
 
 ### Pin constraints
 
@@ -366,15 +329,15 @@ vertex, which keeps snapshots deterministic.
 - The field is invalidated by any pin or mesh edit and always re-solves from the immutable rest
   mesh. Deformed coordinates are never fed back as a new rest state.
 
-Outside the mesh, the default is `outside: 'nearest'`: the closest surface point of the closest
-rest triangle, mapped with clamped edge barycentrics. It is continuous but piecewise-linear
-(folds at the boundary). The alternative `outside: 'mls'` evaluates the same rigid MLS point
-transform; it does not meet the boundary interpolation (measured gap **1.96 units** just
-outside the fixture mesh) and is documented as an option, not the default.
+Outside the mesh, the forward mapping is nearest-point only: the closest surface point of the
+closest rest triangle, mapped with clamped edge barycentrics. It is continuous but
+piecewise-linear (folds at the boundary), and there is no outside option. Inverse mapping never
+extrapolates, so a posed click outside the deformed mesh still rejects pin insertion
+(`pin-outside-posed-mesh`).
 
 Round-trip inverse/forward checks over 127 interior fixture probes measured max error
-`1.5e-13` (MLS pose) and `6.1e-14` (ARAP pose). Batched 4,000 interior transforms took 4.2 ms
-and matched repeated scalar calls exactly.
+`6.1e-14` (ARAP pose). Batched 4,000 interior transforms took 4.2 ms and matched repeated scalar
+calls exactly.
 
 ## Adaptive Bézier reconstruction and identity fast path
 
@@ -494,26 +457,25 @@ core/editor measurements.
 | One warm-started ARAP step (region restricted) | **~0.21 ms mean** in the bench (0.20–0.27 ms) | One local/global iteration; CG tolerance `1e-5` when the region is active. Unrestricted one-run step ~1.55 ms. |
 | Interactive session solve (step + field) | **~1.17 ms** (one measured interactive frame) | Reuses the prepared system and rest grid. |
 | ARAP commit solve (region restricted, default 64-iteration budget) | **~15.94 ms mean** in the bench (14.55–18.44 ms) | Full solve from rest plus field build on the aggressive folded three-pin review pose, which still hits the cap. Normal single-pin commits converge much earlier: ~1.0 ms for 0.5 units (4 steps), ~1.7 ms for 3 units (12 steps), ~3.0 ms for 10 units (23 steps). |
-| Fallback count, three-pin M2 pose | **0 commit** and **0 of 10 sampled full-solve fractions** (`solver-fallback-mls`); **8 of 10** contain finite inversions kept under `warn` | Fractions `0.1 … 1.0` from rest to the review targets. Explicit `inversionPolicy: 'fallback'` still opts into MLS substitution. |
 | Settle: interactive vs commit, review pose | **6.5123 → 0.0216 units** after 64 steps | First interactive step vs the default 64-step ARAP commit on the region-restricted 3-pin pose; the 12-step delta is **5.4197** against that commit. |
+| Example fixture commit solve (ink cage, default ARAP) | **~747 ms** per commit solve (feature-006 measurement) | Whole-layer ARAP on the 1,377-vertex ink cage for the documented pose; folds 4 triangles and reports `arap-inverted-triangles`. No solve budget is enforced for the example. |
 | Drag frame total (one interactive step + 8-path preview) | **~5.50 ms mean** in the bench (5.21–5.92 ms) | Includes solve and the 0.05-tolerance preview; plan target <33 ms: pass. |
-| MLS selectable commit on outer cage | **~0.78 ms mean** in the bench (0.49–1.15 ms) | Full global solve + field + transform; no prepared ARAP system. |
 | Preview regeneration, 8 paths | **~6.05 ms mean** in the bench at tolerance `0.02` (5.70–6.45 ms) | Drag frames use `0.05` (included in the drag-frame row). |
 | Export | **~5.9 ms median** | Plan target <300 ms: pass. |
 | 3 pose + solve + reset cycles (default ARAP) | **~46.96 ms mean** in the bench (45.48–48.45 ms) | Includes three regional full ARAP solves on the folded review pose; reset remains exact. |
 | Reset exactness | **10/10 core, 5/5 browser** (M2 evidence) | Byte-identical `d` strings. |
 
 **Interactive caveat, stated honestly:** the prepared one-step drag path is comfortably inside
-the plan's <33 ms target, but it is a warm-start approximation. With ARAP kept (the default
-`warn` policy, or fallback disabled) the max vertex delta falls from **6.5123** after one step
-to **0.0216** after the default 64 warm-started steps on the region-restricted three-pin fixture
-pose (the 12-step delta is **5.4197**), so pointer-up still commits the authoritative full solve
-from rest. The aggressive pose inverts under ARAP and the commit
-keeps that finite folded ARAP result with `arap-inverted-triangles`; it no longer substitutes
-MLS. Locality concentrates strain, so a single-pin centre drag near 4.5 units can fold one
-triangle on the outer cage; 3.4 units stays fold-free and is used by the non-folding routing
-tests. The full historical evidence, including raw ARAP/MLS
-edge-stretch and area-ratio tables, is in
+the plan's <33 ms target, but it is a warm-start approximation. The max vertex delta falls from
+**6.5123** after one step to **0.0216** after the default 64 warm-started steps on the
+region-restricted three-pin fixture pose (the 12-step delta is **5.4197**), so pointer-up still
+commits the authoritative full solve from rest. The aggressive pose inverts under ARAP and the
+commit keeps that finite folded ARAP result with `arap-inverted-triangles`; a non-finite result
+would instead throw `SolveError` and produce no pose at all. Locality concentrates strain, so a
+single-pin centre drag near 4.5 units can fold one triangle on the outer cage; 3.4 units stays
+fold-free and is used by the non-folding routing
+tests. The full historical M2 evidence, including raw ARAP edge-stretch and area-ratio tables and
+the MLS comparison that was current at the time, is in
 [M2 review](../md/features/001_initial_implementation/reviews/m2-review.md).
 
 Visual/fidelity caveats are in the
@@ -528,11 +490,12 @@ solver settings, field, and export round-trip exactly.
 - **Thin bridges and ARAP inversion.** Dilation joins thin/disconnected ink into one component,
   but thin regions can still invert under ARAP. The outer cage has 2 sub-5° triangles on the
   fixture (down from 173 in the ink cage), yet the aggressive three-pin M2 pose still reports 8
-  inverted triangles at the commit cap. The default `inversionPolicy: 'warn'` keeps that finite
-  folded ARAP result and surfaces `arap-inverted-triangles`; it does not substitute MLS. Explicit
-  `inversionPolicy: 'fallback'` remains available, and non-finite output still falls back to MLS
-  when `fallback: 'mls'`. A pin placed within a few thousandths of a vertex can create a very
-  thin split triangle.
+  inverted triangles at the commit cap. Finite inversions are kept and surfaced as
+  `arap-inverted-triangles`; the committed example pose is exactly this case (4 inverted
+  triangles under the default whole-layer ARAP solve). Non-finite output is not a warning: the
+  solve throws `SolveError` (`non-finite-solve`) before any geometry reaches the field, preview,
+  or exporter. A pin placed within a few thousandths of a vertex can create a very thin split
+  triangle.
 - **Bézier growth.** Adaptive reconstruction is bounded by tolerance/depth but still grows
   segments (~1.56×) and output size (~2.65×) on the current-default review pose. Nonlinear or
   larger poses can grow more. Drag previews are looser (`0.05`) until pointer-up.
@@ -543,15 +506,9 @@ solver settings, field, and export round-trip exactly.
   root-level `transform` or root CSS geometry is not applied to the overlay/artboard. Percentage
   and font-relative lengths are unresolved headlessly. A rig saved from a derived working
   viewBox can remesh differently later because `rebuildMesh` uses the parsed SVG.
-- **Outside-mesh fallback.** `nearest` is continuous but folds at the boundary; `mls` is
-  discontinuous at the boundary (measured ~1.96-unit gap). Posed clicks outside the deformed
-  mesh are rejected rather than extrapolated.
-- **MLS is global when selected.** MLS has no radius/region influence: distant marks move as a
-  group, and inverse-square weights can over-localize near a pin. `strength` is the only
-  influence control in v1. This is a limitation of the selectable MLS solver, not the default
-  behaviour. Compact-support MLS was evaluated and rejected (D8): normalisation cancels the
-  kernel, so one pin becomes a full translation inside the radius with a hard cut to identity
-  at the radius, folding thin strokes even for ~2-unit drags.
+- **Outside-mesh mapping.** Nearest-point mapping is continuous but folds at the boundary, and
+  it is the only outside-mesh behaviour. Posed clicks outside the deformed mesh are rejected
+  (`pin-outside-posed-mesh`) rather than extrapolated.
 - **Local strain concentration and radius bluntness (opt-in mode).** Restricting the ARAP domain
   removes the far field but concentrates strain at the region edge: a centre-pin drag near 4.5
   units can fold one triangle on the coarse outer cage (3.4 units does not), and the resolved
@@ -598,7 +555,7 @@ implemented.**
 - **P5 — Traced-source cleanup (unapproved possibility).** Pre-simplify traced SVGs; lower value
   now that holes no longer constrain the default cage.
 - **Adjacent possibilities (unapproved).** Rotation around a pin, worker-based meshing/solving,
-  shape-aware MLS or a hybrid solver, animation runtime, and human/vector-editor validation.
+  a shape-aware hybrid solver, animation runtime, and human/vector-editor validation.
   These are not part of v1 or feature 003.
 - **Deliberately not copied from Photopea.** Ear clipping, one mesh per contour, pin-to-nearest-
   vertex snapping, pin depth ordering, and pin rotation.

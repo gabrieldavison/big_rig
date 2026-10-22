@@ -6,23 +6,24 @@ drawing. They are generated through the public core pipeline, not hand-authored:
 | File | Purpose | Bytes |
 | --- | --- | ---: |
 | `ink-gesture.svg` | Source artwork (unchanged, SHA-256 `68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954`) | 12,220 |
-| `ink-gesture.rig.json` | Paired `big-rig` v1 rig (`source.embeddedSvg: null`) | 197,093 |
-| `ink-gesture.posed.svg` | Vector export of the saved pose | 31,873 |
+| `ink-gesture.rig.json` | Paired `big-rig` v1 rig (`source.embeddedSvg: null`) | 197,016 |
+| `ink-gesture.posed.svg` | Vector export of the saved pose | 39,661 |
 
 Root viewBox: `11.969478988647461 -0.8742710113525392 55.97249526977539 81.67250747680664`.
 The rig records the same file name, SHA-256, and viewBox. Its mesh uses the legacy
 ink cage (`cage: "ink"`, generator version 2, target edge length 1.0) and has
-1,377 vertices / 2,154 triangles; its solver is MLS. The committed rig intentionally
-keeps the legacy ink cage and MLS solver as the old-rig compatibility proof; fresh imports use
-the outer cage (3.0-unit target edge) and ARAP, whose default influence is whole layer. ARAP's
-opt-in local radius mode adds the resolved region plus smooth falloff band; MLS remains a smooth
-global fallback/selection, so its global reach is a documented limitation. A compact-support MLS
-variant was evaluated and rejected (D8) because normalisation cancels the kernel; it folded thin
-strokes even for ~2-unit drags. Its provenance was refreshed to the current
-`inversionPolicy: "warn"` default and the additive `influenceRadius: "auto"` option, with
-`influence: "local"` pinned explicitly: MLS ignores influence, so this records the pre-whole-layer
-old-rig provenance and keeps the committed files deterministic after the default became layer.
-The saved pose and posed SVG are unchanged from the pre-feature fixture.
+1,377 vertices / 2,154 triangles. The solver block is the current default: ARAP with
+`influence: "layer"` (whole-layer reach), `influenceRadius: "auto"`, `maxIterations: 64`.
+The fixture is deliberately not pinned to an older configuration.
+
+Under those defaults the documented pose folds: 4 triangles invert, and the solve
+surfaces `arap-inverted-triangles`. That warning is the intended demonstration of
+the current default solver, not a regression, and the posed export visibly shows the
+fold. The earlier warning-free fixture was produced by the MLS solver, which is no
+longer available. Older rigs written with MLS keep loading: the removed
+`type`/`fallback`/`inversionPolicy` fields are ignored, the remaining options resolve
+to the ARAP defaults, and the pose re-solves as ARAP. The saved pose and pin data are
+unchanged from the pre-feature fixture.
 
 ## Pins and saved pose
 
@@ -41,8 +42,8 @@ IDs.
 `Torso` and `Chest` are fixed body anchors; the four limb pins are movable. The
 rest positions are triangle interiors (not mesh vertices or edges), so insertion
 does not create the sliver triangles noted in the M2 review. All six insertions
-succeed, and solving the saved pose produces no core warnings (no inverted
-triangles).
+succeed. Solving the saved pose under the default ARAP solver folds it and reports
+`arap-inverted-triangles` (4 inverted triangles), as described above.
 
 ## How the files were produced
 
@@ -71,7 +72,8 @@ against the fixture, restores the exact pose, and checks the exported geometry
 In the editor, choose **Load Rig…** and select `ink-gesture.rig.json` together
 with `ink-gesture.svg` (paired mode). The pinned mesh, pins, solver settings, and
 saved pose are restored; the status bar should report `paired · hash match`,
-6 pins, 1,377 vertices, 2,154 triangles, and 0 warnings. Exporting from the loaded
+6 pins, 1,377 vertices, 2,154 triangles, and 1 warning
+(`arap-inverted-triangles`). Exporting from the loaded
 document reproduces `ink-gesture.posed.svg` byte-for-byte.
 
 In core/runtime code:
@@ -94,7 +96,10 @@ session.exportSVG(); // identical to fixtures/ink-gesture.posed.svg
 
 The paired files contain no external references, scripts, event handlers, or
 raster fallback. `ink-gesture.posed.svg` consists solely of 8 vector `<path>`
-elements with 112 subpaths and the source viewBox.
+elements with 112 subpaths; because the ARAP folded pose extends beyond the
+source bounds, the export expands the source viewBox to fit it. The observed
+posed viewBox is
+`11.969478988647461 -0.8742710113525392 55.9724952697754 83.13047587389661`.
 
 ## Additional artwork
 

@@ -79,17 +79,13 @@ function samePosition(a, b) {
 async function main() {
   const svg = await readFile(SOURCE_URL, 'utf8');
 
-  // Real import path: sanitize → parse → mesh generation. The committed fixture
-  // predates the outer-cage default, so pin it to the legacy ink cage and MLS.
-  // `maxIterations: 10` is pinned explicitly: this fixture predates the 64
-  // default and is an old-rig compatibility proof. `influence: 'local'` is also
-  // pinned: MLS ignores it, but it records the pre-whole-layer provenance and
-  // keeps the committed fixture byte-identical after the default became layer.
+  // Real import path: sanitize → parse → mesh generation. The fixture uses the
+  // current default solver settings (whole-layer ARAP), and the documented pose
+  // folds under ARAP.
   const session = await createSession({
     svg,
     source: { fileName: 'ink-gesture.svg' },
     mesh: { cage: 'ink' },
-    solver: { type: 'mls', maxIterations: 10, influence: 'local' },
   });
 
   for (const [index, spec] of PINS.entries()) {
@@ -109,10 +105,12 @@ async function main() {
 
   const field = session.solve();
   assert.equal(field.isIdentity, false, 'the example pose must not be the identity');
+  // The documented pose folds under whole-layer ARAP; the inversion warning is
+  // the expected, intentional result of the example.
   assert.deepEqual(
-    session.warnings,
-    [],
-    `the example pose must be warning-free, received: ${session.warnings
+    session.warnings.map((warning) => warning.code),
+    ['arap-inverted-triangles'],
+    `unexpected example-pose warnings: ${session.warnings
       .map((warning) => warning.code)
       .join(', ')}`,
   );

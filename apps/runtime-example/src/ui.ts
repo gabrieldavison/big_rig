@@ -333,7 +333,7 @@ function updateIdentity(shell: RuntimeShell, snapshot: RuntimeSnapshot): void {
   shell.rigIdentity.textContent =
     `${snapshot.rig.format} v${snapshot.rig.version} · ${snapshot.rig.mode} · ` +
     `SHA-256 ${snapshot.rig.sourceHashStatus}`;
-  shell.solver.textContent = `${snapshot.solver.type.toUpperCase()} · max ${snapshot.solver.maxIterations} iterations`;
+  shell.solver.textContent = `ARAP · max ${snapshot.solver.maxIterations} iterations`;
   shell.mesh.textContent =
     `${formatCount(snapshot.mesh.vertexCount)} vertices · ` +
     `${formatCount(snapshot.mesh.triangleCount)} triangles · ` +

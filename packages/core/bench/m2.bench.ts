@@ -5,11 +5,10 @@ import { readFileSync } from 'node:fs';
 import { test } from 'vitest';
 
 import {
-  DEFAULT_SOLVER_OPTIONS,
+  arapSolver,
   computePreviewPathData,
   createDeformationField,
   createSessionFromParsed,
-  createSolver,
   parseSvg,
   prepareArap,
   resolveSolverOptions,
@@ -80,35 +79,12 @@ function createPosedSession(solver: SolverOptions): PosedSession {
   return { session, pins: session.pins, movableIds };
 }
 
-const rawArapPosed = createPosedSession({
-  type: 'arap',
-  fallback: 'none',
-  influence: 'local',
-});
-const rawMlsPosed = createPosedSession({ type: 'mls', fallback: 'none' });
-const defaultPosed = createPosedSession({
-  type: DEFAULT_SOLVER_OPTIONS.type,
-  fallback: DEFAULT_SOLVER_OPTIONS.fallback,
-});
-const commitPosed = createPosedSession({
-  type: 'arap',
-  fallback: 'none',
-  influence: 'local',
-});
-const dragPosed = createPosedSession({
-  type: 'arap',
-  fallback: 'none',
-  influence: 'local',
-});
+const rawArapPosed = createPosedSession({ influence: 'local' });
+const defaultPosed = createPosedSession({});
+const commitPosed = createPosedSession({ influence: 'local' });
+const dragPosed = createPosedSession({ influence: 'local' });
 
-const arapOptions = resolveSolverOptions({
-  type: 'arap',
-  fallback: 'none',
-  influence: 'local',
-});
-const mlsOptions = resolveSolverOptions({ type: 'mls', fallback: 'none' });
-const arapSolver = createSolver('arap', arapOptions);
-const mlsSolver = createSolver('mls', mlsOptions);
+const arapOptions = resolveSolverOptions({ influence: 'local' });
 const preparedArap = prepareArap(
   rawArapPosed.session.mesh,
   rawArapPosed.pins,
@@ -118,12 +94,6 @@ const warmArapResult = arapSolver.solve({
   restMesh: rawArapPosed.session.mesh,
   pins: rawArapPosed.pins,
   options: arapOptions,
-});
-
-const mlsResult = mlsSolver.solve({
-  restMesh: rawMlsPosed.session.mesh,
-  pins: rawMlsPosed.pins,
-  options: mlsOptions,
 });
 
 function vertexPairs(
@@ -139,9 +109,11 @@ function vertexPairs(
 }
 
 const arapRestPoints = vertexPairs(rawArapPosed.session.mesh);
-const mlsRestPoints = vertexPairs(rawMlsPosed.session.mesh);
 
-const previewField = createDeformationField(rawMlsPosed.session.mesh, mlsResult.positions);
+const previewField = createDeformationField(
+  rawArapPosed.session.mesh,
+  warmArapResult.positions,
+);
 
 const originalPathData = fixture.paths.map((record) => record.originalPathData);
 const posedPositions: Record<string, readonly [number, number]> = {};
@@ -217,21 +189,6 @@ test('M2 ARAP full solve and field evaluation', async ({ bench }) => {
       throw new Error('Field evaluation returned the wrong number of coordinates.');
     }
   }).run({ iterations: 5, time: 0, warmup: false });
-});
-
-test('M2 MLS solve and field evaluation (selectable)', async ({ bench }) => {
-  await bench('MLS (selectable) solve + field build + transform vertices', () => {
-    const result = mlsSolver.solve({
-      restMesh: rawMlsPosed.session.mesh,
-      pins: rawMlsPosed.pins,
-      options: mlsOptions,
-    });
-    const field = createDeformationField(rawMlsPosed.session.mesh, result.positions);
-    const mapped = field.transformPoints(mlsRestPoints);
-    if (mapped.length !== mlsRestPoints.length) {
-      throw new Error('Field evaluation returned the wrong number of coordinates.');
-    }
-  }).run({ iterations: 20, time: 0, warmup: false });
 });
 
 test('M2 drag frame (interactive step + preview)', async ({ bench }) => {

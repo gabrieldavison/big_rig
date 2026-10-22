@@ -3,21 +3,21 @@
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   DEFAULT_MESH_OPTIONS,
   INTERACTIVE_CG_TOLERANCE,
   INTERACTIVE_REGION_CG_TOLERANCE,
   createSessionFromParsed,
-  createSolver,
+  SolveError,
+  arapSolver,
   generateMesh,
   meshBounds,
   parseSvg,
   prepareArap,
   resolveSolverOptions,
   solveArap,
-  solveMls,
   stepArap,
   triangleSignedArea,
   type MeshData,
@@ -189,7 +189,7 @@ function createFixturePoseSession(): FixturePoseSession {
   const session = createSessionFromParsed(fixtureParsed, {
     mesh: fixtureMesh,
     // Interactive routing/tolerance tests exercise the opt-in local region.
-    solver: { type: 'arap', fallback: 'none', influence: 'local' },
+    solver: { influence: 'local' },
   });
   session.addPin({ x: 38.359, y: 36.482, name: 'Torso', fixed: true });
   const hand = session.addPin({ x: 62.333, y: 4.333, name: 'Right Hand' });
@@ -203,7 +203,7 @@ function createGridSession(): RigSession {
   return createSessionFromParsed(parseSvg(syntheticSvg), {
     mesh: gridMesh(5, 5),
     // Prepared-cache tests below cover the local region path explicitly.
-    solver: { type: 'arap', fallback: 'none', influence: 'local' },
+    solver: { influence: 'local' },
   });
 }
 
@@ -225,7 +225,7 @@ function expectInvalidated(session: RigSession): void {
 }
 
 describe('session commit determinism', () => {
-  it('returns byte-identical fields and matches the registry path', () => {
+  it('returns byte-identical fields and matches the ARAP solver', () => {
     const { session } = createFixturePoseSession();
     const first = session.solve();
     const second = session.solve();
@@ -233,12 +233,12 @@ describe('session commit determinism', () => {
     expect(Array.from(second.positions)).toEqual(Array.from(first.positions));
     expect(second.isIdentity).toBe(false);
 
-    const registryResult = createSolver('arap', session.solver).solveWithFallback({
+    const arapResult = arapSolver.solve({
       restMesh: session.mesh,
       pins: session.pins,
       options: session.solver,
     });
-    expect(Array.from(first.positions)).toEqual(Array.from(registryResult.positions));
+    expect(Array.from(first.positions)).toEqual(Array.from(arapResult.positions));
     expect(internals(session)._prepared).toBeNull();
     expect(internals(session)._lastPositions).not.toBeNull();
     expect(internals(session)._restGrid).not.toBeNull();
@@ -514,68 +514,7 @@ describe('prepared-solver invalidation', () => {
   });
 });
 
-describe('MLS session routing', () => {
-  it('keeps the registry path and never creates a prepared ARAP system', () => {
-    const session = createSessionFromParsed(parseSvg(syntheticSvg), {
-      mesh: gridMesh(4, 4),
-      solver: { type: 'mls', fallback: 'none' },
-    });
-    const pin = session.addPin({ x: 1, y: 1 });
-    session.setPinPosition(pin.id, 2, 2.5);
-
-    const expected = solveMls({
-      restMesh: session.mesh,
-      pins: session.pins,
-      options: session.solver,
-    });
-    const field = session.solve();
-    expect(Array.from(field.positions)).toEqual(Array.from(expected.positions));
-    expect(internals(session)._prepared).toBeNull();
-    expect(internals(session)._preparedKey).toBeNull();
-
-    const interactive = session.solve({ interactive: true });
-    expect(Array.from(interactive.positions)).toEqual(Array.from(expected.positions));
-    expect(internals(session)._prepared).toBeNull();
-  });
-});
-
-describe('session fallback warnings', () => {
-  it('falls back on commit and does not accumulate warnings on interactive steps', () => {
-    const mesh = squareMesh();
-    const pins = [
-      pinAt(mesh, 'pin-1', 0, { fixed: true }),
-      pinAt(mesh, 'pin-2', 1, { position: { x: 0, y: 10 } }),
-      pinAt(mesh, 'pin-3', 2, { position: { x: 10, y: 0 } }),
-      pinAt(mesh, 'pin-4', 3, { fixed: true }),
-    ];
-    const session = createSessionFromParsed(parseSvg(syntheticSvg), {
-      mesh,
-      pins,
-      solver: { type: 'arap', fallback: 'mls', inversionPolicy: 'fallback' },
-    });
-
-    const interactive = session.solve({ interactive: true });
-    expect(interactive.positions).toHaveLength(mesh.vertices.length * 2);
-    expect(session.warnings.some((warning) => warning.code === 'solver-fallback-mls')).toBe(
-      false,
-    );
-
-    const committed = session.solve();
-    expect(session.warnings.some((warning) => warning.code === 'solver-fallback-mls')).toBe(
-      true,
-    );
-    const expectedMls = solveMls({
-      restMesh: session.mesh,
-      pins: session.pins,
-      options: session.solver,
-    });
-    expect(Array.from(committed.positions)).toEqual(Array.from(expectedMls.positions));
-
-    const warningCount = session.warnings.length;
-    for (let step = 0; step < 3; step += 1) session.solve({ interactive: true });
-    expect(session.warnings).toHaveLength(warningCount);
-  });
-
+describe('ARAP session warnings', () => {
   it('keeps folded ARAP under the default warn policy and does not accumulate on drag frames', () => {
     const mesh = squareMesh();
     const pins = [
@@ -587,9 +526,7 @@ describe('session fallback warnings', () => {
     const session = createSessionFromParsed(parseSvg(syntheticSvg), {
       mesh,
       pins,
-      solver: { type: 'arap', fallback: 'mls' },
     });
-    expect(session.solver.inversionPolicy).toBe('warn');
 
     const interactive = session.solve({ interactive: true });
     expect(interactive.positions).toHaveLength(mesh.vertices.length * 2);
@@ -598,12 +535,9 @@ describe('session fallback warnings', () => {
     );
 
     const committed = session.solve();
-    expect(session.solver.type).toBe('arap');
+    expect(session.solver.influence).toBe('layer');
     expect(session.warnings.some((warning) => warning.code === 'arap-inverted-triangles')).toBe(
       true,
-    );
-    expect(session.warnings.some((warning) => warning.code === 'solver-fallback-mls')).toBe(
-      false,
     );
     const expected = solveArap({
       restMesh: session.mesh,
@@ -619,10 +553,16 @@ describe('session fallback warnings', () => {
   });
 
   it('keeps the finite inverted M2 review-pose ARAP result under default options', () => {
-    const { session } = createFixturePoseSession();
-    const defaultOptions = resolveSolverOptions({ type: 'arap', fallback: 'mls' });
-    expect(defaultOptions.inversionPolicy).toBe('warn');
+    const defaultOptions = resolveSolverOptions({});
     expect(defaultOptions.influence).toBe('layer');
+
+    const session = createSessionFromParsed(fixtureParsed, { mesh: fixtureMesh });
+    session.addPin({ x: 38.359, y: 36.482, name: 'Torso', fixed: true });
+    const hand = session.addPin({ x: 62.333, y: 4.333, name: 'Right Hand' });
+    session.setPinPosition(hand.id, 57.333, 7.833);
+    const leg = session.addPin({ x: 30.391, y: 55.758, name: 'Left Leg' });
+    session.setPinPosition(leg.id, 27.891, 60.758);
+
     const input = {
       restMesh: session.mesh,
       pins: session.pins,
@@ -633,14 +573,32 @@ describe('session fallback warnings', () => {
     // opt-in local region reaches 8 on the same pose.
     expect(rawArap.invertedTriangles).toHaveLength(3);
 
-    const result = createSolver('arap', defaultOptions).solveWithFallback(input);
-
-    expect(result.warnings.some((warning) => warning.code === 'solver-fallback-mls')).toBe(
-      false,
-    );
+    const field = session.solve();
+    expect(Array.from(field.positions)).toEqual(Array.from(rawArap.positions));
     expect(
-      result.warnings.some((warning) => warning.code === 'arap-inverted-triangles'),
+      session.warnings.some((warning) => warning.code === 'arap-inverted-triangles'),
     ).toBe(true);
-    expect(Array.from(result.positions)).toEqual(Array.from(rawArap.positions));
+  });
+});
+
+describe('session solve failures', () => {
+  it('propagates a SolveError from the ARAP solver unchanged on commit', () => {
+    const { session } = createFixturePoseSession();
+    const failure = new SolveError('non-finite test failure', {
+      solver: 'arap',
+      vertexCount: session.mesh.vertices.length,
+    });
+    const spy = vi.spyOn(arapSolver, 'solve').mockImplementation(() => {
+      throw failure;
+    });
+    try {
+      expect(() => session.solve()).toThrow(failure);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Interactive frames still use the prepared step, never the solver object.
+    const interactive = session.solve({ interactive: true });
+    expect(interactive.positions).toHaveLength(session.mesh.vertices.length * 2);
   });
 });

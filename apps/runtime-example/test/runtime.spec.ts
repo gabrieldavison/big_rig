@@ -267,8 +267,8 @@ test('the public API exposes read-only pin and mesh metadata', async ({ page }) 
       componentCount: api.mesh.componentCount,
       sourceHash: api.source.sha256,
       hashStatus: api.source.hashStatus,
-      solverType: api.solver.type,
-      solverMaxIterations: api.solver.maxIterations,
+      solver: { ...api.solver },
+      solverFrozen: Object.isFrozen(api.solver),
       hasApiMethods: ['setPin', 'setPins', 'reset', 'exportSVG'].every(
         (name) => typeof (api as unknown as Record<string, unknown>)[name] === 'function',
       ),
@@ -282,8 +282,11 @@ test('the public API exposes read-only pin and mesh metadata', async ({ page }) 
   expect(metadata.componentCount).toBe(1);
   expect(metadata.sourceHash).toBe(SOURCE_SHA256);
   expect(metadata.hashStatus).toBe('match');
-  expect(metadata.solverType).toBe('arap');
-  expect(metadata.solverMaxIterations).toBe(64);
+  // ARAP is the only solver, so the metadata reports its budget and tolerance and
+  // no selection/fallback/inversion-policy fields.
+  expect(metadata.solver).toEqual({ maxIterations: 64, tolerance: 1e-6 });
+  expect(Object.keys(metadata.solver).sort()).toEqual(['maxIterations', 'tolerance']);
+  expect(metadata.solverFrozen).toBe(true);
   expect(metadata.hasApiMethods).toBe(true);
   expect(metadata.pinsFrozen).toBe(true);
   expect(metadata.pinEntryFrozen).toBe(true);

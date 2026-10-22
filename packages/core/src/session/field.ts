@@ -9,12 +9,10 @@
  *   2. take the point's rest barycentric weights in that triangle;
  *   3. interpolate the solved vertex positions with those weights.
  *
- * Points outside the mesh never fail: the default `outside: 'nearest'` fallback
- * clamps to the closest surface point of the closest rest triangle (continuous,
- * piecewise linear, a fold at the boundary); `outside: 'mls'` evaluates the same
- * rigid MLS point transform the solver uses, which is smooth but generally does
- * not meet the boundary interpolation, so a fold can appear at the mesh edge.
- * Both are finite for finite input and deterministic.
+ * Points outside the mesh never fail: mapping clamps to the closest surface point
+ * of the closest rest triangle (continuous, piecewise linear, a fold at the
+ * boundary). That nearest mapping is the only outside-mesh behavior; it is finite
+ * for finite input and deterministic.
  *
  * `inverseTransformPoint` builds a second grid over the **deformed** vertex
  * positions, locates the posed point there, and maps the deformed barycentric
@@ -42,22 +40,8 @@ import {
   type Barycentric,
   type TriangleGrid,
 } from '../mesh/pointLocation.js';
-import type { Pin } from '../rig/types.js';
-import { createMlsPointTransform, type MlsPointTransform } from '../solvers/mls.js';
-
-/** Outside-mesh fallback for rest → current mapping. */
-export type OutsideFallback = 'nearest' | 'mls';
-
 /** Options for {@link createDeformationField}. */
 export interface DeformationFieldOptions {
-  /** Outside-mesh behavior; default `'nearest'`. */
-  outside?: OutsideFallback;
-  /**
-   * Pins used by the `'mls'` outside fallback (in the same rest/current form the
-   * solver receives). Ignored by `'nearest'`. Defaults to no pins, i.e. the MLS
-   * fallback is then the identity.
-   */
-  mlsPins?: readonly Pin[];
   /** Prebuilt rest-mesh triangle grid. When omitted, one is built from `restMesh`. */
   restGrid?: TriangleGrid;
 }
@@ -71,8 +55,6 @@ export interface DeformationField {
    * callers must not mutate it.
    */
   readonly positions: Float64Array;
-  /** Effective outside-mesh fallback. */
-  readonly outside: OutsideFallback;
   /** True when `positions` equals the rest vertices exactly (bit-for-bit). */
   readonly isIdentity: boolean;
 
@@ -140,25 +122,13 @@ function interpolateVertices(
   };
 }
 
-export function resolveOutsideFallback(
-  value: OutsideFallback | undefined,
-): OutsideFallback {
-  const outside = value ?? 'nearest';
-  if (outside !== 'nearest' && outside !== 'mls') {
-    throw new RangeError(
-      `Deformation field outside fallback must be "nearest" or "mls", received "${String(outside)}".`,
-    );
-  }
-  return outside;
-}
-
 /**
  * Build a deformation field from an immutable rest mesh and solved positions.
  *
  * Throws `RangeError` when `positions` does not have two values per rest vertex.
- * Non-finite positions are not rejected: the solver registry reports those, and
- * the field maps them through (they stay non-finite) rather than hiding the
- * solver problem.
+ * Non-finite positions are not rejected here: the solver already rejects them
+ * with `SolveError` before a field is built, so a field never hides that problem.
+ * Rest points outside the mesh map to the closest rest triangle's surface.
  */
 export function createDeformationField(
   restMesh: MeshData,
@@ -172,18 +142,9 @@ export function createDeformationField(
     );
   }
 
-  const outside = resolveOutsideFallback(options.outside);
   const solved = Float64Array.from(positions);
   const isIdentity = isIdentityPositions(restMesh, solved);
   const restGrid: TriangleGrid = options.restGrid ?? createTriangleGrid(restMesh);
-
-  let mlsTransform: MlsPointTransform | null = null;
-  if (outside === 'mls') {
-    mlsTransform = createMlsPointTransform(
-      options.mlsPins ?? [],
-      restMesh.vertices.length,
-    );
-  }
 
   let deformedGrid: TriangleGrid | null = null;
   const getDeformedGrid = (): TriangleGrid => {
@@ -208,11 +169,6 @@ export function createDeformationField(
     if (location !== null) {
       const triangle = restGrid.mesh.triangles[location.triangleIndex]!;
       return interpolatePositions(solved, triangle, location.barycentric);
-    }
-
-    if (mlsTransform !== null) {
-      const mapped = mlsTransform.transformPoint({ x, y });
-      return mapped ?? { x, y };
     }
 
     const nearest = nearestTrianglePoint({ x, y }, restGrid.mesh, restGrid);
@@ -262,7 +218,6 @@ export function createDeformationField(
   return {
     restMesh,
     positions: solved,
-    outside,
     isIdentity,
     transformPoint,
     transformPoints,

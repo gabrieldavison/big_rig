@@ -408,7 +408,7 @@ describe('ARAP empty mesh ordering', () => {
     const result = solveArap({
       restMesh: empty,
       pins: [],
-      options: { type: 'arap', maxIterations: 0 },
+      options: { maxIterations: 0 },
     });
 
     expect(result.positions).toHaveLength(0);
@@ -481,7 +481,6 @@ describe('ARAP prepared solver', () => {
       }),
     ];
     const settings = options({
-      type: 'arap',
       maxIterations: 10,
       tolerance: 1e-6,
       influence: 'local',
@@ -524,7 +523,7 @@ describe('ARAP prepared solver', () => {
       pinAt(mesh, 'pin-1', 0, { fixed: true }),
       pinAt(mesh, 'pin-2', last, { position: { x: 5.5, y: 4.25 } }),
     ];
-    const settings = options({ type: 'arap' });
+    const settings = options({});
     const prepared = prepareArap(mesh, pins, settings);
     const before = preparedSnapshot(prepared);
 
@@ -547,7 +546,7 @@ describe('ARAP prepared solver', () => {
       pinAt(mesh, 'pin-1', 0, { fixed: true }),
       pinAt(mesh, 'pin-2', last, { position: { x: 8.5, y: 7.5 } }),
     ];
-    const settings = options({ type: 'arap', maxIterations: 10 });
+    const settings = options({ maxIterations: 10 });
     const solved = solveArap({ restMesh: mesh, pins, options: settings });
     const prepared = prepareArap(mesh, pins, settings);
 
@@ -567,7 +566,7 @@ describe('ARAP prepared solver', () => {
     const first = pinAt(mesh, 'pin-1', 0, { fixed: true });
     const second = pinAt(mesh, 'pin-2', last, { position: { x: 5.5, y: 4.25 } });
     const basePins = [first, second];
-    const settings = options({ type: 'arap' });
+    const settings = options({});
     const prepared = prepareArap(mesh, basePins, settings);
 
     expect(() =>
@@ -604,7 +603,7 @@ describe('ARAP prepared solver', () => {
       pinAt(square, 'pin-3', 2, { position: { x: 1, y: 0 } }),
       pinAt(square, 'pin-4', 3, { fixed: true }),
     ];
-    const settings = options({ type: 'arap' });
+    const settings = options({});
     const prepared = prepareArap(square, pins, settings);
     const stepped = stepArap(prepared, pins, settings);
     const solved = solveArap({ restMesh: square, pins, options: settings });
@@ -641,7 +640,7 @@ describe('ARAP prepared solver', () => {
     ];
     // Keep the detached component outside the influence radius so it stays at
     // rest, as in the pre-region component-freezing behaviour.
-    const settings = options({ type: 'arap', influenceRadius: 1, influence: 'local' });
+    const settings = options({ influenceRadius: 1, influence: 'local' });
     const prepared = prepareArap(mesh, pins, settings);
 
     expect(prepared.freeIndex[4]).toBe(-1);
@@ -732,7 +731,6 @@ describe('ARAP sparse solve and fixture', () => {
     expect(result.positions).toHaveLength(fixtureMesh.vertices.length * 2);
     expect(allFinite(result.positions)).toBe(true);
     expect(maxHardPinError(pins, result.positions)).toBeLessThan(1e-12);
-    expect(result.warnings.some((warning) => warning.code === 'arap-non-finite')).toBe(false);
     expect(result.warnings.some((warning) => warning.code === 'arap-linear-solve')).toBe(false);
 
     // A second invocation uses the same deterministic path and input.

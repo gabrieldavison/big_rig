@@ -21,12 +21,9 @@ function posedSession(): Promise<RigSession> {
     const pin = session.addPin({ x: 6.3, y: 3.7, name: 'Hand' });
     session.setPinPosition(pin.id, 8, 4.5);
     session.setSolverOptions({
-      type: 'arap',
       maxIterations: 7,
       tolerance: 1e-4,
       weights: 'uniform',
-      fallback: 'none',
-      inversionPolicy: 'warn',
     });
     const snapshot = session.snapshot();
     session.restore({
@@ -66,10 +63,7 @@ describe('rig serialize/load round-trip', () => {
     expect(loaded.pins).toEqual(session.pins);
     expect(loaded.pins[0]!.position).toEqual({ x: 8, y: 4.5 });
     expect(loaded.solver).toEqual(session.solver);
-    expect(loaded.solver.type).toBe('arap');
     expect(loaded.solver.maxIterations).toBe(7);
-    expect(loaded.solver.fallback).toBe('none');
-    expect(loaded.solver.inversionPolicy).toBe('warn');
     expect(loaded.poses).toEqual(session.poses);
 
     expect(loaded.source.fileName).toBe('square.svg');

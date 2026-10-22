@@ -95,7 +95,15 @@ test('saves a paired rig, reloads it, and reproduces the saved pose', async ({ p
     version: number;
     source: { fileName: string; sha256: string; embeddedSvg: string | null };
     pins: unknown[];
-    solver: { type: string };
+    solver: {
+      options: {
+        maxIterations: number;
+        tolerance: number;
+        weights: string;
+        influenceRadius: number | string;
+        influence: string;
+      };
+    };
     mesh: {
       vertices: unknown[];
       triangles: unknown[];
@@ -108,8 +116,25 @@ test('saves a paired rig, reloads it, and reproduces the saved pose', async ({ p
   expect(document.source.sha256).toMatch(/^[0-9a-f]{64}$/);
   expect(document.source.embeddedSvg).toBeNull();
   expect(document.pins).toHaveLength(1);
-  // A fresh import uses the new defaults: ARAP and the outer cage.
-  expect(document.solver.type).toBe('arap');
+  // A fresh import uses the new defaults: ARAP (the only solver) with the default
+  // budget and whole-layer influence. The removed selection keys are not written.
+  expect(document.solver.options.maxIterations).toBe(64);
+  expect(document.solver.options.tolerance).toBe(1e-6);
+  expect(document.solver.options.weights).toBe('uniform');
+  expect(document.solver.options.influenceRadius).toBe('auto');
+  expect(document.solver.options.influence).toBe('layer');
+  expect(Object.keys(document.solver)).toEqual(['options']);
+  expect(document.solver).not.toHaveProperty('type');
+  expect(document.solver.options).not.toHaveProperty('type');
+  expect(document.solver.options).not.toHaveProperty('fallback');
+  expect(document.solver.options).not.toHaveProperty('inversionPolicy');
+  expect(Object.keys(document.solver.options).sort()).toEqual([
+    'influence',
+    'influenceRadius',
+    'maxIterations',
+    'tolerance',
+    'weights',
+  ]);
   expect(document.mesh.generator.name).toBe('silhouette-cdt');
   expect(document.mesh.generator.version).toBe(2);
   expect(document.mesh.generator.options.cage).toBe('outer');

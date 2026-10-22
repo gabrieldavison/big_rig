@@ -19,7 +19,6 @@ import type { MeshData, MeshOptions } from '../mesh/generate.js';
 import { DEFAULT_MESH_OPTIONS } from '../mesh/generate.js';
 import { meshBounds, type Triangle } from '../mesh/quality.js';
 import type { Pin, Pose } from '../rig/types.js';
-import type { DeformationFieldOptions } from '../session/field.js';
 import {
   createSessionFromParsed,
   type RigSession,
@@ -47,8 +46,6 @@ export interface LoadRigOptions {
    * `false` rejects the load. The hash itself is always checked.
    */
   allowSourceMismatch?: boolean;
-  /** Optional outside-mesh field behavior for the restored session. */
-  field?: DeformationFieldOptions;
 }
 
 function resolvedGeneratorOptions(options: RigMesh['generator']['options']): Required<MeshOptions> {
@@ -246,11 +243,9 @@ export async function loadRig(options: LoadRigOptions): Promise<RigSession> {
     mesh: meshFromRig(document.mesh),
     pins: pinsFromRig(document),
     solver: {
-      type: document.solver.type,
       ...document.solver.options,
     },
     poses: posesFromRig(document),
     warnings,
-    field: options.field,
   });
 }

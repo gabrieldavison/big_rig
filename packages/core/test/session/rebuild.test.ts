@@ -154,13 +154,13 @@ describe('RigSession.rebuildMesh', () => {
   it('setSolverOptions merges partial settings and re-solves from rest', () => {    const parsed = parseSvg(squareSvg);
     const session = createSessionFromParsed(parsed, {
       mesh: generateMesh(parsed),
-      solver: { type: 'arap', maxIterations: 10 },
+      solver: { maxIterations: 10 },
     });
     const pin = session.addPin({ x: 5, y: 5 });
     session.setPinPosition(pin.id, 6, 6);
 
-    session.setSolverOptions({ type: 'mls' });
-    expect(session.solver.type).toBe('mls');
+    session.setSolverOptions({ influence: 'local' });
+    expect(session.solver.influence).toBe('local');
     expect(session.solver.maxIterations).toBe(10);
 
     const field = session.solve();
@@ -171,7 +171,7 @@ describe('RigSession.rebuildMesh', () => {
     ).toBe(true);
 
     session.setSolverOptions({ maxIterations: 4 });
-    expect(session.solver.type).toBe('mls');
+    expect(session.solver.influence).toBe('local');
     expect(session.solver.maxIterations).toBe(4);
   });
 });

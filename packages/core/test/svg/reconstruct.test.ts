@@ -93,7 +93,6 @@ function nonlinearField(): DeformationField {
   return {
     restMesh: mesh,
     positions: solved,
-    outside: 'nearest',
     isIdentity: false,
     transformPoint(x: number, y: number): Vec2 {
       return {
@@ -193,7 +192,7 @@ function readFixture(): string {
   );
 }
 
-/** The reproducible M2/M3 review pose, using the default MLS solver. */
+/** The reproducible M2/M3 review pose, using the default ARAP solver. */
 function fixtureField(): DeformationField {
   const session = createSessionFromParsed(parseSvg(readFixture()));
   session.addPin({ x: 38.359, y: 36.482, name: 'Torso', fixed: true });

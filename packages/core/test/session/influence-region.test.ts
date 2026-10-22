@@ -101,8 +101,6 @@ describe('session region cache and posed-ness', () => {
       mesh: generateMesh(parseSvg(squareSvg), { targetEdgeLength: 2 }),
       // These cache/invalidation tests exercise the opt-in local region.
       solver: {
-        type: 'arap',
-        fallback: 'none',
         influenceRadius: 4,
         influence: 'local',
       },
@@ -197,7 +195,7 @@ describe('session region cache and posed-ness', () => {
   it('defaults new sessions to whole-layer mode with an inactive region', () => {
     const session = createSessionFromParsed(parseSvg(squareSvg), {
       mesh: generateMesh(parseSvg(squareSvg), { targetEdgeLength: 2 }),
-      solver: { type: 'arap', fallback: 'none' },
+      solver: {},
     });
     expect(session.solver.influence).toBe('layer');
     const movable = session.addPin({ x: 16, y: 16 });

@@ -29,9 +29,10 @@
  * huge radius that leaves no frozen vertices keeps `options.tolerance` exactly.
  *
  * Triangles whose deformed signed area collapses below `ARAP_AREA_EPSILON` or
- * changes sign are reported by index. A non-finite result is also warned about.
- * Both are returned with the computed positions so the caller can decide whether
- * to discard the pose, retry, or fall back (task 10 owns fallback selection).
+ * changes sign are reported by index and returned with the computed positions,
+ * as warnings the caller can surface. A non-finite result is not returned at
+ * all: the solve throws `SolveError` (`code: 'non-finite-solve'`) so NaN
+ * geometry never reaches the field, the preview, or the exporter.
  */
 
 import type { Vec2 } from '../geometry/point.js';
@@ -40,6 +41,7 @@ import { triangleSignedArea, type Triangle } from '../mesh/quality.js';
 import type { Pin, SolverOptions } from '../rig/types.js';
 import { DEFAULT_SOLVER_OPTIONS, resolveSolverOptions } from '../rig/types.js';
 import type { Warning } from '../types.js';
+import { assertFiniteSolveResult } from './errors.js';
 import {
   influenceBandInnerRadius,
   isPosedPin,
@@ -79,7 +81,7 @@ export const ARAP_AREA_EPSILON = 1e-12;
  */
 export const REGION_POSITION_TOLERANCE_BBOX_FRACTION = 1e-4;
 
-/** Stable solver identifier for later registry/fallback tasks. */
+/** Stable identifier for the single ARAP solver. */
 export const ARAP_SOLVER_NAME = 'arap';
 
 /**
@@ -748,13 +750,6 @@ function detectInvertedTriangles(
   return inverted;
 }
 
-function positionsAreFinite(positions: Float64Array): boolean {
-  for (const value of positions) {
-    if (!Number.isFinite(value)) return false;
-  }
-  return true;
-}
-
 /**
  * Build the per-mesh, per-pin-set ARAP system once.
  *
@@ -987,11 +982,14 @@ function runArapStep(
     positions[vertex * 2 + 1] = constraints.hardTarget[vertex * 2 + 1]!;
   }
 
+  // A non-finite pose is never returned: reject it here, before inversion
+  // detection, so no caller can observe NaN geometry.
+  assertFiniteSolveResult(positions, 'arap');
+
   const positionTolerance = effectivePositionTolerance(prepared, resolved.tolerance);
   const positionalConverged =
     freeCount === 0 ? true : !nonFinite && maxChange <= positionTolerance;
   const converged = positionalConverged && linearConverged;
-  const finite = positionsAreFinite(positions);
   const invertedTriangles = detectInvertedTriangles(vertices, triangles, positions);
   const warnings: Warning[] = [...constraints.warnings];
 
@@ -1000,16 +998,6 @@ function runArapStep(
       warning(
         'arap-linear-solve',
         `The sparse Laplacian solve did not reach its fixed tolerance (last relative residual ${lastLinearResidual.toExponential(3)}).`,
-      ),
-    );
-  }
-
-  if (!finite) {
-    warnings.push(
-      warning(
-        'arap-non-finite',
-        'The ARAP solve produced non-finite vertex coordinates; the returned positions are not a valid pose.',
-        'error',
       ),
     );
   }
@@ -1044,8 +1032,9 @@ function runArapStep(
  *
  * Throws `RangeError` when the supplied pins do not match the prepared pin set
  * (`meshVertex`, `fixed`, `strength` in input order); a position-only pin move
- * is allowed. The result reports `iterations: 1` and never emits the
- * `solveArap` iteration cap warning.
+ * is allowed. Throws `SolveError` (`code: 'non-finite-solve'`) when the step's
+ * positions contain a non-finite value. The result reports `iterations: 1` and
+ * never emits the `solveArap` iteration cap warning.
  */
 export function stepArap(
   prepared: ArapPrepared,
@@ -1062,9 +1051,11 @@ export function stepArap(
  * This is the commit/export entry point: it prepares the system once and then
  * runs one local/global iteration per step (warm-starting from the previous
  * result) until convergence or `options.maxIterations`. It throws `RangeError`
- * for malformed topology or non-finite rest/pin coordinates; geometric failures
- * after the solve are reported through `warnings`, `invertedTriangles`, and
- * `converged` instead of throwing.
+ * for malformed topology or non-finite rest/pin coordinates, and `SolveError`
+ * (`code: 'non-finite-solve'`) when the solved positions are non-finite; other
+ * geometric failures after the solve (inverted triangles, non-convergence, a
+ * linear-solve residual) are still reported through `warnings`,
+ * `invertedTriangles`, and `converged` instead of throwing.
  */
 export function solveArap(input: SolveInput): SolveResult {
   const restMesh = input.restMesh;
@@ -1129,8 +1120,11 @@ export function solveArap(input: SolveInput): SolveResult {
     if (positionalConverged) break;
   }
 
+  // Unreachable in practice — every `runArapStep` above throws on a non-finite
+  // pose — but it keeps the exported `solveArap` contract local and explicit.
+  assertFiniteSolveResult(positions, 'arap');
+
   const converged = positionalConverged && linearConverged;
-  const finite = positionsAreFinite(positions);
   const warnings: Warning[] = [...constraintsWarnings];
 
   if (!linearConverged) {
@@ -1138,16 +1132,6 @@ export function solveArap(input: SolveInput): SolveResult {
       warning(
         'arap-linear-solve',
         `The sparse Laplacian solve did not reach its fixed tolerance (last relative residual ${lastLinearResidual.toExponential(3)}).`,
-      ),
-    );
-  }
-
-  if (!finite) {
-    warnings.push(
-      warning(
-        'arap-non-finite',
-        'The ARAP solve produced non-finite vertex coordinates; the returned positions are not a valid pose.',
-        'error',
       ),
     );
   }
@@ -1163,7 +1147,7 @@ export function solveArap(input: SolveInput): SolveResult {
     );
   }
 
-  if (!converged && finite && invertedTriangles.length === 0) {
+  if (!converged && invertedTriangles.length === 0) {
     warnings.push(
       warning(
         'arap-not-converged',
@@ -1175,7 +1159,7 @@ export function solveArap(input: SolveInput): SolveResult {
   return { positions, iterations, converged, invertedTriangles, warnings };
 }
 
-/** ARAP solver object used by the task-10 registry. */
+/** ARAP solver object used by the session and benchmarks. */
 export const arapSolver: Solver = {
   solve: solveArap,
 };

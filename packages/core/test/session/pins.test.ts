@@ -308,33 +308,30 @@ describe('pin IDs and solver options', () => {
 
   it('defines the v1 solver option shape once with plan defaults', () => {
     expect(DEFAULT_SOLVER_OPTIONS).toEqual({
-      type: 'arap',
       maxIterations: 64,
       tolerance: 1e-6,
       weights: 'uniform',
-      fallback: 'mls',
-      inversionPolicy: 'warn',
       influenceRadius: 'auto',
       influence: 'layer',
     });
     expect(resolveSolverOptions()).toEqual({ ...DEFAULT_SOLVER_OPTIONS });
-    expect(resolveSolverOptions({ type: 'arap' })).toEqual({
+    expect(resolveSolverOptions({ influence: 'local' })).toEqual({
       ...DEFAULT_SOLVER_OPTIONS,
-      type: 'arap',
+      influence: 'local',
     });
-    expect(resolveSolverOptions({ type: 'mls', maxIterations: 4 })).toEqual({
+    expect(resolveSolverOptions({ influence: 'local', maxIterations: 4 })).toEqual({
       ...DEFAULT_SOLVER_OPTIONS,
-      type: 'mls',
+      influence: 'local',
       maxIterations: 4,
     });
 
     const session = createSessionFromParsed(syntheticSvgSession().parsed, {
       mesh: syntheticMesh(),
-      solver: { type: 'mls', tolerance: 1e-4 },
+      solver: { influence: 'local', tolerance: 1e-4 },
     });
     expect(session.solver).toEqual({
       ...DEFAULT_SOLVER_OPTIONS,
-      type: 'mls',
+      influence: 'local',
       tolerance: 1e-4,
     });
   });
@@ -463,7 +460,7 @@ describe('snapshots', () => {
     const session = createSessionFromParsed(fixtureParsed, {
       mesh: fixtureMesh,
       source: { fileName: 'ink-gesture.svg' },
-      solver: { type: 'mls', maxIterations: 4 },
+      solver: { maxIterations: 4 },
       poses: [{ id: 'pose-1', name: 'Pose', positions: {} }],
     });
     const pin = session.addPin({ x: point.x, y: point.y, name: 'Hand' });
@@ -488,7 +485,6 @@ describe('snapshots', () => {
     ]);
     expect(snapshot.solver).toEqual({
       ...DEFAULT_SOLVER_OPTIONS,
-      type: 'mls',
       maxIterations: 4,
     });
     expect(snapshot.poses).toEqual([{ id: 'pose-1', name: 'Pose', positions: {} }]);

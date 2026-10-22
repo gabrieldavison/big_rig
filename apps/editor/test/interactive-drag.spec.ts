@@ -20,12 +20,12 @@ import {
  * `renderPose()` asks the session for `solve({ interactive: transaction !== null })`,
  * so a drag frame runs one warm-started ARAP step and pointer-up (`flushPreviewNow`
  * with no transaction) runs the full solve from rest. The solve mode is internal,
- * so this asserts what the UI exposes: drag frames stay on ARAP, never fall back or
- * fail, keep the pose live, and the pose committed at pointer-up is exactly what a
- * later full solve from rest reproduces. `editorState.test.ts` asserts the
+ * so this asserts what the UI exposes: drag frames stay on ARAP, never fail, keep
+ * the pose live, and the pose committed at pointer-up is exactly what a later full
+ * solve from rest reproduces. `editorState.test.ts` asserts the
  * `interactive` flag itself at the store boundary.
  */
-test('drag frames solve on ARAP without fallback and pointer-up commits the full solve', async ({
+test('drag frames stay on ARAP and pointer-up commits the full solve', async ({
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
@@ -64,7 +64,6 @@ test('drag frames solve on ARAP without fallback and pointer-up commits the full
     .poll(async () => maxTokenDelta(await allPathData(page), restPaths), { timeout: 15_000 })
     .toBeGreaterThan(0.001);
   await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
-  await expect(warningList).not.toContainText('solver-fallback-mls');
   await expect(warningList).not.toContainText('arap-');
   await expect(warningList).not.toContainText('solver-failed');
   await expect(page.getByTestId('status-message')).not.toContainText('Solve failed');
@@ -81,7 +80,6 @@ test('drag frames solve on ARAP without fallback and pointer-up commits the full
   await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
   expect(await detailsText(page, 'status-solve')).not.toBe('—');
   expect(await detailsText(page, 'status-preview')).not.toBe('—');
-  await expect(warningList).not.toContainText('solver-fallback-mls');
   await expect(warningList).not.toContainText('arap-');
   await expectWarningsBadgeAbsent(page);
   await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'true');
@@ -116,15 +114,13 @@ test('a folding drag keeps ARAP and surfaces the inverted-triangles warning at p
   await page.getByTestId('inspector-pin-fixed').check();
   await showInspectorTab(page, 'document');
 
-  // A large drag against the fixed anchor folds the coarse cage. The default
-  // policy keeps the finite ARAP result and the pointer-up commit surfaces the
-  // inversion warning instead of swapping in MLS.
+  // A large drag against the fixed anchor folds the coarse cage. ARAP keeps the
+  // finite result and the pointer-up commit surfaces the inversion warning.
   await dragPin(page, 'pin-pin-1', 180, 90, { leadIn: true, steps: 4 });
 
   const warningList = page.getByTestId('warning-list');
   await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
   await expect(warningList).toContainText('arap-inverted-triangles');
-  await expect(warningList).not.toContainText('solver-fallback-mls');
   await expect(page.getByTestId('status-warnings')).toBeVisible();
   await expect(page.getByTestId('status-message')).not.toContainText('Solve failed');
   expect(consoleCapture.errors).toEqual([]);

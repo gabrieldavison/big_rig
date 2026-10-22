@@ -10,7 +10,6 @@ import {
   dragPin,
   expectWarningsBadgeAbsent,
   importFixture,
-  maxTokenDelta,
   meshCenters,
   setRangeValue,
   showInspectorTab,
@@ -373,70 +372,6 @@ test('changing mesh density preserves pins and is one undo entry', async ({ page
 
   await showInspectorTab(page, 'pins');
   await expect(page.getByTestId('selected-pin-name')).toHaveText('Keep me');
-
-  expect(consoleCapture.errors).toEqual([]);
-});
-
-test('changing solver type re-solves the current pose', async ({ page }) => {
-  const consoleCapture = captureConsoleErrors(page);
-  await importFixture(page);
-  const original = await allPathData(page);
-
-  const centers = await meshCenters(page, 8);
-  const center = centers[0];
-  const anchor = centers[7];
-  expect(center).toBeDefined();
-  expect(anchor).toBeDefined();
-  if (center === undefined || anchor === undefined) return;
-  await addPinAt(page, center, { expectPin: 'pin-pin-1' });
-  await page.getByTestId('tool-add-pin').click();
-  await page.mouse.click(anchor.x, anchor.y);
-  await expect(page.getByTestId('pin-pin-2')).toBeVisible();
-  // Lock the second pin from the canvas selection and the editor.
-  await page.getByTestId('pin-pin-2').click();
-  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'true');
-  await page.getByTestId('inspector-pin-fixed').check();
-  await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-fixed', 'true');
-  await expect(page.getByTestId('selected-pin-state')).toHaveText('Fixed · 100%');
-
-  // ARAP is the default for a fresh import. A small pose keeps ARAP away from
-  // its inversion fallback, so the ARAP and MLS outputs genuinely differ.
-  await dragPin(page, 'pin-pin-1', 14, 7, { leadIn: true, steps: 4 });
-  await waitForPose(page, original);
-  await showInspectorTab(page, 'document');
-  await expect(page.getByTestId('warning-list')).not.toContainText('solver-fallback-mls');
-  await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
-
-  await page.getByTestId('solver-advanced').locator('summary').click();
-  await expect(page.getByTestId('inspector-solver-current')).toHaveText('ARAP');
-
-  // MLS stays selectable; its pose genuinely differs from the ARAP pose.
-  await page.getByTestId('inspector-solver-type').selectOption('mls');
-  await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
-  await expect(page.getByTestId('inspector-solver-current')).toHaveText('MLS');
-  expect(await detailsText(page, 'status-solve')).not.toBe('—');
-  const mlsPose = await allPathData(page);
-
-  // Switching back re-solves from rest; each switch is one history entry and a
-  // repeated switch reproduces the same pose byte-for-byte.
-  await page.getByTestId('inspector-solver-type').selectOption('arap');
-  await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
-  await expect(page.getByTestId('inspector-solver-current')).toHaveText('ARAP');
-  const arapPose = await allPathData(page);
-  expect(maxTokenDelta(arapPose, mlsPose)).toBeGreaterThan(0.000001);
-
-  await page.getByTestId('inspector-solver-type').selectOption('mls');
-  await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
-  expect(maxTokenDelta(await allPathData(page), mlsPose)).toBeLessThan(1e-9);
-
-  await page.getByTestId('inspector-solver-type').selectOption('arap');
-  await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
-  expect(maxTokenDelta(await allPathData(page), arapPose)).toBeLessThan(1e-9);
-
-  await page.getByTestId('undo-button').click();
-  await expect(page.getByTestId('status-solver-type')).toHaveText('MLS');
-  await page.getByTestId('redo-button').click();
-  await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
 
   expect(consoleCapture.errors).toEqual([]);
 });

@@ -24,7 +24,7 @@ export const INFLUENCE_RADIUS_EDGE_MULTIPLIER = 4;
 /** Falloff band width as a fraction of the resolved radius (`0.35` → outer 35%). */
 export const INFLUENCE_FALLOFF_BAND_RATIO = 0.35;
 
-/** Fallback radius used when the rest mesh records no usable `targetEdgeLength`. */
+/** Default radius used when the rest mesh records no usable `targetEdgeLength`. */
 export const DEFAULT_INFLUENCE_RADIUS = 12;
 
 /**

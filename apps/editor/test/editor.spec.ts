@@ -412,7 +412,7 @@ test('advanced mesh and solver disclosures start collapsed and open on demand', 
   await expect(meshAdvanced).not.toHaveAttribute('open', '');
   await expect(solverAdvanced).not.toHaveAttribute('open', '');
   await expect(page.getByTestId('inspector-mesh-simplify')).toBeHidden();
-  await expect(page.getByTestId('inspector-solver-type')).toBeHidden();
+  await expect(page.getByTestId('inspector-solver-influence')).toBeHidden();
 
   await meshAdvanced.locator('summary').click();
   await expect(meshAdvanced).toHaveAttribute('open', '');
@@ -421,10 +421,8 @@ test('advanced mesh and solver disclosures start collapsed and open on demand', 
 
   await solverAdvanced.locator('summary').click();
   await expect(solverAdvanced).toHaveAttribute('open', '');
-  await expect(page.getByTestId('inspector-solver-type')).toBeVisible();
+  await expect(page.getByTestId('inspector-solver-influence')).toBeVisible();
   await expect(page.getByTestId('inspector-solver-iterations')).toBeVisible();
-  await expect(page.getByTestId('inspector-solver-fallback')).toBeVisible();
-  await expect(page.getByTestId('inspector-solver-inversion')).toBeVisible();
 });
 
 test('scroll pan, pinch zoom, and fit-to-view keep viewBox coordinates authoritative', async ({ page }) => {

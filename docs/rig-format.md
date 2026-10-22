@@ -14,8 +14,10 @@ Related: [README](../README.md) · [Technical approach](technical-approach.md) �
 - `version` is an integer and starts at `1`.
 - **All coordinates are source-SVG viewBox user units, `y` down.** Screen pixels, zoom, pan,
   selection, and other editor state are never serialized.
-- The schema carries **no defaults**. A valid document must state its solver type and every
-  solver option; loading never silently substitutes a different solver.
+- The schema carries **no defaults**. A valid document must state its solver options
+  (`maxIterations`, `tolerance`, `weights`); `influenceRadius` and `influence` may be omitted and
+  resolve to `"auto"` and `"layer"`. There is one solver (ARAP); loading never substitutes a
+  different deformation model.
 - The stored mesh is authoritative. Loading reuses it verbatim and never regenerates it.
 
 ## Field table
@@ -29,7 +31,7 @@ Related: [README](../README.md) · [Technical approach](technical-approach.md) �
 | `source` | object | yes | Source identity; see below. |
 | `mesh` | object | yes | Rest mesh; see below. |
 | `pins` | array | yes | May be empty; see below. |
-| `solver` | object | yes | Solver type and options; see below. |
+| `solver` | object | yes | Solver options; see below. |
 | `poses` | array | no | Named poses; see below. |
 | `meta` | object | yes | Creation/application metadata. |
 
@@ -79,18 +81,24 @@ is additive and optional. The committed example rig deliberately stores `cage: "
 
 | Field | Type | Rules |
 | --- | --- | --- |
-| `type` | `"arap"` \| `"mls"` | `"arap"` is the default for new sessions; MLS remains selectable. Old rigs keep their stored type (the committed example is `"mls"`). |
-| `options.maxIterations` | integer | Positive. New sessions default to `64` (the iterative local/global solve can be slow, especially in local mode); an old rig keeps its persisted value, and the committed old-rig fixture stores `10`. Kept in the shape even though MLS solves directly. |
-| `options.tolerance` | number | Finite, `> 0`. |
-| `options.weights` | `"uniform"` | Only uniform weights are supported. |
-| `options.fallback` | `"mls"` \| `"none"` | `"mls"` is the default. Under the default policy it applies to non-finite ARAP output; it also covers finite inversions when `inversionPolicy` is explicitly `"fallback"`. MLS never falls back to ARAP. |
-| `options.inversionPolicy` | `"warn"` \| `"fallback"` | Default `"warn"`: keep a finite inverted ARAP result and surface `arap-inverted-triangles`. `"fallback"` opts into the previous MLS substitution and `solver-fallback-mls`. |
-| `options.influenceRadius` | `"auto"` \| number | Optional. Absent or `"auto"` resolves per mesh to `4 × generator.options.targetEdgeLength` (12 units on the 3.0-unit outer cage, 4 on the 1.0-unit ink cage). An explicit value is a finite, positive length in viewBox units. Applies to the ARAP local mode only; whole-layer ARAP and MLS ignore it. |
-| `options.influence` | `"local"` \| `"layer"` | Optional. `"layer"` (the default when absent) solves the whole layer mesh globally with no region freeze (Photopea-style); the resolved radius is diagnostics only. `"local"` is the opt-in mode that applies the ARAP radius/band region and freezes the rest of the mesh. Applies to ARAP only; MLS is always global. |
+| `options.maxIterations` | integer | Positive; default `64`. It is the ARAP local/global iteration cap, and the committed example stores `64`. |
+| `options.tolerance` | number | Finite, `> 0`; default `1e-6`. |
+| `options.weights` | `"uniform"` | Only uniform weights are supported; default `"uniform"`. |
+| `options.influenceRadius` | `"auto"` \| number | Optional; default `"auto"`, which resolves per mesh to `4 × generator.options.targetEdgeLength` (12 units on the 3.0-unit outer cage, 4 on the 1.0-unit ink cage). An explicit value is a finite, positive length in viewBox units. It applies to the ARAP local mode only; whole-layer ARAP ignores it (the resolved value is diagnostics). |
+| `options.influence` | `"local"` \| `"layer"` | Optional; default `"layer"`. `"layer"` solves the whole layer mesh globally with no region freeze (Photopea-style) and is what the committed example stores. `"local"` is the opt-in mode that applies the ARAP radius/band region and freezes the rest of the mesh. |
 
-Loading keeps stored solver values as-is: a rig that persisted `"fallback"` keeps it, an old rig
+`big-rig` v1 stores exactly one deformation solver, ARAP, so there is no solver-selection field:
+the rig records the ARAP options only. Loading keeps stored option values as-is — an old rig
 without `influenceRadius` loads as `"auto"`, an old rig without `influence` loads as the
-whole-layer default `"layer"`, and no migration or format-version bump is applied.
+whole-layer default `"layer"` — and no migration or format-version bump is applied.
+
+**Reading older files.** Documents written before this build may still carry `solver.type`,
+`solver.options.fallback`, and `solver.options.inversionPolicy` (including `type: "mls"`). They
+load normally: the Zod schema is non-strict, so those unknown keys are accepted and stripped and
+the rig then solves as ARAP with the stored options resolved against the ARAP defaults. This
+stripping is the whole migration story — there is no migration step, no version bump
+(`RIG_VERSION` stays `1`), and no legacy-key warning. A rig written that way re-solves to a
+different pose than MLS produced, because MLS no longer exists.
 
 ### `poses[]` (optional)
 
@@ -160,13 +168,10 @@ not the real fixture; the included example has 1,377 vertices / 2,154 triangles 
     }
   ],
   "solver": {
-    "type": "arap",
     "options": {
       "maxIterations": 64,
       "tolerance": 0.000001,
       "weights": "uniform",
-      "fallback": "mls",
-      "inversionPolicy": "warn",
       "influenceRadius": "auto",
       "influence": "layer"
     }
@@ -229,7 +234,7 @@ history/selection/viewport, and marks the document clean.
 
 ### Loading pipeline
 
-`loadRig({ svg?, rig, allowSourceMismatch?, field? })`:
+`loadRig({ svg?, rig, allowSourceMismatch? })`:
 
 1. Accepts a parsed object or JSON text and runs `migrateRig`.
 2. Checks the `format`/`version` envelope. Unknown formats, non-integer versions, versions
@@ -334,6 +339,9 @@ metadata, and uses the same core session/exporter. See
 - A reader must **never** silently apply an older interpretation to newer data. Newer,
   non-integer, or missing versions and unknown formats fail with actionable errors that tell the
   user to upgrade the reader or re-save.
+- **One accepted exception, documented above:** the removal of `solver.type`,
+  `solver.options.fallback`, and `solver.options.inversionPolicy` needed no bump because a v1
+  reader strips those keys instead of misreading them; the current reader cannot write them.
 - Additive optional fields may stay within v1 only if existing v1 readers still accept them
   (for example `generator.options.maxComponents`, `generator.options.cage`, and
   `solver.options.influence`, all added after the original plan). Anything an older reader would

@@ -108,7 +108,7 @@ function pinAt(
 
 function options(patch: Partial<SolverOptions> = {}): SolverOptions {
   // These region/band tests exercise the opt-in local mode explicitly.
-  return { type: 'arap', fallback: 'none', influence: 'local', ...patch };
+  return { influence: 'local', ...patch };
 }
 
 function restPositions(mesh: MeshData): Float64Array {
@@ -243,7 +243,7 @@ describe('ARAP influence region', () => {
 
     // Omitting `influence` resolves to the whole-layer default in both the
     // prepared and one-shot solver entry points.
-    const implicitOptions: SolverOptions = { type: 'arap', fallback: 'none' };
+    const implicitOptions: SolverOptions = {};
     const implicitLayer = solveArap({
       restMesh: fixtureMesh,
       pins,
@@ -485,7 +485,6 @@ describe('ARAP influence region', () => {
       );
     }
     expect(maxRegionDelta).toBeLessThan(1e-7);
-    expect(second.warnings.some((warning) => warning.code === 'arap-non-finite')).toBe(false);
 
     // eslint-disable-next-line no-console
     console.log(

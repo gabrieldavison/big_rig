@@ -123,8 +123,8 @@ function identityFieldForViewBox(parsed: ParsedSvg): DeformationField {
  * The reproducible M2 review pose on the real fixture using the current defaults:
  * the outer cage and the default ARAP solver path. On this aggressive pose the
  * default whole-layer ARAP reports 3 inverted triangles (the opt-in local region
- * records 8); the default `inversionPolicy: 'warn'` keeps the finite folded ARAP
- * result and surfaces `arap-inverted-triangles` instead of substituting MLS.
+ * records 8); the default `warn` inversion policy keeps the finite folded ARAP
+ * result and surfaces `arap-inverted-triangles`; no substitution model exists.
  */
 function fixturePoseField(parsed: ParsedSvg): DeformationField {
   const session = createSessionFromParsed(parsed);

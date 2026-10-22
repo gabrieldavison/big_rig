@@ -16,13 +16,14 @@ saved rig and posed export are included beside it.
 - a pose editor: move pins to produce one static, editable SVG pose;
 - a shape-aware warp: the rest mesh follows the outer silhouette (holes are covered by
   default), not its bounding box;
-- configurable: new documents use the coarse outer cage (3.0-unit target edge) and ARAP by
-  default; the legacy ink-with-holes cage (1.0 unit) and MLS remain selectable;
+- configurable: new documents use the coarse outer cage (3.0-unit target edge); the legacy
+  ink-with-holes cage (1.0 unit) stays selectable;
+- one solver: ARAP owns deformation — there is no solver selection, no second solver, and no
+  substitution path;
 - whole layer by default: ARAP solves the whole layer mesh globally (Photopea-style), so the
   pose stays smooth and distant marks move with the drag; the Document → Solver advanced
   **Influence** select can switch ARAP to **Local radius** (auto `4 ×` target edge, with a smooth
   falloff band) to restrict the solve to the posed pins' region and keep the far side at rest;
-  MLS remains a smooth global selection;
 - a vector pipeline: export rewrites real `<path>` data and preserves groups, transforms,
   fill rules, compound paths, styles, unsupported content, and the root viewBox (expanded
   only when the pose would otherwise be cropped);
@@ -79,7 +80,7 @@ Run all commands from the repository root.
 | `npm run test:e2e` | Run all Playwright projects; starts all three dev servers (ports 24780/4781/4782). |
 | `npm run test:e2e:editor` | Run only the editor Playwright project. |
 | `npm run test:e2e:runtime` | Run only the runtime-example Playwright project. |
-| `npm run bench` | Run the Vitest benchmarks (real mesh generation, ARAP/MLS solves, preview, pose/reset, and view paint). |
+| `npm run bench` | Run the Vitest benchmarks (real mesh generation, ARAP solves, preview, pose/reset, and view paint). |
 
 Notes:
 
@@ -118,7 +119,9 @@ To open the included example pose instead:
 1. Choose **Load Rig…**.
 2. Select `fixtures/ink-gesture.rig.json` **and** `fixtures/ink-gesture.svg` (paired mode).
 3. The saved mesh, six pins, solver settings, and pose are restored. Exporting reproduces
-   [`fixtures/ink-gesture.posed.svg`](fixtures/ink-gesture.posed.svg) byte-for-byte.
+   [`fixtures/ink-gesture.posed.svg`](fixtures/ink-gesture.posed.svg) byte-for-byte. The pose is
+   the real default behaviour rather than a warning-free demo: the whole-layer ARAP solve folds 4
+   triangles and surfaces `arap-inverted-triangles`, and the posed export visibly shows the fold.
 
 For the runtime proof, run `npm run dev:runtime` and open <http://localhost:4781>. It loads the
 same paired fixtures and exposes `window.bigRig.setPin`, `setPins`, `reset`, and `exportSVG`;
@@ -167,7 +170,8 @@ current frame as SVG; see [`apps/animation-demo/README.md`](apps/animation-demo/
    immutable rest mesh; ARAP solves the whole layer globally by default, so the pose stays
    internally consistent while distant marks move, or the opt-in local radius mode when selected
    keeps the far side at rest. A folded finite ARAP result is kept and warned
-   (`arap-inverted-triangles`), not replaced by MLS. The status bar shows the live X/Y readout
+   (`arap-inverted-triangles`); a non-finite result throws a `SolveError` instead of rendering a
+   NaN pose. The status bar shows the live X/Y readout
    on wide layouts. Fixed pins stay at rest and cannot be dragged. Arrow keys nudge every
    selected movable pin by 1 unit, `Shift`+arrows by 5; `Escape` cancels a marquee or drag
    (restoring the drag-start pose) or clears the selection.
@@ -191,7 +195,7 @@ current frame as SVG; see [`apps/animation-demo/README.md`](apps/animation-demo/
 Cage, mesh density/dilation, and solver settings live in the **Document** tab; advanced sections
 are collapsed by default. A fresh import uses the outer cage at 3.0 units, ARAP, and the
 whole-layer influence default; the committed example rig keeps its stored ink cage, 1.0-unit
-density, explicit legacy local provenance, and MLS solver (which ignores influence). Switching
+density, whole-layer default provenance, and the default ARAP options. Switching
 cage re-defaults the target edge to the new mode's value (outer 3.0 / ink 1.0), replacing any
 custom density. Undo/redo covers pin, mesh, and solver edits; loads start a fresh history.
 The layout is reviewed at 1440px and supports down to 1024px with no horizontal overflow;
@@ -276,9 +280,9 @@ Package boundaries:
 
 ## Documentation
 
-- [Technical approach](docs/technical-approach.md) — mesh pipeline, solvers, deformation field,
-  adaptive Bézier reconstruction, coordinate conventions, measured performance, limitations,
-  and future work.
+- [Technical approach](docs/technical-approach.md) — mesh pipeline, the ARAP solver, the
+  deformation field, adaptive Bézier reconstruction, coordinate conventions, measured
+  performance, limitations, and future work.
 - [Rig format](docs/rig-format.md) — `big-rig` v1 schema, source hashing, paired vs embedded
   source, validation/migration, public loading API, and versioning policy.
 - [UI guidelines](docs/ui-guidelines.md) — the implemented UI contract: document-first shell,
@@ -308,18 +312,11 @@ These are documented in detail in the technical approach and reviews:
 
 - **Thin bridges and ARAP inversion.** The default 0.5-unit dilation joins the fixture into one
   deformable component, and the outer cage reduces slivers (2 sub-5° triangles versus 173 in
-  the ink cage). Thin regions can still invert under ARAP on aggressive poses; the default
-  `inversionPolicy: 'warn'` keeps the finite folded ARAP result and surfaces
-  `arap-inverted-triangles` instead of silently substituting MLS. Explicit
-  `inversionPolicy: 'fallback'` still opts into the old MLS substitution, and non-finite output
-  still falls back when `fallback: 'mls'`.
-- **MLS is global when selected.** Distant/disconnected marks move as a group; inverse-square
-  falloff can be very localized near a pin. There is no radius/region influence for MLS. A
-  compact-support MLS variant was evaluated and rejected (D8): weight normalisation cancels the
-  kernel, so one pin maps to a full translation inside the radius with a hard cut to identity at
-  the radius, folding thin strokes even for ~2-unit drags. This is a limitation of the selectable
-  MLS solver, not the default behaviour. ARAP's local radius mode is the only local solver path,
-  and it is an explicit opt-in.
+  the ink cage). Thin regions can still invert under ARAP on aggressive poses; the solver keeps
+  that finite folded ARAP result and surfaces `arap-inverted-triangles`. The committed example
+  pose is the documented case: 4 inverted triangles under the default whole-layer solve.
+  Non-finite output is never rendered as geometry — it throws a `SolveError`
+  (`non-finite-solve`), which the editor shows as a status message.
 - **Whole-layer ARAP is global by default.** Whole layer is the Photopea-style default: it avoids
   the local region freeze and spikes, but distant marks move with the pose (measured mean 2.496
   units over the far field for a one-pin 20-unit drag, versus exactly 0 in local mode). Select
@@ -334,9 +331,10 @@ These are documented in detail in the technical approach and reviews:
   root-level `transform` or root-level CSS geometry is not applied to the overlay. Percentage and
   font-relative lengths are unresolved headlessly. Rigs saved from a derived working viewBox can
   regenerate differently on a later remesh.
-- **Outside-mesh mapping.** The default nearest-triangle fallback is continuous but not smooth;
-  the MLS outside fallback is discontinuous at the mesh boundary (measured ~1.96-unit gap on the
-  fixture).
+- **Outside-mesh mapping.** Points outside the mesh take the nearest-point mapping, which is
+  continuous but not smooth (it folds at the mesh boundary). That nearest mapping is the only
+  outside-mesh behaviour, and posed clicks outside the deformed mesh are rejected rather than
+  extrapolated.
 - **No built-in animation.** Static poses only. Named poses exist in the rig schema but have
   no editor UI in v1. The standalone [animation demo](apps/animation-demo/README.md) adds
   app-level keyframes and playback, but the core engine still has no timeline or playback API.

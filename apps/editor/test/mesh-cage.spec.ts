@@ -168,8 +168,8 @@ test('the cage select rebuilds the mesh, preserves pins, and is one undo entry',
   expect(await meshCounts(page)).toEqual(inkWithPins);
 
   // The reopened ink cage is the legacy fine mesh; with a posed pin ARAP may report
-  // collapse and fall back to MLS (that is core solver policy, not a rebuild
-  // failure). The rebuild itself must never abort, and the pins stay put.
+  // collapse (that is core solver behaviour, not a rebuild failure). The rebuild
+  // itself must never abort, and the pins stay put.
   await expect(page.getByTestId('warning-list')).not.toContainText('mesh-rebuild-aborted');
   await expect(page.getByTestId('status-pins')).toHaveText('2');
 

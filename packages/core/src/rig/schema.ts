@@ -3,8 +3,8 @@
  *
  * Zod is the single source of truth for the serialized shape; every exported rig
  * type is inferred from a schema below. The schema deliberately carries **no
- * defaults**: a valid document must state its solver type and options, so loading
- * a rig never silently substitutes ARAP (or any other) settings. `serializeRig`
+ * defaults**: a valid document must state its solver options, so loading a rig
+ * never silently substitutes ARAP (or any other) settings. `serializeRig`
  * writes the session's fully resolved options.
  *
  * Coordinates are source-SVG viewBox user units (`y` down). Screen pixels and
@@ -93,14 +93,20 @@ export const rigPinSchema = z.object({
   meshVertex: nonNegativeInteger,
 });
 
+/**
+ * The rig solver block.
+ *
+ * Documents written before this format change may still carry legacy solver
+ * selection keys on `solver` and inside `solver.options` (the former solver
+ * choice, substitution mode, and inversion handling). The non-strict object
+ * strips those unknown keys, which is the supported migration for those files
+ * (no version bump or migration step is needed).
+ */
 export const rigSolverSchema = z.object({
-  type: z.enum(['arap', 'mls']),
   options: z.object({
     maxIterations: positiveInteger,
     tolerance: positiveFiniteNumber,
     weights: z.literal('uniform'),
-    fallback: z.enum(['mls', 'none']),
-    inversionPolicy: z.enum(['warn', 'fallback']),
     /** Optional for rigs written before feature 004; the loader resolves `'auto'`. */
     influenceRadius: z.union([z.literal('auto'), positiveFiniteNumber]).optional(),
     /**

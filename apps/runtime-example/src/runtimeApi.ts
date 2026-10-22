@@ -72,13 +72,16 @@ export interface RuntimeSourceMetadata {
   readonly viewBox: readonly [number, number, number, number] | null;
 }
 
-/** Read-only solver settings currently used by the runtime. */
+/**
+ * Read-only solver settings currently used by the runtime.
+ *
+ * The runtime uses the single structure-preserving ARAP solver, so there is no
+ * solver selection, fallback, or inversion-policy field to report: only the
+ * iteration budget and convergence tolerance are exposed.
+ */
 export interface RuntimeSolverMetadata {
-  readonly type: 'arap' | 'mls';
   readonly maxIterations: number;
   readonly tolerance: number;
-  readonly fallback: 'mls' | 'none';
-  readonly inversionPolicy: 'warn' | 'fallback';
 }
 
 /** Read-only rig identity exposed through `window.bigRig.rig`. */
@@ -372,11 +375,8 @@ export class RuntimeRig implements BigRigRuntimeApi {
   get solver(): RuntimeSolverMetadata {
     const solver = this.session.solver;
     return Object.freeze({
-      type: solver.type,
       maxIterations: solver.maxIterations,
       tolerance: solver.tolerance,
-      fallback: solver.fallback,
-      inversionPolicy: solver.inversionPolicy,
     });
   }
 

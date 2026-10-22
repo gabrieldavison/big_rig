@@ -82,12 +82,9 @@ export function cloneSolverOptions(
   options: Readonly<ResolvedSolverOptions>,
 ): ResolvedSolverOptions {
   return {
-    type: options.type,
     maxIterations: options.maxIterations,
     tolerance: options.tolerance,
     weights: options.weights,
-    fallback: options.fallback,
-    inversionPolicy: options.inversionPolicy,
     influenceRadius: options.influenceRadius,
     influence: options.influence,
   };
