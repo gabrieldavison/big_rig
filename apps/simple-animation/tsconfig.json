@@ -7,5 +7,5 @@
       "@big-rig/view": ["../../packages/view/src/index.ts"]
     }
   },
-  "include": ["src", "test", "vite.config.ts"]
+  "include": ["src", "vite.config.ts"]
 }

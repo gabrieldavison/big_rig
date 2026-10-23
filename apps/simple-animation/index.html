@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Minimal big_rig example that animates fixture pins with a requestAnimationFrame loop."
+    />
+    <title>big_rig simple animation</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+
+      body {
+        display: grid;
+        place-items: center;
+        background: #f4efe6;
+      }
+
+      #stage svg {
+        display: block;
+        height: 85vh;
+        width: auto;
+        /* The artwork can move outside the source viewBox; do not clip it. */
+        overflow: visible;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="stage"></main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

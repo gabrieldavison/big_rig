@@ -1,9 +1,9 @@
 {
-  "name": "@big-rig/animation-demo",
+  "name": "@big-rig/simple-animation",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Timeline animation demo driving @big-rig/core poses in the browser.",
+  "description": "Minimal requestAnimationFrame animation example for @big-rig/core and @big-rig/view.",
   "license": "UNLICENSED",
   "scripts": {
     "dev": "vite",
