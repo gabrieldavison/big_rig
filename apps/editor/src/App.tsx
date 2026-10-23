@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 
+import type { PinGroup } from '@big-rig/core';
+
 import { AppHeader } from './components/AppHeader';
 import { ArtboardPane } from './components/ArtboardPane';
 import { Dialog } from './components/Dialog';
+import { CreateGroupDialog, DeleteGroupDialog } from './components/GroupDialogs';
 import { Inspector, type InspectorTabId } from './components/Inspector';
 import { ShortcutHelpDialog } from './components/ShortcutHelpDialog';
 import { StatusBar } from './components/StatusBar';
@@ -14,7 +17,6 @@ import {
   createEditorStore,
   type EditorTool,
   type ImportedArtwork,
-  type PinDeletionResult,
 } from './state/editorState';
 import { useEditorStore } from './state/useEditorStore';
 import { zoomBy, type ViewportState } from './state/viewport';
@@ -50,8 +52,24 @@ type PendingFileAction =
   | { kind: 'load'; input: RigLoadInput };
 
 /** Local undo toast: the deletion revision and the document it belongs to. */
-interface DeleteToastState extends Pick<PinDeletionResult, 'name' | 'revision'> {
-  documentRef: ImportedArtwork;
+type DeleteToastState =
+  | {
+      kind: 'pin';
+      name: string;
+      revision: number;
+      documentRef: ImportedArtwork;
+    }
+  | {
+      kind: 'group';
+      name: string;
+      memberCount: number;
+      deletedPins: boolean;
+      revision: number;
+      documentRef: ImportedArtwork;
+    };
+
+function pointCountLabel(count: number): string {
+  return `${count} ${count === 1 ? 'point' : 'points'}`;
 }
 
 export function App() {
@@ -74,6 +92,10 @@ export function App() {
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [editingPinId, setEditingPinId] = useState<string | null>(null);
   const [renameRequest, setRenameRequest] = useState(0);
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [pendingGroupDelete, setPendingGroupDelete] = useState<PinGroup | null>(null);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [groupRenameRequest, setGroupRenameRequest] = useState(0);
   const [warningsFocusRequest, setWarningsFocusRequest] = useState(0);
   const [helpOpen, setHelpOpen] = useState(false);
   const [dragReadout, setDragReadout] = useState<{ x: number; y: number } | null>(null);
@@ -94,7 +116,9 @@ export function App() {
     const active = document.activeElement;
     if (
       active instanceof HTMLElement &&
-      active.closest('[data-testid^="pin-name-input-"]') !== null
+      active.closest(
+        '[data-testid^="pin-name-input-"], [data-testid^="group-name-input-"]',
+      ) !== null
     ) {
       active.blur();
     }
@@ -167,6 +191,63 @@ export function App() {
     setEditingPinId(null);
   }, []);
 
+  const selectGroup = useCallback(
+    (group: PinGroup) => {
+      commitActiveRename();
+      store.selectPins(group.pinIds);
+      const count = group.pinIds.length;
+      store.notify(
+        count === 0
+          ? `Group “${group.name}” is empty.`
+          : `Selected ${count} ${count === 1 ? 'pin' : 'pins'} in “${group.name}”.`,
+      );
+    },
+    [commitActiveRename, store],
+  );
+
+  const beginGroupRename = useCallback((group: PinGroup) => {
+    setInspectorTab('pins');
+    setInspectorCollapsed(false);
+    setEditingGroupId(group.id);
+    setGroupRenameRequest((value) => value + 1);
+  }, []);
+
+  const endGroupRename = useCallback(() => {
+    setEditingGroupId(null);
+  }, []);
+
+  const requestCreateGroup = useCallback(() => {
+    if (selectedPinCount === 0) return;
+    setCreateGroupOpen(true);
+  }, [selectedPinCount]);
+
+  const requestDeleteGroup = useCallback((group: PinGroup) => {
+    setPendingGroupDelete(group);
+  }, []);
+
+  const handleDeleteGroup = useCallback(
+    (name: string, deletePins: boolean) => {
+      const deletedGroupId = store.getState().rig?.session.getGroup(name)?.id ?? null;
+      const result = store.deleteGroup(name, deletePins);
+      setPendingGroupDelete(null);
+      setEditingGroupId((current) =>
+        current === deletedGroupId ? null : current,
+      );
+      if (result === null) return;
+      const documentRef = store.getState().artwork;
+      if (documentRef === null) return;
+      setDeleteToast({
+        kind: 'group',
+        name: result.name,
+        memberCount: result.memberCount,
+        deletedPins: result.deletedPins,
+        revision: result.revision,
+        documentRef,
+      });
+    },
+    [store],
+  );
+
   /** Badge activation is the only warnings-driven inspector tab switch. */
   const showWarningsInDocument = useCallback(() => {
     // The badge is a route to warnings even when the inspector was collapsed;
@@ -202,7 +283,12 @@ export function App() {
       setEditingPinId((current) => (current === result.id ? null : current));
       const documentRef = store.getState().artwork;
       if (documentRef === null) return;
-      setDeleteToast({ name: result.name, revision: result.revision, documentRef });
+      setDeleteToast({
+        kind: 'pin',
+        name: result.name,
+        revision: result.revision,
+        documentRef,
+      });
     },
     [store],
   );
@@ -233,7 +319,15 @@ export function App() {
   // A new document discards any inline-rename session from the previous one.
   useEffect(() => {
     setEditingPinId(null);
+    setEditingGroupId(null);
   }, [artwork]);
+
+  const groups = state.rig?.session.groups;
+  useEffect(() => {
+    if (editingGroupId === null) return;
+    if (groups?.some((group) => group.id === editingGroupId) === true) return;
+    setEditingGroupId(null);
+  }, [editingGroupId, groups]);
 
   // The inline rename field belongs to the single selected pin; a selection
   // change ends the session instead of leaving a stale editor for another pin.
@@ -599,6 +693,8 @@ export function App() {
             activeTab={inspectorTab}
             editingPinId={editingPinId}
             renameRequest={renameRequest}
+            editingGroupId={editingGroupId}
+            groupRenameRequest={groupRenameRequest}
             warningsFocusRequest={warningsFocusRequest}
             onTabChange={setInspectorTab}
             collapsed={inspectorCollapsed}
@@ -610,6 +706,14 @@ export function App() {
             onDismissWarning={(id) => store.dismissWarning(id)}
             onWarningsFocusExit={focusDetailsButton}
             onRenamePin={(id, name) => store.renamePin(id, name)}
+            onSelectGroup={selectGroup}
+            onRequestCreateGroup={requestCreateGroup}
+            onBeginGroupRename={beginGroupRename}
+            onEndGroupRename={endGroupRename}
+            onRenameGroup={(name, newName) => store.renameGroup(name, newName)}
+            onAddSelectedToGroup={(name) => store.addSelectedToGroup(name)}
+            onRemoveSelectedFromGroup={(name) => store.removeSelectedFromGroup(name)}
+            onRequestDeleteGroup={requestDeleteGroup}
             onSetPinFixed={(id, fixed) => store.setPinFixed(id, fixed)}
             onSetPinStrength={(id, strength) => store.setPinStrength(id, strength)}
             onBeginStrengthEdit={(id) => store.beginPinStrengthEdit(id)}
@@ -657,7 +761,16 @@ export function App() {
                 </button>
               }
             >
-              Pin “{deleteToast.name}” deleted.
+              {deleteToast.kind === 'pin' ? (
+                <>Pin “{deleteToast.name}” deleted.</>
+              ) : deleteToast.deletedPins ? (
+                <>
+                  Group “{deleteToast.name}” and{' '}
+                  {pointCountLabel(deleteToast.memberCount)} deleted.
+                </>
+              ) : (
+                <>Group “{deleteToast.name}” deleted.</>
+              )}
             </Toast>
           </div>
         )}
@@ -789,6 +902,29 @@ export function App() {
             unless this is intentional.
           </p>
         </Dialog>
+      )}
+
+      {createGroupOpen && (
+        <CreateGroupDialog
+          groups={state.rig?.session.groups ?? []}
+          selectedPinCount={selectedPinCount}
+          onCancel={() => setCreateGroupOpen(false)}
+          onCreate={(name) => store.createGroup(name)}
+          onCreated={() => {
+            setCreateGroupOpen(false);
+            setInspectorTab('pins');
+            setInspectorCollapsed(false);
+          }}
+        />
+      )}
+
+      {pendingGroupDelete !== null && (
+        <DeleteGroupDialog
+          group={pendingGroupDelete}
+          onCancel={() => setPendingGroupDelete(null)}
+          onDeleteOnly={() => handleDeleteGroup(pendingGroupDelete.name, false)}
+          onDeleteWithPins={() => handleDeleteGroup(pendingGroupDelete.name, true)}
+        />
       )}
 
       {dragActive && (

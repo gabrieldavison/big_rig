@@ -63,6 +63,18 @@ export interface SourceMetadata {
   readonly embeddedSvg: string | null;
 }
 
+/**
+ * A named, many-to-many set of pins. `name` is the programmatic address.
+ */
+export interface PinGroup {
+  /** Stable internal ID (`group-1`, `group-2`, …); serialized for reference. */
+  readonly id: string;
+  /** Unique, non-empty, human-readable group name; the programmatic address. */
+  readonly name: string;
+  /** Member pins by stable pin ID, in membership order. */
+  readonly pinIds: readonly string[];
+}
+
 /** Named saved pin positions. Editor UI for poses is optional in v1. */
 export interface Pose {
   readonly id: string;
@@ -190,6 +202,8 @@ export interface RigState {
   readonly solver: Readonly<ResolvedSolverOptions>;
   /** Named poses are optional in the in-memory state and rig format. */
   readonly poses?: readonly Pose[];
+  /** Named pin groups; omitted/empty when the rig has none. */
+  readonly groups?: readonly PinGroup[];
   readonly warnings: readonly Warning[];
 }
 

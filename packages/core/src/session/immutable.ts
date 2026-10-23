@@ -12,6 +12,7 @@ import type { MeshData } from '../mesh/generate.js';
 import type { Triangle } from '../mesh/quality.js';
 import type {
   Pin,
+  PinGroup,
   Pose,
   ResolvedSolverOptions,
   SessionSnapshot,
@@ -90,6 +91,14 @@ export function cloneSolverOptions(
   };
 }
 
+export function cloneGroup(group: PinGroup): PinGroup {
+  return {
+    id: group.id,
+    name: group.name,
+    pinIds: [...group.pinIds],
+  };
+}
+
 export function clonePose(pose: Pose): Pose {
   const positions: Record<string, readonly [number, number]> = {};
   for (const id of Object.keys(pose.positions)) {
@@ -123,6 +132,7 @@ export function cloneSnapshot(snapshot: SessionSnapshot): SessionSnapshot {
     pins: snapshot.pins.map(clonePin),
     solver: cloneSolverOptions(snapshot.solver),
     poses: (snapshot.poses ?? []).map(clonePose),
+    groups: (snapshot.groups ?? []).map(cloneGroup),
     warnings: snapshot.warnings.map(cloneWarning),
   };
   return deepFreeze(cloned);

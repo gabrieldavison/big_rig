@@ -28,7 +28,7 @@ saved rig and posed export are included beside it.
   fill rules, compound paths, styles, unsupported content, and the root viewBox (expanded
   only when the pose would otherwise be cropped);
 - a portable engine: `@big-rig/core` has no React or editor-state dependency and is used by
-  both the editor and the runtime example;
+  both the editor and the simple-animation example;
 - deterministic: the same source, mesh options, pins, starting pose, and edit sequence produce the same geometry. A pointer-up that follows a live drag continues the preview with a small bounded budget; a commit with no continuation source (fresh load, reset, or a mesh change) runs the full convergence solve from rest. A warm-start pose survives pin-set and solver-option changes because it is just `x, y` per vertex, and full convergence still reaches the configured tolerance; a bare solver call with no warm start remains cold from rest. Export is **WYSIWYG**: it serializes exactly the visible pose, and a full-convergence refine is an explicit `session.solve({ converge: true })` call rather than a hidden export side effect.
 
 **It is not**
@@ -53,7 +53,7 @@ review and a formal accessibility audit remain unverified (see
 - **Node.js >= 22.12** (the repository was validated with Node 24.18.0 and npm 11.16.0).
 - **npm** with the checked-in `package-lock.json` (workspaces are used; no separate package
   manager is configured).
-- A modern desktop browser (Chrome, Safari, or Firefox) for the editor and runtime.
+- A modern desktop browser (Chrome, Safari, or Firefox) for the editor and simple-animation.
 - For Playwright E2E only: the Chromium browser installed once with
   `npx playwright install chromium`.
 
@@ -72,23 +72,20 @@ Run all commands from the repository root.
 | Command | What it does |
 | --- | --- |
 | `npm run dev:editor` | Start the editor with Vite at <http://localhost:24780>. |
-| `npm run dev:runtime` | Start the portable runtime example at <http://localhost:4781>. |
-| `npm run dev:animation` | Start the standalone animation demo at <http://localhost:4782>. |
-| `npm run build` | Build core (`tsc`), then the view package (`tsc`), then the editor, runtime example, and animation demo (Vite). |
+| `npm run dev:simple-animation` | Start the simple-animation example with Vite at <http://localhost:4783>. |
+| `npm run build` | Build core (`tsc`), then the view package (`tsc`), then the editor and simple-animation (Vite). |
 | `npm run typecheck` | TypeScript check for the root configs and every workspace. |
 | `npm test` | Run Vitest unit, fixture, rig, and read-only visual tests. |
-| `npm run test:e2e` | Run all Playwright projects; starts all three dev servers (ports 24780/4781/4782). |
+| `npm run test:e2e` | Run the editor Playwright project; starts the editor dev server on port 24780. |
 | `npm run test:e2e:editor` | Run only the editor Playwright project. |
-| `npm run test:e2e:runtime` | Run only the runtime-example Playwright project. |
 | `npm run bench` | Run the Vitest benchmarks (real mesh generation, ARAP solves, preview, pose/reset, and view paint). |
 
 Notes:
 
-- The dev servers use strict ports **24780** (editor), **4781** (runtime example), and **4782**
-  (animation demo). Playwright starts the editor, runtime, and animation servers automatically;
-  a normal `npm run dev:editor`, `npm run dev:runtime`, or `npm run dev:animation` is enough for
-  manual use. Set `BIG_RIG_EDITOR_PORT` to override the editor port (for example to run two
-  checkouts at the same time).
+- The dev servers use strict ports **24780** (editor) and **4783** (simple-animation).
+  Playwright starts the editor server automatically; a normal `npm run dev:editor` or
+  `npm run dev:simple-animation` is enough for manual use. Set `BIG_RIG_EDITOR_PORT` to
+  override the editor port (for example to run two checkouts at the same time).
 - `npm test` is read-only by default. M3 visual evidence can be regenerated explicitly with
   `M3_WRITE_EVIDENCE=1` (see the M3 review); ordinary test runs do not rewrite evidence.
 - Playwright needs its Chromium download once per environment; browser installation is not
@@ -111,7 +108,7 @@ npm run dev:editor
 4. Choose **Add Pin** (or press `P`) and click the artwork; Add Pin stays active for repeated
    placement. Switch to **Select** (`V`) and drag pins; press `Space` or use **Pan** to move the
    view. Use **Reset Pose** to return every pin to rest.
-5. Choose **Export SVG** for a deformed vector file, or **Save Rig** for a `big-rig` v1 JSON
+5. Choose **Export SVG** for a deformed vector file, or **Save Rig** for a `big-rig` v2 JSON
    file. The caret beside Save Rig opens **save options** with `Embed source`.
 
 To open the included example pose instead:
@@ -123,20 +120,12 @@ To open the included example pose instead:
    the real default behaviour rather than a warning-free demo: the whole-layer ARAP solve folds 5
    triangles and surfaces `arap-inverted-triangles`, and the posed export visibly shows the fold.
 
-For the runtime proof, run `npm run dev:runtime` and open <http://localhost:4781>. It loads the
-same paired fixtures and exposes `window.bigRig.setPin`, `setPins`, `reset`, and `exportSVG`;
-see [`apps/runtime-example/README.md`](apps/runtime-example/README.md).
-
-For an animation example, run `npm run dev:animation` and open <http://localhost:4782>. It mounts
-the artwork once through `@big-rig/view`, then adds a keyframe timeline on top of the unchanged
-core engine: pin offsets are interpolated, passed to `session.setPins()`/`session.solve()`, and
-written back by `view.paint()` as path-only `d` updates. Each frame runs the non-interactive
-solve from the changed pins: continuous playback may take the bounded continuation, while an
-initial render, a paused render, a scrub/seek, a restart, or a clip change converges (or resets
-the warm start) so the pose is a function of time alone. Playback paints at the shared preview
-tolerance (`0.05`) and paused frames use the export tolerance (`0.01`). The demo also scrubs,
-loops, changes speed, shows the pin overlay, and exports the current frame as SVG; see
-[`apps/animation-demo/README.md`](apps/animation-demo/README.md).
+For a minimal animation example, run `npm run dev:simple-animation` and open
+<http://localhost:4783>. It loads the paired fixture, mounts the artwork once through
+`@big-rig/view`, and translates the fixture's movable groups from rest with
+`session.translateGroup(...)`, rendering each frame with
+`view.render({ mode: 'interactive' })`; see
+[`apps/simple-animation/README.md`](apps/simple-animation/README.md).
 
 ## Editor workflow
 
@@ -160,7 +149,16 @@ loops, changes speed, shows the pin overlay, and exports the current frame as SV
    the canvas: click selects one, `Shift`/`Ctrl`/`Cmd`+click toggles pins, and `Shift`+drag on
    empty canvas draws a marquee that adds every pin inside it. With several selected the Pins tab
    shows `N pins selected` instead of single-pin fields.
-4. **Document tab** — **Artwork** (file, path count, working viewBox, source-space note),
+4. **Groups** — the `Pins` tab also has a **Groups** section below the selected-pin editor.
+   Create a group from the current selection with **New group…**, click a group name to select
+   its member pins, and use **Add selected**/**Remove selected** to change membership. Group
+   rename is inline and rejects blank or duplicate names; **Delete** offers group-only deletion
+   or deletion of the group and all its points. Deleting points also removes them from any other
+   groups that contain them. Group selection is not a separate mode, and every group edit is one
+   undo step. Pin and group names are the addresses runtime code uses (`pinByName`,
+   `pinsInGroup`, `translateGroup`); internal IDs such as `pin-1` remain the stable reference
+   for poses, mesh vertices, history, and tests.
+5. **Document tab** — **Artwork** (file, path count, working viewBox, source-space note),
    **Mesh** (vertices, triangles, Cage, dilation/density, last rebuild, advanced settings),
    **Solver** (advanced settings, disabled while rebuilding), and **Warnings** (severity, code,
    message, per-warning **Dismiss**). The **Cage** select rebuilds the mesh and reinserts pins;
@@ -168,7 +166,7 @@ loops, changes speed, shows the pin overlay, and exports the current frame as SV
    `Ink with holes` 1.0 unit), so a custom density is discarded by the switch. If a pin cannot be
    reinserted the rebuild aborts and the previous mesh and pins are kept. The mesh-overlay toggle
    lives on the canvas toolbar.
-5. **Pose** — Drag movable pins. Dragging any selected pin moves the whole selected group by the
+6. **Pose** — Drag movable pins. Dragging any selected pin moves the whole selected group by the
    same delta (fixed pins are skipped) as one undo step. The artwork deforms live from the
    immutable rest mesh; ARAP solves the whole layer globally by default, so the pose stays
    internally consistent while distant marks move, or the opt-in local radius mode when selected
@@ -178,22 +176,22 @@ loops, changes speed, shows the pin overlay, and exports the current frame as SV
    on wide layouts. Fixed pins stay at rest and cannot be dragged. Arrow keys nudge every
    selected movable pin by 1 unit, `Shift`+arrows by 5; `Escape` cancels a marquee or drag
    (restoring the drag-start pose) or clears the selection.
-6. **Delete and recover** — `Delete`/`Backspace` or **Delete Pin** removes the pin and shows an
+7. **Delete and recover** — `Delete`/`Backspace` or **Delete Pin** removes the pin and shows an
    undo toast with the pin name. Any other edit or a document replacement dismisses the toast
    so **Undo** can never revert the wrong action; toolbar **Undo** remains available.
-7. **Reset** — **Reset Pose** (or `Cmd/Ctrl+Shift+R`) returns every pin to its rest position
+8. **Reset** — **Reset Pose** (or `Cmd/Ctrl+Shift+R`) returns every pin to its rest position
    and restores the original path data exactly.
-8. **Export / Save / Load** — **Export SVG** writes a structure-preserving vector document
+9. **Export / Save / Load** — **Export SVG** writes a structure-preserving vector document
    (identity pose returns the sanitized source unchanged). **Save Rig** downloads
    `<source-base>.rig.json`; paired source is the default, and **Embed source** in the
    save-options popover stores the canonical sanitized SVG inside the rig. **Load Rig…** accepts
    a rig JSON plus its SVG, or an embedded-only rig. A source-hash mismatch warns and requires
    confirmation; invalid rigs leave the current document untouched.
-9. **Diagnostics** — the status bar shows only the essentials. **Details** opens a non-modal
+10. **Diagnostics** — the status bar shows only the essentials. **Details** opens a non-modal
    popover with document, mesh, solver, selected-pin, warnings-count, and About readouts
    (`Escape`, outside click, or the trigger closes it). A warnings badge appears only when
    warnings exist; activating it opens the Document tab and focuses the warnings list.
-10. **Help** — press `?` or use the rail's **Help** button for the grouped shortcut dialog.
+11. **Help** — press `?` or use the rail's **Help** button for the grouped shortcut dialog.
 
 Cage, mesh density/dilation, and solver settings live in the **Document** tab; advanced sections
 are collapsed by default. A fresh import uses the outer cage at 3.0 units, ARAP, and the
@@ -246,14 +244,13 @@ big_rig/
 ├── packages/core/          # @big-rig/core: framework-independent, deterministic engine
 ├── packages/view/          # @big-rig/view: browser mount/paint render layer
 ├── apps/editor/            # @big-rig/editor: React + Vite document-first editor
-├── apps/runtime-example/   # @big-rig/runtime-example: vanilla TS + Vite runtime proof
-├── apps/animation-demo/    # @big-rig/animation-demo: keyframe timeline on top of core
+├── apps/simple-animation/  # @big-rig/simple-animation: minimal vanilla TS + Vite example
 ├── fixtures/               # source SVG, saved rig, posed export, fixture README
 ├── docs/                   # technical approach, rig format, UI guidelines
 ├── scripts/                # deterministic example-fixture generator
 ├── md/features/            # planning artifacts, task backlog, review gates
 ├── package.json            # npm-workspaces scripts and root dev dependencies
-├── playwright.config.ts    # editor, runtime, animation E2E projects and web servers
+├── playwright.config.ts    # editor E2E project and web server
 └── vitest.config.ts        # unit/visual test configuration
 ```
 
@@ -271,12 +268,9 @@ Package boundaries:
   shared view sanitizer and artwork-path policy, but keeps its own nested mount, working viewBox,
   ordinal map, and React paint. Editor-only state (zoom/pan, selection, mesh visibility) is not
   serialized into rigs.
-- **`apps/runtime-example`** — a minimal vanilla TypeScript consumer that loads the included
-  rig, mounts it once through `@big-rig/view`, renders a full solve, and exposes the typed
-  `window.bigRig` API. It reimplements no mesh, solver, or export logic.
-- **`apps/animation-demo`** — a standalone vanilla TypeScript timeline demo. It mounts once
-  through `@big-rig/view`, owns keyframes, easing, playback, and scrubbing, and paints path-only
-  `d` updates; all deformation and export still go through `@big-rig/core`.
+- **`apps/simple-animation`** — a minimal vanilla TypeScript/Vite consumer that loads the
+  paired fixture, mounts it once through `@big-rig/view`, and animates pins through the view
+  render API. It reimplements no mesh, solver, or export logic.
 - **`fixtures`** — canonical source artwork plus generated paired rig and posed SVG. They are
   generated through the public core pipeline, not hand-authored; see
   [`fixtures/README.md`](fixtures/README.md).
@@ -286,8 +280,9 @@ Package boundaries:
 - [Technical approach](docs/technical-approach.md) — mesh pipeline, the ARAP solver, the
   deformation field, adaptive Bézier reconstruction, coordinate conventions, measured
   performance, limitations, and future work.
-- [Rig format](docs/rig-format.md) — `big-rig` v1 schema, source hashing, paired vs embedded
-  source, validation/migration, public loading API, and versioning policy.
+- [Rig format](docs/rig-format.md) — `big-rig` v2 schema, pin names and optional groups,
+  source hashing, paired vs embedded source, validation/normalization, public API, and
+  versioning policy.
 - [UI guidelines](docs/ui-guidelines.md) — the implemented UI contract: document-first shell,
   tokens and controls, tools and pin states, keyboard map, Pins/Document inspector,
   status/Details/warnings, save/load/export/help, feedback and recovery, accessibility, and
@@ -295,9 +290,8 @@ Package boundaries:
 - [View layer](packages/view/README.md) — the public render API, invariants, solve modes and
   tolerance policy, artwork-path rule, warnings, and lifecycle.
 - [Fixture guide](fixtures/README.md) — example rig pins, generation, and loading.
-- [Runtime example](apps/runtime-example/README.md) — the portable `window.bigRig` API.
-- [Animation demo](apps/animation-demo/README.md) — a keyframe timeline, path-only rendering,
-  and what the engine does and does not provide for animation.
+- [Simple animation](apps/simple-animation/README.md) — a minimal `requestAnimationFrame`
+  animation example driving the view render API.
 
 Planning and review artifacts:
 
@@ -345,11 +339,11 @@ These are documented in detail in the technical approach and reviews:
   outside-mesh behaviour, and posed clicks outside the deformed mesh are rejected rather than
   extrapolated.
 - **No built-in animation.** Static poses only. Named poses exist in the rig schema but have
-  no editor UI in v1. The standalone [animation demo](apps/animation-demo/README.md) adds
-  app-level keyframes and playback, but the core engine still has no timeline or playback API.
-- **Bundle size.** The editor, runtime, and animation-demo bundles include core, Zod, and
-  DOMPurify (through `@big-rig/view`) and trigger Vite's >500 kB chunk warning; no
-  code-splitting optimization is included.
+  no editor UI in v1. [`apps/simple-animation`](apps/simple-animation/README.md) demonstrates
+  app-level animation, but the core engine still has no timeline or playback API.
+- **Bundle size.** The editor and simple-animation bundles include core, Zod, and DOMPurify
+  (through `@big-rig/view`) and trigger Vite's >500 kB chunk warning; no code-splitting
+  optimization is included.
 - **Editor layout width.** The editor targets desktop widths: 1440px is the review size and
   1024px is the narrow supported size. Widths **under 1024px are not a supported layout** — the
   1024px rules continue to apply, but no smaller layout is claimed or tested.

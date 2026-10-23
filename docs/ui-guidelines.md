@@ -208,11 +208,16 @@ without interception; there is no pin row list and no custom `Tab` cycling.
 
 **`F2`** opens the inline rename for the selected pin (only when exactly one pin is selected),
 switching to the Pins tab and reopening a collapsed inspector; pressing it while the field is
-already open re-focuses and re-selects the text without discarding the draft. `L` and
-`Delete`/`Backspace` act on the primary (last-selected) pin; arrow nudges move every selected
-movable pin and are no-ops without a selection.
+already open re-focuses and re-selects the text without discarding the draft. There is no new
+keyboard shortcut for groups: `F2` remains single-pin rename, and creating, renaming, or
+deleting a group uses its visible controls. `L` and `Delete`/`Backspace` act on the primary
+(last-selected) pin; arrow nudges move every selected movable pin and are no-ops without a
+selection.
 
-**Escape precedence** (with no modal surface open):
+**Escape precedence** is dialog/popover → inline name field → active marquee or drag → pin
+selection → tool. An open inline pin or group name field consumes `Escape` first (after any
+dialog or popover), cancels the draft, and leaves the selection unchanged. With no modal surface
+or inline field open, the canvas precedence is:
 
 1. An active marquee is cancelled and the selection is left unchanged.
 2. An active pin drag is cancelled: the drag-start pose is restored, the selection is kept, the
@@ -245,8 +250,10 @@ There is no pin row list; selection happens on the canvas.
 - **Multi-selection summary.** With several pins selected the panel shows `N pins selected` and
   a hint that dragging any selected pin moves the group; single-pin fields stay hidden.
 - **Inline rename.** Double-click the selected-pin name, press `F2`, or use `Rename`. `Enter` or
-  blur commits one history entry; `Escape` reverts; an empty or whitespace-only name is rejected
-  (the stored name is unchanged, no entry is added). Duplicate names are allowed.
+  blur commits one history entry; `Escape` reverts; an empty or whitespace-only name and a name
+  already used by another pin are rejected with an inline error. The field stays open with the
+  draft intact until the name is valid or the edit is cancelled, and no entry is added on a
+  failed commit.
 - **Selected-pin editor.** Read-only heading (name + `Movable · 100%`/`Fixed · 100%`) with a
   `Rename` action;
   `Fixed (locked at rest)` checkbox; `Strength` slider plus numeric input (`0–1`, step 0.01,
@@ -259,6 +266,21 @@ There is no pin row list; selection happens on the canvas.
   updates from drags and nudges without overwriting a draft in progress.
 - **Empty states.** No artwork: “Import an SVG to add pins” with `Import…`. No pins: “No pins
   yet” with `Add Pin`. No selection: “No pin selected” plus a hint to select a pin on the canvas.
+
+**Groups section.** Below the selected-pin editor in the Pins tab, a `Groups (n)` heading sits
+beside a `New group…` action. The action is disabled without a pin selection; it opens a modal
+that explains the current selection becomes the initial membership and validates blank and
+duplicate group names inline. Each row shows the group name as a button that selects its member
+pins, the member count (including an explicit `0 pins`), and `Add selected`, `Remove selected`,
+`Rename`, and `Delete`. `Add selected` is disabled until at least one selected pin is not already
+a member; `Remove selected` is disabled when no selected pin is a member. Rename is inline and
+keeps the field open with a blank/conflict error. Delete opens a modal titled
+`Delete group “Hands”?` with `Delete group only`, `Delete group and N points` (danger), and
+`Cancel` (initial focus); deleting the points also removes them from any other groups that
+contain them. Long group names ellipsise with a full-value `title`, and the section scrolls with
+the rest of the Pins panel. Group rows use the stable `group-<id>` hook (for example `group-1`),
+with `group-new` and `group-create-dialog`/`group-create-name` for creation and
+`group-delete-dialog`/`group-delete-only`/`group-delete-with-pins` for deletion.
 
 **Document tab.**
 
@@ -350,6 +372,11 @@ removed silently.
   document; any revision change (including a selection-only commit), undo/redo, or document
   replacement clears it, so Undo can never revert the wrong edit. Toolbar Undo remains the
   always-available recovery path.
+- **Group delete toast.** Deleting a group reuses the same toast, revision, and document guard.
+  Group-only deletion reads `Group “Hands” deleted.`; destructive deletion reads
+  `Group “Hands” and 4 points deleted.` (with the actual member count). `Undo` restores the group
+  and, for destructive deletion, every member pin and the other groups' membership in one
+  history step.
 - **History and dirty state.** History is snapshot-based: every pin add/delete/rename/lock/
   strength/position edit, nudge, reset, mesh change, and solver change adds one entry; a pointer
   drag adds one entry committed at drag end. Undo/redo restores mesh, pins, and pose and keeps a
@@ -385,7 +412,11 @@ removed silently.
 - **Targets and labels.** Controls are at least 24px high; the canvas pin hit area is 26px.
   Icon-only controls have accessible names (and tooltips where useful). No state relies on
   colour: shape, text, icons, and `aria-pressed`/`aria-selected` repeat it. Long values wrap or
-  ellipsise with full text in a `title`.
+  ellipsise with full text in a `title`. An invalid inline pin or group name marks its input
+  `aria-invalid` and associates the error text through `aria-describedby`; the error is a
+  `role="alert"`. Group row action labels include the group name (for example “Add selected
+  pins to Hands”, “Rename Hands”), and the delete dialog names the group and states that
+  deleting points also removes them from other groups.
 - **Motion.** Reduced-motion mode collapses animations and transitions to near-zero.
 - **Contrast spot checks.** Measured in the task-14 review: body `#1c1c1b` on `#fafaf9` 16.33:1;
   secondary `#5f5f5b` on `#fafaf9` 6.14:1; meta `#6c6c67` 4.67:1 on `--surface-0` and 5.05:1 on
@@ -403,8 +434,8 @@ performed.** Treat assistive-technology behaviour as unverified, not as passing.
 
 The UI refactor itself was UI-only. Import/sanitisation, warnings, mesh generation, solvers,
 path reconstruction, export output, the rig schema, and the paired/embedded source behaviour
-were unchanged by that refactor; `@big-rig/core`, `apps/runtime-example`, and `fixtures/` were
-untouched by the UI contract. Feature 003 later changed the mesh defaults/cage control and the
+were unchanged by that refactor; `@big-rig/core` and `fixtures/` were untouched by the UI
+contract. Feature 003 later changed the mesh defaults/cage control and the
 prepared ARAP session by design; see the [technical approach](technical-approach.md).
 
 Not part of the editor: animation or keyframes, named-pose UI, new pin types or user-facing

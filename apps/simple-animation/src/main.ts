@@ -1,5 +1,5 @@
 /**
- * Simplest possible big_rig animation: load, mount once, animate pin offsets.
+ * Simplest possible big_rig animation: load, mount once, animate named groups.
  */
 
 import { loadRig } from '@big-rig/core';
@@ -24,17 +24,13 @@ const startedAt = performance.now();
 
 function frame(now: number): void {
   const t = (now - startedAt) / 1000;
-  const positions: Record<string, [number, number]> = {};
-  for (const pin of session.pins) {
-    if (pin.fixed) continue;
-    // Pins are always expressed as absolute positions offset from their rest point.
-    positions[pin.id] = [
-      pin.rest.x + Math.sin(t * 2) * 4,
-      pin.rest.y + Math.cos(t * 2) * 4,
-    ];
-  }
-  // `interactive` is the fast path: one warm-started solve step per frame.
-  view.setPins(positions, { mode: 'interactive' });
+  // Group translation is rest-relative, so repeated frames do not accumulate
+  // drift. Fixed pins (Torso and Chest) are skipped. If a pin ever belongs to
+  // both groups, the last group call wins for that frame.
+  session.translateGroup('Hands', Math.sin(t * 2) * 4, Math.cos(t * 2) * 4);
+  session.translateGroup('Lower Body', Math.sin(t * 1.3) * 2, Math.cos(t * 1.3) * 2);
+  // One warm-started solve step per frame; groups are ordinary pin movement.
+  view.render({ mode: 'interactive' });
   requestAnimationFrame(frame);
 }
 

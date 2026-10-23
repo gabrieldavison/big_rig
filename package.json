@@ -14,16 +14,12 @@
   ],
   "scripts": {
     "dev:editor": "npm run dev --workspace @big-rig/editor",
-    "dev:runtime": "npm run dev --workspace @big-rig/runtime-example",
-    "dev:animation": "npm run dev --workspace @big-rig/animation-demo",
     "dev:simple-animation": "npm run dev --workspace @big-rig/simple-animation",
-    "build": "npm run build --workspace @big-rig/core && npm run build --workspace @big-rig/view && npm run build --workspace @big-rig/editor && npm run build --workspace @big-rig/runtime-example && npm run build --workspace @big-rig/animation-demo && npm run build --workspace @big-rig/simple-animation",
-    "build:animation": "npm run build --workspace @big-rig/animation-demo",
+    "build": "npm run build --workspace @big-rig/core && npm run build --workspace @big-rig/view && npm run build --workspace @big-rig/editor && npm run build --workspace @big-rig/simple-animation",
     "typecheck": "tsc --project tsconfig.json --noEmit && npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:editor": "playwright test --project=editor",
-    "test:e2e:runtime": "playwright test --project=runtime-example",
     "bench": "vitest bench"
   },
   "devDependencies": {

@@ -90,11 +90,17 @@ test('inspector pin list renames, locks, changes strength and deletes with undo/
   await expect(nameInput).toHaveCount(0);
   await expect(name).toHaveText('Wrist');
 
-  // Empty and whitespace-only names are rejected.
+  // Empty and whitespace-only names are rejected inline; the field stays open.
   await name.dblclick();
   await expect(nameInput).toBeFocused();
   await nameInput.fill('   ');
   await page.keyboard.press('Enter');
+  await expect(page.getByTestId('pin-name-error-pin-1')).toContainText(
+    'A pin name cannot be empty.',
+  );
+  await expect(nameInput).toBeVisible();
+  await expect(nameInput).toBeFocused();
+  await page.keyboard.press('Escape');
   await expect(nameInput).toHaveCount(0);
   await expect(name).toHaveText('Wrist');
 

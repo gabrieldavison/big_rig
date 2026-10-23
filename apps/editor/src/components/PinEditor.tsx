@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { Pin } from '@big-rig/core';
 
+import type { NameMutationResult } from '../state/editorState';
+import { InlineNameInput } from './InlineNameInput';
+
 function formatNumber(value: number, digits = 3): string {
   return Number(value.toFixed(digits)).toString();
 }
@@ -20,75 +23,6 @@ function pinStateLabel(pin: Pin): string {
   return `${pin.fixed ? 'Fixed' : 'Movable'} · ${Math.round(pin.strength * 100)}%`;
 }
 
-interface PinNameInputProps {
-  pinId: string;
-  name: string;
-  renameRequest: number;
-  onCommit: (name: string) => void;
-  onExit: () => void;
-}
-
-/**
- * Inline pin-name field.
- *
- * The component is mounted per edit session (keyed by pin id) and focused on
- * mount. `renameRequest` bumps re-focus an already editing field without
- * discarding the draft. Exactly one terminal event commits: `Enter` and blur
- * commit, `Escape` reverts; the first terminal event wins so an unmount-related
- * blur cannot produce a second history entry.
- */
-function PinNameInput({
-  pinId,
-  name,
-  renameRequest,
-  onCommit,
-  onExit,
-}: PinNameInputProps) {
-  const [draft, setDraft] = useState(name);
-  const finished = useRef(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const input = inputRef.current;
-    if (input === null) return;
-    input.focus();
-    input.select();
-  }, [renameRequest]);
-
-  const finish = (commit: boolean): void => {
-    if (finished.current) return;
-    finished.current = true;
-    const trimmed = draft.trim();
-    // Empty/whitespace names are rejected: the stored name is left untouched.
-    if (commit && trimmed !== '') onCommit(trimmed);
-    onExit();
-  };
-
-  return (
-    <input
-      ref={inputRef}
-      className="text-input pin-editor__input"
-      type="text"
-      value={draft}
-      onChange={(event) => setDraft(event.currentTarget.value)}
-      onBlur={() => finish(true)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault();
-          finish(true);
-        } else if (event.key === 'Escape') {
-          event.preventDefault();
-          finish(false);
-        }
-      }}
-      autoComplete="off"
-      spellCheck={false}
-      data-testid={`pin-name-input-${pinId}`}
-      aria-label="Pin name"
-    />
-  );
-}
-
 export interface PinEditorProps {
   pin: Pin | null;
   /** Number of selected pins; drives the empty, single, and multi states. */
@@ -98,7 +32,7 @@ export interface PinEditorProps {
   renameRequest: number;
   /** Begin/restart the inline rename for a pin. */
   onRename: (id: string) => void;
-  onRenamePin: (id: string, name: string) => void;
+  onRenamePin: (id: string, name: string) => NameMutationResult;
   onEndPinRename: () => void;
   onSetFixed: (id: string, fixed: boolean) => void;
   onSetStrength: (id: string, strength: number) => void;
@@ -237,15 +171,17 @@ export function PinEditor({
       ) : (
         <>
           <div className="pin-editor__heading">
-            <p className="pin-editor__title" data-testid="selected-pin-heading">
+            <div className="pin-editor__title" data-testid="selected-pin-heading">
               {editing ? (
-                <PinNameInput
+                <InlineNameInput
                   key={pin.id}
-                  pinId={pin.id}
-                  name={pin.name}
-                  renameRequest={renameRequest}
+                  testId={`pin-name-input-${pin.id}`}
+                  label="Pin name"
+                  initialValue={pin.name}
+                  request={renameRequest}
                   onCommit={(name) => onRenamePin(pin.id, name)}
                   onExit={onEndPinRename}
+                  errorTestId={`pin-name-error-${pin.id}`}
                 />
               ) : (
                 <span
@@ -260,7 +196,7 @@ export function PinEditor({
               <span className="pin-editor__state" data-testid="selected-pin-state">
                 {pinStateLabel(pin)}
               </span>
-            </p>
+            </div>
             <button
               type="button"
               className="ui-button ui-button--small"

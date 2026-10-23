@@ -6,7 +6,7 @@ drawing. They are generated through the public core pipeline, not hand-authored:
 | File | Purpose | Bytes |
 | --- | --- | ---: |
 | `ink-gesture.svg` | Source artwork (unchanged, SHA-256 `68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954`) | 12,220 |
-| `ink-gesture.rig.json` | Paired `big-rig` v2 rig (`source.embeddedSvg: null`) | 197,015 |
+| `ink-gesture.rig.json` | Paired `big-rig` v2 rig (`source.embeddedSvg: null`) | 197,274 |
 | `ink-gesture.posed.svg` | Vector export of the saved pose | 39,339 |
 
 Root viewBox: `11.969478988647461 -0.8742710113525392 55.97249526977539 81.67250747680664`.
@@ -45,6 +45,18 @@ rest positions are triangle interiors (not mesh vertices or edges), so insertion
 does not create the sliver triangles noted in the M2 review. All six insertions
 succeed. Solving the saved pose under the default ARAP solver folds it and reports
 `arap-inverted-triangles` (5 inverted triangles), as described above.
+
+The rig also stores two named pin groups as runtime metadata. Groups reference pin
+IDs and do not affect the mesh, solver input, or exported geometry:
+
+| ID | Name | Member pin IDs | Member names |
+| --- | --- | --- | --- |
+| `group-1` | Hands | `pin-3`, `pin-4` | Right Hand, Left Hand |
+| `group-2` | Lower Body | `pin-5`, `pin-6` | Left Leg, Right Foot |
+
+Group order and membership order are preserved by the serializer. The two built-in
+body anchors (`Torso` and `Chest`) are not members, so rest-relative
+`translateGroup` calls skip fixed pins and move only the limbs.
 
 ## How the files were produced
 

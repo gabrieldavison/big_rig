@@ -196,10 +196,17 @@ test('inline rename focuses and selects the name, commits on Enter/blur, and rev
   await page.getByTestId('redo-button').click();
   await expect(name).toHaveText('Blurred');
 
-  // Empty names are rejected: the field closes and the stored name stands.
+  // Empty names are rejected inline: the field stays open with an error and
+  // the stored name stands. Escape exits without adding history.
   await name.dblclick();
   await input.fill('   ');
   await page.keyboard.press('Enter');
+  await expect(page.getByTestId('pin-name-error-pin-1')).toContainText(
+    'A pin name cannot be empty.',
+  );
+  await expect(input).toBeVisible();
+  await expect(input).toBeFocused();
+  await page.keyboard.press('Escape');
   await expect(input).toHaveCount(0);
   await expect(name).toHaveText('Blurred');
 
@@ -229,7 +236,9 @@ test('inline rename focuses and selects the name, commits on Enter/blur, and rev
   expect(consoleCapture.errors).toEqual([]);
 });
 
-test('inline rename rejects empty input and allows duplicate names', async ({ page }) => {
+test('inline rename rejects empty and duplicate names with inline errors', async ({
+  page,
+}) => {
   const consoleCapture = captureConsoleErrors(page);
   await importFixture(page);
 
@@ -252,32 +261,42 @@ test('inline rename rejects empty input and allows duplicate names', async ({ pa
   await page.keyboard.press('Enter');
   await expect(name).toHaveText('Same');
 
-  // Duplicate names are allowed: no new rule, no warning. Select pin 1 first
-  // because inline rename lives in the selected-pin editor.
+  // A duplicate name is rejected inline while the field stays open/focused.
   await page.getByTestId('pin-pin-1').click();
   await expect(name).toHaveText('Pin 1');
   await name.dblclick();
-  await expect(page.getByTestId('pin-name-input-pin-1')).toBeFocused();
-  await page.getByTestId('pin-name-input-pin-1').fill('Same');
+  const firstInput = page.getByTestId('pin-name-input-pin-1');
+  await expect(firstInput).toBeFocused();
+  await firstInput.fill('Same');
   await page.keyboard.press('Enter');
-  await expect(name).toHaveText('Same');
-  await page.getByTestId('pin-pin-2').click();
-  await expect(name).toHaveText('Same');
+  await expect(page.getByTestId('pin-name-error-pin-1')).toContainText('already exists');
+  await expect(firstInput).toBeVisible();
+  await expect(firstInput).toBeFocused();
+
+  // Escape leaves the stored name untouched and adds no history entry.
+  await page.keyboard.press('Escape');
+  await expect(firstInput).toHaveCount(0);
+  await expect(name).toHaveText('Pin 1');
+  await page.getByTestId('undo-button').click();
+  await expect(name).toHaveText('Pin 2');
   await page.getByTestId('pin-pin-1').click();
+  await expect(name).toHaveText('Pin 1');
+
+  // The blank-name branch follows the same inline-error contract.
+  await name.dblclick();
+  await page.getByTestId('pin-name-input-pin-1').fill('   ');
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('pin-name-error-pin-1')).toContainText(
+    'A pin name cannot be empty.',
+  );
+  await expect(page.getByTestId('pin-name-input-pin-1')).toBeVisible();
+  await expect(page.getByTestId('pin-name-input-pin-1')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('pin-name-input-pin-1')).toHaveCount(0);
+  await expect(name).toHaveText('Pin 1');
+
   await expectWarningsBadgeAbsent(page);
   await expect(page.getByTestId('status-pins')).toHaveText('2');
-
-  // An empty draft is rejected without a history entry: undo reverts the last
-  // real rename only.
-  await name.dblclick();
-  await page.getByTestId('pin-name-input-pin-1').fill('');
-  await page.keyboard.press('Enter');
-  await expect(page.getByTestId('pin-name-input-pin-1')).toHaveCount(0);
-  await expect(name).toHaveText('Same');
-  await page.getByTestId('undo-button').click();
-  await expect(name).toHaveText('Pin 1');
-  await page.getByTestId('pin-pin-2').click();
-  await expect(name).toHaveText('Same');
 
   expect(consoleCapture.errors).toEqual([]);
 });

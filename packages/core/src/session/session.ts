@@ -48,6 +48,7 @@ import {
   DEFAULT_SOLVER_OPTIONS,
   resolveSolverOptions,
   type Pin,
+  type PinGroup,
   type PinInput,
   type PinPatch,
   type Pose,
@@ -71,6 +72,7 @@ import type { ParsedSvg } from '../svg/document.js';
 import { exportSvg, type ExportOptions } from '../svg/export.js';
 import type { Warning } from '../types.js';
 import {
+  cloneGroup,
   cloneMeshData,
   clonePin,
   clonePose,
@@ -84,6 +86,18 @@ import {
   createDeformationField,
   type DeformationField,
 } from './field.js';
+import {
+  assertNameAvailable,
+  assertValidName,
+  InvalidNameError,
+} from './names.js';
+import {
+  GroupMemberNotFoundError,
+  GroupNotFoundError,
+  nextGroupNumber,
+  removePinIdsFromGroups,
+  resolvePinNames,
+} from './groups.js';
 import { insertMeshVertex, PinInsertionError } from './pins.js';
 
 /**
@@ -209,7 +223,40 @@ export interface RigSession {
   /** Resolved influence radius in viewBox units for the current mesh and solver options. */
   readonly influenceRadius: number;
   readonly poses: readonly Pose[];
+  /** Named pin groups carried with the session. */
+  readonly groups: readonly PinGroup[];
   readonly warnings: readonly Warning[];
+
+  /** Look up a pin by its unique name. */
+  pinByName(name: string): Pin | undefined;
+  /** Look up a group by its unique name. */
+  getGroup(name: string): PinGroup | undefined;
+  /** Resolve a group's pins in membership order. Throws GroupNotFoundError. */
+  pinsInGroup(name: string): readonly Pin[];
+
+  /**
+   * Create a group. Member names must exist and are stored as pin IDs.
+   * An empty member list is allowed in core.
+   */
+  createGroup(name: string, pinNames?: readonly string[]): PinGroup;
+  /** Rename a group by its current name. */
+  renameGroup(name: string, newName: string): void;
+  /** Add pins by name; already-present members are ignored. */
+  addPinsToGroup(name: string, pinNames: readonly string[]): void;
+  /** Remove pins by name; existing pins that are not members are ignored. */
+  removePinsFromGroup(name: string, pinNames: readonly string[]): void;
+  /**
+   * Delete a group. With deletePins false, pins and other groups are untouched.
+   * With deletePins true, every member pin is deleted, including pins shared with
+   * other groups; those groups lose the deleted members.
+   */
+  deleteGroup(name: string, options?: { deletePins?: boolean }): void;
+  /**
+   * Rest-relative translation: every movable member's position becomes
+   * rest + (dx, dy). Fixed members are skipped. Repeated calls do not accumulate.
+   * Uses the same bulk pin update path as setPins.
+   */
+  translateGroup(name: string, dx: number, dy: number): void;
 
   addPin(input: PinInput): Pin;
   updatePin(id: string, patch: PinPatch): void;
@@ -294,6 +341,8 @@ export interface SessionInitOptions {
   solver?: SolverOptions;
   /** Optional named poses carried with the state. */
   poses?: readonly Pose[];
+  /** Named pin groups carried with the state (validated by later tasks). */
+  groups?: readonly PinGroup[];
   /** Additional warnings to append (for example from a loader). */
   warnings?: readonly Warning[];
 }
@@ -305,6 +354,7 @@ export interface CreateSessionOptions {
   mesh?: MeshOptions;
   solver?: SolverOptions;
   poses?: readonly Pose[];
+  groups?: readonly PinGroup[];
 }
 
 function assertFiniteCoordinate(value: number, name: string): void {
@@ -374,6 +424,7 @@ class RigSessionImpl implements RigSession {
   private _pins: readonly Pin[];
   private _solver: Readonly<ResolvedSolverOptions>;
   private _poses: readonly Pose[];
+  private _groups: readonly PinGroup[];
   private _warnings: readonly Warning[];
   /** Cached field for the current mesh/pins; `null` means "solve on demand". */
   private _field: DeformationField | null;
@@ -401,6 +452,7 @@ class RigSessionImpl implements RigSession {
       pins: readonly Pin[];
       solver: Readonly<ResolvedSolverOptions>;
       poses: readonly Pose[];
+      groups: readonly PinGroup[];
       warnings: readonly Warning[];
     },
   ) {
@@ -411,6 +463,7 @@ class RigSessionImpl implements RigSession {
     this._pins = deepFreeze(state.pins.map(clonePin));
     this._solver = deepFreeze(cloneSolverOptions(state.solver));
     this._poses = deepFreeze(state.poses.map(clonePose));
+    this._groups = deepFreeze(state.groups.map(cloneGroup));
     this._warnings = deepFreeze(state.warnings.map(cloneWarning));
     this._field = null;
     this._prepared = null;
@@ -444,8 +497,138 @@ class RigSessionImpl implements RigSession {
     return this._poses;
   }
 
+  get groups(): readonly PinGroup[] {
+    return this._groups;
+  }
+
   get warnings(): readonly Warning[] {
     return this._warnings;
+  }
+
+  pinByName(name: string): Pin | undefined {
+    return this._pins.find((pin) => pin.name === name);
+  }
+
+  getGroup(name: string): PinGroup | undefined {
+    return this._groups.find((group) => group.name === name);
+  }
+
+  pinsInGroup(name: string): readonly Pin[] {
+    const group = this.getGroup(name);
+    if (group === undefined) throw new GroupNotFoundError(name);
+    const pinsById = new Map(this._pins.map((pin) => [pin.id, pin]));
+    const pins: Pin[] = [];
+    for (const pinId of group.pinIds) {
+      const pin = pinsById.get(pinId);
+      if (pin !== undefined) pins.push(pin);
+    }
+    return pins;
+  }
+
+  createGroup(name: string, pinNames: readonly string[] = []): PinGroup {
+    const trimmed = assertValidName(name, 'group');
+    assertNameAvailable(trimmed, this._groups.map((group) => group.name), 'group');
+    const pinIds = resolvePinNames(this._pins, trimmed, pinNames);
+    const group: PinGroup = {
+      id: `group-${nextGroupNumber(this._groups)}`,
+      name: trimmed,
+      pinIds,
+    };
+    this._groups = deepFreeze([...this._groups, group]);
+    return this._groups[this._groups.length - 1]!;
+  }
+
+  renameGroup(name: string, newName: string): void {
+    const index = this.groupIndex(name);
+    const group = this._groups[index]!;
+    const trimmed = assertValidName(newName, 'group');
+    if (trimmed === group.name) return;
+    assertNameAvailable(
+      trimmed,
+      this._groups.filter((_, groupIndex) => groupIndex !== index).map((candidate) => candidate.name),
+      'group',
+    );
+    this._groups = deepFreeze(
+      this._groups.map((candidate, groupIndex) =>
+        groupIndex === index ? { ...candidate, name: trimmed } : candidate,
+      ),
+    );
+  }
+
+  addPinsToGroup(name: string, pinNames: readonly string[]): void {
+    const index = this.groupIndex(name);
+    const group = this._groups[index]!;
+    const resolved = resolvePinNames(this._pins, group.name, pinNames);
+    const existing = new Set(group.pinIds);
+    const added = resolved.filter((pinId) => !existing.has(pinId));
+    if (added.length === 0) return;
+
+    this._groups = deepFreeze(
+      this._groups.map((candidate, groupIndex) =>
+        groupIndex === index
+          ? { ...candidate, pinIds: [...candidate.pinIds, ...added] }
+          : candidate,
+      ),
+    );
+  }
+
+  removePinsFromGroup(name: string, pinNames: readonly string[]): void {
+    const index = this.groupIndex(name);
+    const group = this._groups[index]!;
+    const resolved = resolvePinNames(this._pins, group.name, pinNames);
+    const removed = new Set(resolved);
+    const pinIds = group.pinIds.filter((pinId) => !removed.has(pinId));
+    if (pinIds.length === group.pinIds.length) return;
+
+    this._groups = deepFreeze(
+      this._groups.map((candidate, groupIndex) =>
+        groupIndex === index ? { ...candidate, pinIds } : candidate,
+      ),
+    );
+  }
+
+  deleteGroup(name: string, options: { deletePins?: boolean } = {}): void {
+    const index = this.groupIndex(name);
+    const group = this._groups[index]!;
+    const deletePins = options.deletePins === true;
+
+    const remainingGroups = this._groups.filter((_, groupIndex) => groupIndex !== index);
+    if (!deletePins) {
+      this._groups = deepFreeze(remainingGroups);
+      return;
+    }
+
+    const memberIds = new Set(group.pinIds);
+    const nextPins = this._pins.filter((pin) => !memberIds.has(pin.id));
+    const removedPins = nextPins.length !== this._pins.length;
+    this._pins = deepFreeze(nextPins.map(clonePin));
+    this._groups = deepFreeze(removePinIdsFromGroups(remainingGroups, memberIds));
+    if (removedPins) this.invalidateSolveState();
+  }
+
+  translateGroup(name: string, dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+      throw new RangeError('Group translation deltas must be finite numbers.');
+    }
+
+    const group = this.getGroup(name);
+    if (group === undefined) throw new GroupNotFoundError(name);
+
+    const pinsById = new Map(this._pins.map((pin) => [pin.id, pin]));
+    // A null prototype keeps arbitrary loaded pin IDs (for example `__proto__`)
+    // as ordinary own keys instead of mutating the object prototype.
+    const positions = Object.create(null) as Record<
+      string,
+      readonly [number, number]
+    >;
+    for (const pinId of group.pinIds) {
+      const pin = pinsById.get(pinId);
+      if (pin === undefined || pin.fixed) continue;
+      positions[pinId] = [pin.rest.x + dx, pin.rest.y + dy];
+    }
+    if (Object.keys(positions).length === 0) return;
+
+    this.setPins(positions);
   }
 
   addPin(input: PinInput): Pin {
@@ -455,9 +638,22 @@ class RigSessionImpl implements RigSession {
     const strength = input.strength ?? 1;
     assertStrength(strength);
 
+    if (input.name !== undefined && typeof input.name !== 'string') {
+      throw new TypeError('Pin name must be a string.');
+    }
+
     const number = nextPinNumber(this._pins);
     const id = `pin-${number}`;
-    const name = input.name ?? `Pin ${number}`;
+    const usedNames = new Set(this._pins.map((pin) => pin.name));
+    let name: string;
+    if (input.name !== undefined) {
+      name = assertValidName(input.name, 'pin');
+      assertNameAvailable(name, usedNames, 'pin');
+    } else {
+      let candidate = number;
+      while (usedNames.has(`Pin ${candidate}`)) candidate += 1;
+      name = `Pin ${candidate}`;
+    }
 
     let insertion;
     try {
@@ -499,8 +695,19 @@ class RigSessionImpl implements RigSession {
     const index = this.pinIndex(id);
     const pin = this._pins[index]!;
 
-    if (patch.name !== undefined && typeof patch.name !== 'string') {
-      throw new TypeError('Pin name must be a string.');
+    let name = pin.name;
+    if (patch.name !== undefined) {
+      if (typeof patch.name !== 'string') {
+        throw new TypeError('Pin name must be a string.');
+      }
+      name = assertValidName(patch.name, 'pin');
+      if (name !== pin.name) {
+        assertNameAvailable(
+          name,
+          this._pins.filter((candidate) => candidate.id !== pin.id).map((candidate) => candidate.name),
+          'pin',
+        );
+      }
     }
     if (patch.strength !== undefined) assertStrength(patch.strength);
 
@@ -508,7 +715,7 @@ class RigSessionImpl implements RigSession {
       ...pin,
       rest: { ...pin.rest },
       position: { ...pin.position },
-      name: patch.name ?? pin.name,
+      name,
       strength: patch.strength ?? pin.strength,
     };
     this._pins = deepFreeze(this.replacePin(index, updated));
@@ -519,6 +726,9 @@ class RigSessionImpl implements RigSession {
     const index = this.pinIndex(id);
     const next = this._pins.filter((_, pinIndex) => pinIndex !== index);
     this._pins = deepFreeze(next.map(clonePin));
+    this._groups = deepFreeze(
+      removePinIdsFromGroups(this._groups, new Set([id])),
+    );
     this.invalidateSolveState();
   }
 
@@ -695,6 +905,7 @@ class RigSessionImpl implements RigSession {
       pins: this._pins,
       solver: this._solver,
       poses: this._poses,
+      groups: this._groups,
       warnings: this._warnings,
     });
   }
@@ -707,6 +918,7 @@ class RigSessionImpl implements RigSession {
     this._pins = restored.pins;
     this._solver = restored.solver;
     this._poses = restored.poses ?? [];
+    this._groups = restored.groups ?? [];
     this._warnings = restored.warnings;
     this._restGrid = null;
     this.invalidateSolveState();
@@ -897,6 +1109,12 @@ class RigSessionImpl implements RigSession {
     return index;
   }
 
+  private groupIndex(name: string): number {
+    const index = this._groups.findIndex((group) => group.name === name);
+    if (index < 0) throw new GroupNotFoundError(name);
+    return index;
+  }
+
   private replacePin(index: number, pin: Pin): Pin[] {
     const next = this._pins.map(clonePin);
     next[index] = pin;
@@ -969,6 +1187,77 @@ class RigSessionImpl implements RigSession {
 }
 
 /**
+ * Validate names supplied to `createSessionFromParsed` without rewriting them.
+ *
+ * Names are stored verbatim: callers must supply already-trimmed, non-empty,
+ * unique names. Load-time normalization is the loader's concern, not the
+ * session's, so a directly constructed session reports an error instead of
+ * silently changing the caller's data.
+ */
+function assertInitialPinNames(pins: readonly Pin[]): void {
+  const used = new Set<string>();
+  for (const pin of pins) {
+    const trimmed = pin.name.trim();
+    if (trimmed === '') {
+      throw new InvalidNameError('pin', 'A pin name cannot be empty.');
+    }
+    if (trimmed !== pin.name) {
+      throw new InvalidNameError(
+        'pin',
+        `Pin name “${pin.name}” must not have leading or trailing whitespace.`,
+      );
+    }
+    assertNameAvailable(pin.name, used, 'pin');
+    used.add(pin.name);
+  }
+}
+
+/** Validate initial groups before any session state is constructed. */
+function assertInitialGroups(pins: readonly Pin[], groups: readonly PinGroup[]): void {
+  const pinIds = new Set(pins.map((pin) => pin.id));
+  const groupIds = new Set<string>();
+  const groupNames = new Set<string>();
+
+  for (const group of groups) {
+    if (group.id.trim() === '') {
+      throw new RangeError('Group IDs must be non-empty strings.');
+    }
+    if (groupIds.has(group.id)) {
+      throw new RangeError(
+        `Duplicate group ID "${group.id}". Group IDs must be unique within a session.`,
+      );
+    }
+    groupIds.add(group.id);
+
+    const trimmed = group.name.trim();
+    if (trimmed === '') {
+      throw new InvalidNameError('group', 'A group name cannot be empty.');
+    }
+    if (trimmed !== group.name) {
+      throw new InvalidNameError(
+        'group',
+        `Group name “${group.name}” must not have leading or trailing whitespace.`,
+      );
+    }
+    assertNameAvailable(group.name, groupNames, 'group');
+    groupNames.add(group.name);
+
+    const members = new Set<string>();
+    for (const pinId of group.pinIds) {
+      if (!pinIds.has(pinId)) {
+        throw new GroupMemberNotFoundError(group.name, pinId);
+      }
+      if (members.has(pinId)) {
+        throw new RangeError(
+          `Group “${group.name}” lists pin “${pinId}” more than once.`,
+        );
+      }
+      members.add(pinId);
+    }
+  }
+}
+
+/**
  * Create a session from an already parsed document.
  *
  * Supplying `options.mesh` reuses an existing rest mesh (for example the one the
@@ -979,6 +1268,10 @@ export function createSessionFromParsed(
   parsed: ParsedSvg,
   options: SessionInitOptions = {},
 ): RigSession {
+  const pins = options.pins ?? [];
+  assertInitialPinNames(pins);
+  const groups = options.groups ?? [];
+  assertInitialGroups(pins, groups);
   const mesh = options.mesh ?? generateMesh(parsed, options.meshOptions);
   const warnings = mergeWarnings(parsed.warnings, mesh.warnings, options.warnings ?? []);
   const solver = resolveSolverOptions(options.solver ?? DEFAULT_SOLVER_OPTIONS);
@@ -987,9 +1280,10 @@ export function createSessionFromParsed(
     source: sourceFromParsed(parsed, options.source),
     mesh,
     meshSource: options.meshSource ?? parsed,
-    pins: options.pins ?? [],
+    pins,
     solver,
     poses: options.poses ?? [],
+    groups,
     warnings,
   });
 }
@@ -1007,5 +1301,6 @@ export async function createSession(options: CreateSessionOptions): Promise<RigS
     meshOptions: options.mesh,
     solver: options.solver,
     poses: options.poses,
+    groups: options.groups,
   });
 }

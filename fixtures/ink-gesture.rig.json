@@ -16410,6 +16410,24 @@
       "influence": "layer"
     }
   },
+  "groups": [
+    {
+      "id": "group-1",
+      "name": "Hands",
+      "pinIds": [
+        "pin-3",
+        "pin-4"
+      ]
+    },
+    {
+      "id": "group-2",
+      "name": "Lower Body",
+      "pinIds": [
+        "pin-5",
+        "pin-6"
+      ]
+    }
+  ],
   "meta": {
     "createdAt": "2026-10-20T00:00:00.000Z",
     "appVersion": "0.1.0"

@@ -2,7 +2,7 @@
 /**
  * Regenerate the deliverable example fixtures through the public core pipeline:
  *
- *   fixtures/ink-gesture.rig.json   paired `big-rig` v1 document (no embedded SVG)
+ *   fixtures/ink-gesture.rig.json   paired `big-rig` v2 document (no embedded SVG)
  *   fixtures/ink-gesture.posed.svg  posed vector export of the saved rig
  *
  * The editor, runtime example, and this script all use the same core entry
@@ -103,6 +103,13 @@ async function main() {
     }
   }
 
+  const hands = session.createGroup('Hands', ['Right Hand', 'Left Hand']);
+  const lowerBody = session.createGroup('Lower Body', ['Left Leg', 'Right Foot']);
+  assert.equal(hands.id, 'group-1', `Hands received ${hands.id}`);
+  assert.equal(lowerBody.id, 'group-2', `Lower Body received ${lowerBody.id}`);
+  assert.deepEqual(hands.pinIds, ['pin-3', 'pin-4']);
+  assert.deepEqual(lowerBody.pinIds, ['pin-5', 'pin-6']);
+
   const field = session.solve();
   assert.equal(field.isIdentity, false, 'the example pose must not be the identity');
   // The documented pose folds under whole-layer ARAP; the inversion warning is
@@ -141,6 +148,11 @@ async function main() {
       rest: [pin.rest.x, pin.rest.y],
       position: [pin.position.x, pin.position.y],
       meshVertex: pin.meshVertex,
+    })),
+    groups: session.groups.map((group) => ({
+      id: group.id,
+      name: group.name,
+      pinIds: [...group.pinIds],
     })),
     rigBytes: Buffer.byteLength(rigText),
     posedSvgBytes: Buffer.byteLength(posedSvg),

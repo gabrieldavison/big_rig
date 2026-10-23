@@ -17,6 +17,7 @@
  */
 
 import { RigError, RigValidationError, RigVersionError } from './errors.js';
+import { normalizeRigNames } from './names.js';
 import {
   RIG_FORMAT,
   RIG_VERSION,
@@ -192,7 +193,7 @@ export function migrateRig(raw: unknown): RigDocument {
     currentVersion = step.to;
   }
 
-  const document = parseRigDocument(migrated);
+  const document = parseRigDocument(normalizeRigNames(migrated).document);
   validateRigMesh(document.mesh);
   return document;
 }

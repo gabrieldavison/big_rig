@@ -85,7 +85,7 @@ export const rigSourceSchema = z.object({
 
 export const rigPinSchema = z.object({
   id: z.string().min(1),
-  name: z.string(),
+  name: z.string().min(1),
   rest: rigVec2Schema,
   position: rigVec2Schema,
   fixed: z.boolean(),
@@ -130,6 +130,12 @@ export const rigPoseSchema = z.object({
   positions: z.record(z.string().min(1), rigVec2Schema),
 });
 
+export const rigGroupSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  pinIds: z.array(z.string().min(1)),
+});
+
 export const rigMetaSchema = z.object({
   createdAt: z.iso.datetime({ offset: true }),
   appVersion: z.string().min(1),
@@ -143,6 +149,7 @@ const rigDocumentShapeSchema = z.object({
   mesh: rigMeshSchema,
   pins: z.array(rigPinSchema),
   solver: rigSolverSchema,
+  groups: z.array(rigGroupSchema).optional(),
   poses: z.array(rigPoseSchema).optional(),
   meta: rigMetaSchema,
 });
@@ -153,6 +160,7 @@ export type RigSource = z.infer<typeof rigSourceSchema>;
 export type RigMesh = z.infer<typeof rigMeshSchema>;
 export type RigMeshGenerator = z.infer<typeof rigMeshGeneratorSchema>;
 export type RigPin = z.infer<typeof rigPinSchema>;
+export type RigGroup = z.infer<typeof rigGroupSchema>;
 export type RigSolver = z.infer<typeof rigSolverSchema>;
 export type RigPose = z.infer<typeof rigPoseSchema>;
 export type RigMeta = z.infer<typeof rigMetaSchema>;
@@ -160,7 +168,8 @@ export type RigMeta = z.infer<typeof rigMetaSchema>;
 function checkReferences(
   document: {
     mesh: { vertices: readonly unknown[]; triangles: readonly (readonly number[])[] };
-    pins: readonly { id: string; meshVertex: number }[];
+    pins: readonly { id: string; name: string; meshVertex: number }[];
+    groups?: readonly { id: string; name: string; pinIds: readonly string[] }[];
     poses?: readonly { id: string; positions: Readonly<Record<string, unknown>> }[];
   },
   addIssue: (path: (string | number)[], message: string) => void,
@@ -182,6 +191,7 @@ function checkReferences(
   }
 
   const pinIds = new Set<string>();
+  const pinNames = new Set<string>();
   for (let index = 0; index < document.pins.length; index += 1) {
     const pin = document.pins[index];
     if (pin === undefined) continue;
@@ -193,11 +203,63 @@ function checkReferences(
     } else {
       pinIds.add(pin.id);
     }
+    if (pinNames.has(pin.name)) {
+      addIssue(
+        ['pins', index, 'name'],
+        `Duplicate pin name "${pin.name}". Pin names must be unique within a rig.`,
+      );
+    } else {
+      pinNames.add(pin.name);
+    }
     if (pin.meshVertex >= vertexCount) {
       addIssue(
         ['pins', index, 'meshVertex'],
         `Pin "${pin.id}" references meshVertex ${pin.meshVertex}, but the mesh has only ${vertexCount} vertices.`,
       );
+    }
+  }
+
+  const groupIds = new Set<string>();
+  const groupNames = new Set<string>();
+  const groups = document.groups ?? [];
+  for (let index = 0; index < groups.length; index += 1) {
+    const group = groups[index];
+    if (group === undefined) continue;
+    if (groupIds.has(group.id)) {
+      addIssue(
+        ['groups', index, 'id'],
+        `Duplicate group ID "${group.id}". Group IDs must be unique within a rig.`,
+      );
+    } else {
+      groupIds.add(group.id);
+    }
+    if (groupNames.has(group.name)) {
+      addIssue(
+        ['groups', index, 'name'],
+        `Duplicate group name "${group.name}". Group names must be unique within a rig.`,
+      );
+    } else {
+      groupNames.add(group.name);
+    }
+
+    const members = new Set<string>();
+    for (let memberIndex = 0; memberIndex < group.pinIds.length; memberIndex += 1) {
+      const pinId = group.pinIds[memberIndex];
+      if (pinId === undefined) continue;
+      if (!pinIds.has(pinId)) {
+        addIssue(
+          ['groups', index, 'pinIds', memberIndex],
+          `Group "${group.id}" references pin "${pinId}", which does not exist in this rig.`,
+        );
+      }
+      if (members.has(pinId)) {
+        addIssue(
+          ['groups', index, 'pinIds', memberIndex],
+          `Group "${group.id}" lists pin "${pinId}" more than once. Group members must be unique.`,
+        );
+      } else {
+        members.add(pinId);
+      }
     }
   }
 

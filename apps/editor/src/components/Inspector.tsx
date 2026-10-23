@@ -1,8 +1,9 @@
-import type { MeshOptions, Pin, SolverOptions } from '@big-rig/core';
+import type { MeshOptions, Pin, PinGroup, SolverOptions } from '@big-rig/core';
 
 import type {
   EditorWarning,
   ImportedArtwork,
+  NameMutationResult,
   RigEditorState,
 } from '../state/editorState';
 import { DocumentPanel } from './DocumentPanel';
@@ -28,6 +29,8 @@ interface InspectorProps {
   collapsed: boolean;
   editingPinId: string | null;
   renameRequest: number;
+  editingGroupId: string | null;
+  groupRenameRequest: number;
   warningsFocusRequest: number;
   onTabChange: (tab: InspectorTabId) => void;
   onCollapse: () => void;
@@ -37,7 +40,15 @@ interface InspectorProps {
   onActivateAddPin: () => void;
   onDismissWarning: (id: string) => void;
   onWarningsFocusExit: () => void;
-  onRenamePin: (id: string, name: string) => void;
+  onRenamePin: (id: string, name: string) => NameMutationResult;
+  onSelectGroup: (group: PinGroup) => void;
+  onRequestCreateGroup: () => void;
+  onBeginGroupRename: (group: PinGroup) => void;
+  onEndGroupRename: () => void;
+  onRenameGroup: (name: string, newName: string) => NameMutationResult;
+  onAddSelectedToGroup: (name: string) => void;
+  onRemoveSelectedFromGroup: (name: string) => void;
+  onRequestDeleteGroup: (group: PinGroup) => void;
   onSetPinFixed: (id: string, fixed: boolean) => void;
   onSetPinStrength: (id: string, strength: number) => void;
   onBeginStrengthEdit: (id: string) => void;
@@ -65,6 +76,8 @@ export function Inspector({
   collapsed,
   editingPinId,
   renameRequest,
+  editingGroupId,
+  groupRenameRequest,
   warningsFocusRequest,
   onTabChange,
   onCollapse,
@@ -75,6 +88,14 @@ export function Inspector({
   onDismissWarning,
   onWarningsFocusExit,
   onRenamePin,
+  onSelectGroup,
+  onRequestCreateGroup,
+  onBeginGroupRename,
+  onEndGroupRename,
+  onRenameGroup,
+  onAddSelectedToGroup,
+  onRemoveSelectedFromGroup,
+  onRequestDeleteGroup,
   onSetPinFixed,
   onSetPinStrength,
   onBeginStrengthEdit,
@@ -85,6 +106,8 @@ export function Inspector({
   onSolverChange,
 }: InspectorProps) {
   const pins = rig?.session.pins ?? [];
+  const groups = rig?.session.groups ?? [];
+  const selectedPinIds = rig?.selectedPinIds ?? [];
   const disabled = artwork === null || busy !== null;
 
   return (
@@ -135,6 +158,10 @@ export function Inspector({
         disabled={disabled}
         editingPinId={editingPinId}
         renameRequest={renameRequest}
+        groups={groups}
+        selectedPinIds={selectedPinIds}
+        editingGroupId={editingGroupId}
+        groupRenameRequest={groupRenameRequest}
         onRenamePin={onRenamePin}
         onBeginPinRename={onBeginPinRename}
         onEndPinRename={onEndPinRename}
@@ -146,6 +173,14 @@ export function Inspector({
         onEndStrengthEdit={onEndStrengthEdit}
         onMovePin={onMovePin}
         onDeletePin={onDeletePin}
+        onSelectGroup={onSelectGroup}
+        onRequestCreateGroup={onRequestCreateGroup}
+        onBeginGroupRename={onBeginGroupRename}
+        onEndGroupRename={onEndGroupRename}
+        onRenameGroup={onRenameGroup}
+        onAddSelectedToGroup={onAddSelectedToGroup}
+        onRemoveSelectedFromGroup={onRemoveSelectedFromGroup}
+        onRequestDeleteGroup={onRequestDeleteGroup}
       />
 
       <DocumentPanel

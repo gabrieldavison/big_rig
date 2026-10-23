@@ -114,9 +114,9 @@ so a loop would grow the list without bound. Fixed pins stay at rest; read the w
 
 - Vitest covers the pure layer (`deformedPathData`, `pairPathIndexes`, tolerance resolution, and
   the Node-only sanitizer failure) in `test/`.
-- Playwright exercises the DOM contract through the editor, `runtime-example`, and
-  `animation-demo` projects. DOMPurify cannot sanitize in Node, so successful sanitize/mount
-  paths are covered in the browser.
+- Playwright exercises the DOM contract through the editor project; `simple-animation` is
+  validated by typecheck/build and optional manual checks. DOMPurify cannot sanitize in Node,
+  so successful sanitize/mount paths are covered in the browser.
 - `bench/paths.bench.ts` is a pure, DOM-free `deformedPathData` benchmark run by `npm run bench`.
   Measured render-layer numbers belong in
   `md/features/005_render_api/reviews/performance.md` (task 11); this README does not duplicate

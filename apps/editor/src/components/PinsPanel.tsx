@@ -1,6 +1,7 @@
-import type { Pin } from '@big-rig/core';
+import type { Pin, PinGroup } from '@big-rig/core';
 
-import type { ImportedArtwork } from '../state/editorState';
+import type { ImportedArtwork, NameMutationResult } from '../state/editorState';
+import { GroupsPanel } from './GroupsPanel';
 import { PinEditor } from './PinEditor';
 
 export interface PinsPanelProps {
@@ -12,7 +13,11 @@ export interface PinsPanelProps {
   disabled: boolean;
   editingPinId: string | null;
   renameRequest: number;
-  onRenamePin: (id: string, name: string) => void;
+  groups: readonly PinGroup[];
+  selectedPinIds: readonly string[];
+  editingGroupId: string | null;
+  groupRenameRequest: number;
+  onRenamePin: (id: string, name: string) => NameMutationResult;
   onBeginPinRename: (id: string) => void;
   onEndPinRename: () => void;
   onImportClick: () => void;
@@ -23,6 +28,14 @@ export interface PinsPanelProps {
   onEndStrengthEdit: () => void;
   onMovePin: (id: string, x: number, y: number) => void;
   onDeletePin: (id: string) => void;
+  onSelectGroup: (group: PinGroup) => void;
+  onRequestCreateGroup: () => void;
+  onBeginGroupRename: (group: PinGroup) => void;
+  onEndGroupRename: () => void;
+  onRenameGroup: (name: string, newName: string) => NameMutationResult;
+  onAddSelectedToGroup: (name: string) => void;
+  onRemoveSelectedFromGroup: (name: string) => void;
+  onRequestDeleteGroup: (group: PinGroup) => void;
 }
 
 /**
@@ -38,6 +51,10 @@ export function PinsPanel({
   disabled,
   editingPinId,
   renameRequest,
+  groups,
+  selectedPinIds,
+  editingGroupId,
+  groupRenameRequest,
   onRenamePin,
   onBeginPinRename,
   onEndPinRename,
@@ -49,6 +66,14 @@ export function PinsPanel({
   onEndStrengthEdit,
   onMovePin,
   onDeletePin,
+  onSelectGroup,
+  onRequestCreateGroup,
+  onBeginGroupRename,
+  onEndGroupRename,
+  onRenameGroup,
+  onAddSelectedToGroup,
+  onRemoveSelectedFromGroup,
+  onRequestDeleteGroup,
 }: PinsPanelProps) {
   return (
     <div
@@ -106,6 +131,24 @@ export function PinsPanel({
         onMovePin={onMovePin}
         onDelete={onDeletePin}
       />
+
+      {artwork !== null && (
+        <GroupsPanel
+          groups={groups}
+          selectedPinIds={selectedPinIds}
+          disabled={disabled}
+          editingGroupId={editingGroupId}
+          renameRequest={groupRenameRequest}
+          onSelectGroup={onSelectGroup}
+          onRequestCreate={onRequestCreateGroup}
+          onBeginRename={onBeginGroupRename}
+          onEndRename={onEndGroupRename}
+          onRenameGroup={onRenameGroup}
+          onAddSelected={onAddSelectedToGroup}
+          onRemoveSelected={onRemoveSelectedFromGroup}
+          onRequestDelete={onRequestDeleteGroup}
+        />
+      )}
     </div>
   );
 }

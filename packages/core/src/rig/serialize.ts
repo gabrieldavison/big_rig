@@ -27,6 +27,7 @@ import {
   parseRigDocument,
   rigMetaSchema,
   type RigDocument,
+  type RigGroup,
   type RigPose,
 } from './schema.js';
 import type { MeshData } from '../mesh/generate.js';
@@ -57,11 +58,19 @@ function sessionIssues(session: RigSession): string[] {
   }
 
   const pinIds = new Set<string>();
+  const pinNames = new Set<string>();
   for (const pin of session.pins) {
     if (pinIds.has(pin.id)) {
       issues.push(`pins: duplicate pin ID "${pin.id}".`);
     } else {
       pinIds.add(pin.id);
+    }
+    if (pin.name.trim() === '') {
+      issues.push(`pins: pin "${pin.id}" has an empty name.`);
+    } else if (pinNames.has(pin.name)) {
+      issues.push(`pins: duplicate pin name "${pin.name}".`);
+    } else {
+      pinNames.add(pin.name);
     }
     if (!Number.isInteger(pin.meshVertex) || pin.meshVertex < 0 || pin.meshVertex >= vertexCount) {
       issues.push(
@@ -80,6 +89,37 @@ function sessionIssues(session: RigSession): string[] {
     }
     if (!Number.isFinite(pin.strength) || pin.strength < 0 || pin.strength > 1) {
       issues.push(`pins: pin "${pin.id}" strength must be between 0 and 1.`);
+    }
+  }
+
+  const groupIds = new Set<string>();
+  const groupNames = new Set<string>();
+  for (const group of session.groups) {
+    if (groupIds.has(group.id)) {
+      issues.push(`groups: duplicate group ID "${group.id}".`);
+    } else {
+      groupIds.add(group.id);
+    }
+    if (group.name.trim() === '') {
+      issues.push(`groups: group "${group.id}" has an empty name.`);
+    } else if (groupNames.has(group.name)) {
+      issues.push(`groups: duplicate group name "${group.name}".`);
+    } else {
+      groupNames.add(group.name);
+    }
+
+    const members = new Set<string>();
+    for (const pinId of group.pinIds) {
+      if (!pinIds.has(pinId)) {
+        issues.push(
+          `groups: group "${group.name}" references pin "${pinId}", which does not exist in the session.`,
+        );
+      }
+      if (members.has(pinId)) {
+        issues.push(`groups: group "${group.name}" lists pin "${pinId}" more than once.`);
+      } else {
+        members.add(pinId);
+      }
     }
   }
 
@@ -105,6 +145,14 @@ function serializePoses(session: RigSession): RigPose[] {
     }
     return { id: pose.id, name: pose.name, positions };
   });
+}
+
+function serializeGroups(session: RigSession): RigGroup[] {
+  return session.groups.map((group) => ({
+    id: group.id,
+    name: group.name,
+    pinIds: [...group.pinIds],
+  }));
 }
 
 function serializedMesh(mesh: MeshData): RigDocument['mesh'] {
@@ -205,6 +253,7 @@ export async function serializeRig(
         influence: session.solver.influence,
       },
     },
+    ...(session.groups.length === 0 ? {} : { groups: serializeGroups(session) }),
     ...(session.poses.length === 0 ? {} : { poses: serializePoses(session) }),
     meta: metaResult.data,
   };

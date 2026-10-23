@@ -1,7 +1,8 @@
 # Rig format (`big-rig` v2)
 
 A `big-rig` rig is a portable JSON document describing the source identity, rest mesh, pins,
-solver settings, optional named poses, and metadata needed to reproduce a pose. Version 2 is
+optional named pin groups, solver settings, optional named poses, and metadata needed to
+reproduce a pose. Version 2 is
 the current format; v1 documents are migrated on load. This document reflects the implemented Zod schema in
 `packages/core/src/rig/schema.ts`, not the earlier plan sketch.
 
@@ -32,6 +33,7 @@ Related: [README](../README.md) · [Technical approach](technical-approach.md) �
 | `mesh` | object | yes | Rest mesh; see below. |
 | `pins` | array | yes | May be empty; see below. |
 | `solver` | object | yes | Solver options; see below. |
+| `groups` | array | no | Named pin groups; omitted when empty; see below. |
 | `poses` | array | no | Named poses; see below. |
 | `meta` | object | yes | Creation/application metadata. |
 
@@ -68,8 +70,8 @@ load uses. `MESH_GENERATOR_VERSION` is `2`; `cage` remains additive and optional
 
 | Field | Type | Rules |
 | --- | --- | --- |
-| `id` | string | Non-empty and unique within the rig. Stable IDs such as `pin-1`. |
-| `name` | string | Human-readable label. |
+| `id` | string | Non-empty and unique within the rig. Stable IDs such as `pin-1`; the reference used by poses, mesh vertices, history, and editor selectors. |
+| `name` | string | Unique within the rig; trimmed, non-empty, exact and case-sensitive. The programmatic address used by name-based APIs. |
 | `rest` | `[x, y]` | Finite; immutable reference position. |
 | `position` | `[x, y]` | Finite; current target position. |
 | `fixed` | boolean | Fixed pins are constrained to `rest`. |
@@ -109,6 +111,26 @@ different pose than MLS produced, because MLS no longer exists.
 
 Named poses are supported by the format but have **no editor UI**. Serialization drops
 stale entries for deleted pins; loading rejects unknown pose pin IDs and duplicate pose IDs.
+
+### `groups[]` (optional)
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `id` | string | Non-empty and unique within the rig. Stable IDs such as `group-1`; serialized for reference. |
+| `name` | string | Unique within the rig; trimmed, non-empty, exact and case-sensitive. The programmatic address used by group APIs. |
+| `pinIds` | array of string | Member pins by stable pin ID, in membership order. Each ID must reference an existing pin and appear at most once in the group. |
+
+Groups are many-to-many with pins: one pin may belong to several groups, and a group may be
+empty. Pin and group names are separate namespaces, so a pin and a group may share a name.
+Renaming a pin does not change membership because serialized groups store pin IDs. The
+committed fixture contains:
+
+```json
+"groups": [
+  { "id": "group-1", "name": "Hands", "pinIds": ["pin-3", "pin-4"] },
+  { "id": "group-2", "name": "Lower Body", "pinIds": ["pin-5", "pin-6"] }
+]
+```
 
 ### `meta`
 
@@ -226,8 +248,8 @@ If neither a paired `svg` nor `embeddedSvg` is present, loading fails with code
 
 The editor's **Save Rig** writes `<source-base>.rig.json` pretty-printed with two spaces and a
 final newline. **Embed source** controls the mode; paired is the default. Saving does not add an
-undo entry. Loading restores mesh, pins, positions, solver settings, and poses, resets editor
-history/selection/viewport, and marks the document clean.
+undo entry. Loading restores mesh, pins, positions, solver settings, groups, and poses, resets
+editor history/selection/viewport, and marks the document clean.
 
 ## Validation and migration
 
@@ -235,13 +257,18 @@ history/selection/viewport, and marks the document clean.
 
 `loadRig({ svg?, rig, allowSourceMismatch? })`:
 
-1. Accepts a parsed object or JSON text and runs `migrateRig`.
+1. Accepts a parsed object or JSON text and normalizes pin/group names before schema
+   validation: names are trimmed, blanks become deterministic `Pin N`/`Group N` names, and
+   duplicates get ` 2`, ` 3`, … suffixes in document order. Pin and group namespaces are
+   normalized independently.
 2. Checks the `format`/`version` envelope. Unknown formats, non-integer versions, versions
    below 1, and newer-than-supported versions fail with explicit `RigError` /
    `RigVersionError` codes.
 3. Applies registered ascending migration steps (v1→v2 reinterprets the solver tolerance), then validates the document
-   against the Zod schema, including cross-field reference checks: duplicate pin/pose IDs,
-   out-of-range triangle or pin `meshVertex` indices, and stale pose pin references.
+   against the Zod schema, including cross-field reference checks: duplicate pin IDs and
+   duplicate pin names, duplicate group IDs and duplicate group names, unknown or duplicate
+   group members, out-of-range triangle or pin `meshVertex` indices, and stale pose pin
+   references.
 4. Validates the stored mesh with `validateRigMesh`: finite vertices, integer distinct in-range
    triangle indices, positive orientation, and no duplicate vertices/triangles. It never
    regenerates or repairs a mesh.
@@ -253,8 +280,11 @@ history/selection/viewport, and marks the document clean.
    - with `allowSourceMismatch: false`: throws `RigSourceMismatchError`
      (`source-hash-mismatch`).
    A viewBox disagreement adds `rig-viewbox-mismatch`.
-7. Reuses the stored mesh verbatim, restores pins/positions/solver/poses, re-derives mesh
-   diagnostics (bounds and triangle-connectivity component count), and returns a session.
+7. Reuses the stored mesh verbatim, restores pins/positions/solver/groups/poses, re-derives
+   mesh diagnostics (bounds and triangle-connectivity component count), and returns a session.
+   If normalization changed any name, the session carries one `rig-names-disambiguated` warning.
+   A v2 rig without `groups` loads with an empty group list; there is no version bump or
+   migration entry for the additive field.
 
 Stable error codes include `invalid-json`, `unknown-format`, `unsupported-version`,
 `invalid-schema`, `invalid-mesh`, `invalid-pins`, `missing-source`,
@@ -279,6 +309,10 @@ a document the loader would reject. Options:
 | `createdAt` | ISO timestamp; defaults to the current time. Pin it for byte-deterministic output. |
 | `appVersion` | Recorded app version; defaults to the core package version. |
 
+Groups are written only when the session has at least one, in session order with each
+group's `pinIds` in membership order. The serializer validates names and references before
+writing and never emits a document the loader rejects.
+
 Serialization is deterministic for identical state plus a fixed `createdAt`; a different
 timestamp changes only `meta.createdAt`.
 
@@ -300,6 +334,11 @@ session.setPinPosition('pin-3', 61.5, 7.5);
 session.setPins({ 'pin-4': [22, 6], 'pin-5': [28.5, 60] });
 session.resetPose();       // every pin back to rest; identity export is byte-exact
 
+session.pinByName('Right Hand');
+session.pinsInGroup('Hands');
+session.translateGroup('Hands', dx, dy);
+session.createGroup('Hands', ['Right Hand', 'Left Hand']);
+
 session.solve();           // cache/return the deformation field
 const svg = session.exportSVG(); // genuine vector SVG; identity pose returns the source
 
@@ -310,6 +349,11 @@ const rig = await session.serializeRig({
 });
 ```
 
+Names are exact addresses: `pinByName` and `getGroup` return `undefined` for an unknown name,
+while `pinsInGroup`, `renameGroup`, and `deleteGroup` throw for an unknown group.
+`translateGroup` is rest-relative (`rest + (dx, dy)`) and skips fixed pins, so repeated calls
+do not accumulate. It moves ordinary pins through the same bulk path as `setPins`.
+
 Other session methods include `addPin`, `addPinAtCurrent`, `updatePin`, `setPinFixed`,
 `deletePin`, `setSolverOptions`, `rebuildMesh`, `snapshot`, and `restore`. `setPinPosition`
 throws for an unknown ID; `setPins` warns (`pin-not-found`) and ignores unknown entries. Fixed
@@ -317,16 +361,8 @@ pins ignore movement and add a `pin-fixed` warning.
 
 ### Runtime example
 
-```ts
-window.bigRig.setPin('pin-3', 61.5, 7.5);
-window.bigRig.setPins({ 'pin-4': [22, 6], 'pin-5': [28.5, 60] });
-window.bigRig.reset();
-const svg = window.bigRig.exportSVG();
-```
-
-The runtime loads production fixtures with `allowSourceMismatch: false`, exposes read-only
-metadata, and uses the same core session/exporter. See
-[`apps/runtime-example/README.md`](../apps/runtime-example/README.md).
+See [`apps/simple-animation/README.md`](../apps/simple-animation/README.md) for a minimal
+runtime consumer of the core session and exporter.
 
 ## Versioning policy
 
@@ -342,10 +378,13 @@ metadata, and uses the same core session/exporter. See
   `solver.options.fallback`, and `solver.options.inversionPolicy` needed no bump because readers
   strip those keys instead of misreading them; the current reader cannot write them.
 - Additive optional fields may stay within the current version only if existing readers still accept them
-  (for example `generator.options.maxComponents`, `generator.options.cage`, and
-  `solver.options.influence`, all added after the original plan). Anything an older reader would
-  reject needs a version bump. Missing `cage` defaults to `"ink"` when a rig mesh is rebuilt and
-  missing `influence` resolves to `"layer"`; the stored mesh itself is always authoritative.
+  (for example `generator.options.maxComponents`, `generator.options.cage`,
+  `solver.options.influence`, and top-level `groups`, all added after the original plan). Anything
+  an older reader would reject needs a version bump. `groups` is additive in v2 and needs no
+  migration; an older reader that ignores it still validates the rest of the document, while a
+  rig without `groups` loads with an empty group list. Missing `cage` defaults to `"ink"` when a
+  rig mesh is rebuilt and missing `influence` resolves to `"layer"`; the stored mesh itself is
+  always authoritative.
 - Format/version envelope checks happen before schema validation so an incompatible file
   produces a clear version/format error rather than a field-level one.
 - Persisted warning lists and derived mesh statistics are intentionally not serialized; they are

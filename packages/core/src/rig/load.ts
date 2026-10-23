@@ -18,7 +18,7 @@ import type { Vec2 } from '../geometry/point.js';
 import type { MeshData, MeshOptions } from '../mesh/generate.js';
 import { DEFAULT_MESH_OPTIONS } from '../mesh/generate.js';
 import { meshBounds, type Triangle } from '../mesh/quality.js';
-import type { Pin, Pose } from '../rig/types.js';
+import type { Pin, PinGroup, Pose } from '../rig/types.js';
 import {
   createSessionFromParsed,
   type RigSession,
@@ -29,6 +29,7 @@ import type { Warning } from '../types.js';
 import { RigError, RigSourceMismatchError } from './errors.js';
 import { hashCanonicalSource } from './hash.js';
 import { migrateRig } from './migrate.js';
+import { normalizeRigNames } from './names.js';
 import type { RigDocument, RigMesh } from './schema.js';
 
 /** Stable warning code emitted when the SVG hash differs from the rig's. */
@@ -146,6 +147,14 @@ function pinsFromRig(document: RigDocument): Pin[] {
   }));
 }
 
+function groupsFromRig(document: RigDocument): PinGroup[] {
+  return (document.groups ?? []).map((group) => ({
+    id: group.id,
+    name: group.name,
+    pinIds: [...group.pinIds],
+  }));
+}
+
 function posesFromRig(document: RigDocument): Pose[] {
   return (document.poses ?? []).map((pose) => {
     const positions: Record<string, readonly [number, number]> = {};
@@ -190,7 +199,8 @@ function viewBoxMismatch(rig: RigDocument, parsed: ParsedSvg): Warning | null {
  * source. Restores mesh, pins, pin positions, solver settings, and poses.
  */
 export async function loadRig(options: LoadRigOptions): Promise<RigSession> {
-  const document = migrateRig(options.rig);
+  const normalized = normalizeRigNames(options.rig);
+  const document = migrateRig(normalized.document);
 
   const pairedSvg = options.svg;
   const embeddedSvg = document.source.embeddedSvg;
@@ -210,6 +220,19 @@ export async function loadRig(options: LoadRigOptions): Promise<RigSession> {
   const expectedHash = document.source.sha256;
 
   const warnings: Warning[] = [];
+  if (normalized.changes.length > 0) {
+    warnings.push({
+      code: 'rig-names-disambiguated',
+      message:
+        `Renamed duplicate or empty pin/group names while loading: ` +
+        `${normalized.changes
+          .slice(0, 5)
+          .map((change) => `${change.kind} “${change.from}” → “${change.to}”`)
+          .join(', ')}` +
+        `${normalized.changes.length > 5 ? ` (+${normalized.changes.length - 5} more)` : ''}.`,
+      severity: 'warning',
+    });
+  }
   if (actualHash !== expectedHash) {
     const message =
       `The SVG source does not match this rig: the rig records SHA-256 ${expectedHash}, ` +
@@ -246,6 +269,7 @@ export async function loadRig(options: LoadRigOptions): Promise<RigSession> {
       ...document.solver.options,
     },
     poses: posesFromRig(document),
+    groups: groupsFromRig(document),
     warnings,
   });
 }

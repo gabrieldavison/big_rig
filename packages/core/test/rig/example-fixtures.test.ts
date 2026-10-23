@@ -69,6 +69,11 @@ const PINS: readonly PinSpec[] = [
   { name: 'Right Foot', rest: [35.5, 68.5], position: [38, 66], fixed: false },
 ];
 
+const GROUPS = [
+  { id: 'group-1', name: 'Hands', pinIds: ['pin-3', 'pin-4'] },
+  { id: 'group-2', name: 'Lower Body', pinIds: ['pin-5', 'pin-6'] },
+] as const;
+
 function samePosition(a: Position, b: Position): boolean {
   return a[0] === b[0] && a[1] === b[1];
 }
@@ -94,6 +99,13 @@ async function buildPosedSession(): Promise<RigSession> {
       session.setPinPosition(pin.id, spec.position[0], spec.position[1]);
     }
   }
+
+  const hands = session.createGroup('Hands', ['Right Hand', 'Left Hand']);
+  const lowerBody = session.createGroup('Lower Body', ['Left Leg', 'Right Foot']);
+  expect(hands.id).toBe('group-1');
+  expect(lowerBody.id).toBe('group-2');
+  expect(hands.pinIds).toEqual(['pin-3', 'pin-4']);
+  expect(lowerBody.pinIds).toEqual(['pin-5', 'pin-6']);
 
   session.solve();
   return session;
@@ -142,6 +154,7 @@ describe('committed example fixtures', () => {
     // options are the whole-layer ARAP defaults.
     expect(document.solver.options.influenceRadius).toBe('auto');
     expect(document.solver.options.influence).toBe('layer');
+    expect(document.groups).toEqual(GROUPS);
     expect(`${JSON.stringify(document, null, 2)}\n`).toBe(rigText);
     expect(generated.exportSVG()).toBe(posedSvg);
     // The documented pose folds under whole-layer ARAP; this is the intended,
@@ -158,6 +171,16 @@ describe('committed example fixtures', () => {
     expect(loaded.source.viewBox).toEqual(SOURCE_VIEWBOX);
     expect(loaded.source.embeddedSvg).toBeNull();
     expect(loaded.warnings).toEqual([]);
+    expect(loaded.groups).toEqual(GROUPS);
+    expect(loaded.getGroup('Hands')).toEqual(GROUPS[0]);
+    expect(loaded.pinsInGroup('Hands').map((pin) => pin.name)).toEqual([
+      'Right Hand',
+      'Left Hand',
+    ]);
+    expect(loaded.pinsInGroup('Lower Body').map((pin) => pin.name)).toEqual([
+      'Left Leg',
+      'Right Foot',
+    ]);
 
     expect(loaded.mesh.vertices).toHaveLength(EXPECTED_VERTICES);
     expect(loaded.mesh.triangles).toHaveLength(EXPECTED_TRIANGLES);

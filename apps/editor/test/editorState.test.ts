@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   createSessionFromParsed,
@@ -21,6 +21,17 @@ import {
   type ImportedArtwork,
   type RigEditorState,
 } from '../src/state/editorState';
+
+// Editor store tests run in Node. The rig-load path normally applies the
+// browser-only DOMPurify boundary; stub that one step so `store.loadRig` can be
+// exercised against the committed fixture without a DOM.
+vi.mock('../src/import/importSvg', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/import/importSvg')>();
+  return {
+    ...actual,
+    purifyCanonicalSvg: (canonicalSource: string) => canonicalSource,
+  };
+});
 
 const FIXTURE_DIR = new URL('../../../fixtures/', import.meta.url);
 const FIXTURE_SVG = new URL('ink-gesture.svg', FIXTURE_DIR);
@@ -375,5 +386,295 @@ describe('solver failure surfacing', () => {
       store.endPinDrag();
     }).not.toThrow();
     expect(store.getState().rig).not.toBeNull();
+  });
+});
+
+
+function addPin(store: EditorStore, x: number, y: number) {
+  const pin = store.addPinAt(x, y);
+  expect(pin).not.toBeNull();
+  if (pin === null) throw new Error('Expected a pin to be added.');
+  return pin;
+}
+
+describe('group commands', () => {
+  it('creates a group from the selection and undoes it as one step', () => {
+    const store = importedStore();
+    const first = addPin(store, 5, 5);
+    const second = addPin(store, 3, 3);
+    store.selectPins([first.id, second.id]);
+
+    const group = store.createGroup('Hands');
+    expect(group).not.toBeNull();
+    expect(group!.id).toBe('group-1');
+    expect(group!.pinIds).toEqual([first.id, second.id]);
+    expect(rigOf(store).session.getGroup('Hands')).toEqual(group);
+    expect(store.getState().dirty).toBe(true);
+    expect(store.getState().statusMessage).toBe('Created group “Hands”.');
+
+    store.undo();
+    expect(rigOf(store).session.getGroup('Hands')).toBeUndefined();
+    expect(rigOf(store).session.pins).toHaveLength(2);
+  });
+
+  it('returns null with an empty selection and leaves history and dirty unchanged', () => {
+    const store = importedStore();
+    expect(store.createGroup('Hands')).toBeNull();
+    expect(store.getState().canUndo).toBe(false);
+    expect(store.getState().dirty).toBe(false);
+  });
+
+  it('rejects a duplicate group name without pushing history', () => {
+    const store = importedStore();
+    const first = addPin(store, 5, 5);
+    const second = addPin(store, 3, 3);
+    store.selectPins([first.id, second.id]);
+    expect(store.createGroup('Hands')).not.toBeNull();
+    const dirtyBefore = store.getState().dirty;
+
+    expect(store.createGroup('Hands')).toBeNull();
+    expect(rigOf(store).session.groups).toHaveLength(1);
+    expect(store.getState().dirty).toBe(dirtyBefore);
+
+    // If the failed create had pushed history, this undo would restore the
+    // already-created group instead of removing it.
+    store.undo();
+    expect(rigOf(store).session.getGroup('Hands')).toBeUndefined();
+  });
+
+  it('loads the task-05 fixture groups and keeps group selection clean', async () => {
+    const store = createEditorStore();
+    const outcome = await store.loadRig({
+      rig: {
+        fileName: 'ink-gesture.rig.json',
+        text: readFileSync(FIXTURE_RIG, 'utf8'),
+      },
+      svg: {
+        fileName: 'ink-gesture.svg',
+        text: readFileSync(FIXTURE_SVG, 'utf8'),
+      },
+    });
+
+    expect(outcome).toBe('loaded');
+    const state = store.getState();
+    expect(state.dirty).toBe(false);
+    expect(state.canUndo).toBe(false);
+    expect(rigOf(store).session.groups.map((group) => group.name)).toEqual([
+      'Hands',
+      'Lower Body',
+    ]);
+
+    const hands = rigOf(store).session.getGroup('Hands')!;
+    store.selectPins(hands.pinIds);
+    expect(rigOf(store).selectedPinIds).toEqual(hands.pinIds);
+    expect(rigOf(store).selectedPinId).toBe(hands.pinIds[hands.pinIds.length - 1]);
+
+    store.selectPins([]);
+    expect(rigOf(store).selectedPinIds).toEqual([]);
+    expect(store.getState().dirty).toBe(false);
+    expect(store.getState().canUndo).toBe(false);
+  });
+
+  it('adds selected non-members, ignores repeat adds, and undoes membership', () => {
+    const store = importedStore();
+    const first = addPin(store, 5, 5);
+    const second = addPin(store, 3, 3);
+    const third = addPin(store, 6, 4);
+    store.selectPins([first.id, second.id]);
+    store.createGroup('Hands');
+
+    store.selectPins([third.id]);
+    store.addSelectedToGroup('Hands');
+    expect(rigOf(store).session.getGroup('Hands')!.pinIds).toEqual([
+      first.id,
+      second.id,
+      third.id,
+    ]);
+    expect(store.getState().dirty).toBe(true);
+    expect(store.getState().statusMessage).toBe('Added 1 pin to “Hands”.');
+
+    // Re-adding the same selected member is a no-op with no history entry.
+    store.addSelectedToGroup('Hands');
+    store.undo();
+    expect(rigOf(store).session.getGroup('Hands')!.pinIds).toEqual([
+      first.id,
+      second.id,
+    ]);
+  });
+
+  it('removes selected members and ignores non-member selections', () => {
+    const store = importedStore();
+    const first = addPin(store, 5, 5);
+    const second = addPin(store, 3, 3);
+    const third = addPin(store, 6, 4);
+    store.selectPins([first.id, second.id]);
+    store.createGroup('Hands');
+
+    store.selectPins([second.id]);
+    store.removeSelectedFromGroup('Hands');
+    expect(rigOf(store).session.getGroup('Hands')!.pinIds).toEqual([first.id]);
+    store.undo();
+    expect(rigOf(store).session.getGroup('Hands')!.pinIds).toEqual([
+      first.id,
+      second.id,
+    ]);
+
+    // A non-member selection is a no-op; the next undo removes the group rather
+    // than restoring a phantom membership entry.
+    store.selectPins([third.id]);
+    store.removeSelectedFromGroup('Hands');
+    expect(rigOf(store).session.getGroup('Hands')!.pinIds).toEqual([
+      first.id,
+      second.id,
+    ]);
+    store.undo();
+    expect(rigOf(store).session.getGroup('Hands')).toBeUndefined();
+  });
+
+  it('renames a group and undoes the rename', () => {
+    const store = importedStore();
+    const pin = addPin(store, 5, 5);
+    store.selectPins([pin.id]);
+    store.createGroup('Hands');
+
+    expect(store.renameGroup('Hands', '  Feet  ')).toEqual({ status: 'ok' });
+    expect(rigOf(store).session.getGroup('Feet')).toBeDefined();
+    expect(rigOf(store).session.getGroup('Hands')).toBeUndefined();
+
+    store.undo();
+    expect(rigOf(store).session.getGroup('Hands')).toBeDefined();
+  });
+
+  it('rejects group rename conflicts without history or dirty changes', () => {
+    const store = importedStore();
+    const first = addPin(store, 5, 5);
+    const second = addPin(store, 3, 3);
+    store.selectPins([first.id]);
+    store.createGroup('Hands');
+    store.selectPins([second.id]);
+    store.createGroup('Feet');
+    const dirtyBefore = store.getState().dirty;
+
+    const result = store.renameGroup('Hands', 'Feet');
+    expect(result.status).toBe('conflict');
+    expect(rigOf(store).session.getGroup('Hands')).toBeDefined();
+    expect(rigOf(store).session.getGroup('Feet')).toBeDefined();
+    expect(store.getState().dirty).toBe(dirtyBefore);
+
+    // Undo removes the previous successful group creation, not the failed rename.
+    store.undo();
+    expect(rigOf(store).session.getGroup('Feet')).toBeUndefined();
+    expect(rigOf(store).session.getGroup('Hands')).toBeDefined();
+
+    expect(store.renameGroup('Hands', '   ')).toEqual({
+      status: 'invalid',
+      message: 'A group name cannot be empty.',
+    });
+  });
+
+  it('returns typed pin rename results and keeps failures history-free', () => {
+    const store = importedStore();
+    const first = addPin(store, 5, 5);
+    const second = addPin(store, 3, 3);
+
+    expect(store.renamePin(first.id, '  Wrist ')).toEqual({ status: 'ok' });
+    expect(rigOf(store).session.pinByName('Wrist')).toBeDefined();
+    expect(store.getState().dirty).toBe(true);
+
+    const dirtyBefore = store.getState().dirty;
+    const conflict = store.renamePin(first.id, second.name);
+    expect(conflict.status).toBe('conflict');
+    expect(rigOf(store).session.pinByName('Wrist')).toBeDefined();
+    expect(rigOf(store).session.pinByName(second.name)).toBeDefined();
+    expect(store.getState().dirty).toBe(dirtyBefore);
+
+    // The failed rename pushed no entry: undo reverses the successful rename.
+    store.undo();
+    expect(rigOf(store).session.pinByName('Pin 1')).toBeDefined();
+
+    expect(store.renamePin(second.id, '   ')).toEqual({
+      status: 'invalid',
+      message: 'A pin name cannot be empty.',
+    });
+  });
+
+  it('deletes a group only and keeps pins, selection, and undoability', () => {
+    const store = importedStore();
+    const first = addPin(store, 5, 5);
+    const second = addPin(store, 3, 3);
+    store.selectPins([first.id, second.id]);
+    store.createGroup('Hands');
+    const selectionBefore = rigOf(store).selectedPinIds;
+
+    const result = store.deleteGroup('Hands', false);
+    expect(result).toMatchObject({
+      name: 'Hands',
+      memberCount: 2,
+      deletedPins: false,
+      revision: rigOf(store).revision,
+    });
+    expect(rigOf(store).session.groups).toEqual([]);
+    expect(rigOf(store).session.pins).toHaveLength(2);
+    expect(rigOf(store).selectedPinIds).toEqual(selectionBefore);
+    expect(store.getState().dirty).toBe(true);
+
+    store.undo();
+    expect(rigOf(store).session.getGroup('Hands')).toBeDefined();
+    expect(rigOf(store).session.pins).toHaveLength(2);
+  });
+
+  it('destructively deletes shared members, cleans selection, and undoes in one step', () => {
+    const store = importedStore();
+    const first = addPin(store, 5, 5);
+    const second = addPin(store, 3, 3);
+    const third = addPin(store, 6, 4);
+    store.selectPins([first.id, second.id]);
+    store.createGroup('Hands');
+    store.selectPins([second.id, third.id]);
+    store.createGroup('Right Side');
+    store.selectPins([first.id, second.id, third.id]);
+
+    const result = store.deleteGroup('Hands', true);
+    expect(result).toMatchObject({
+      name: 'Hands',
+      memberCount: 2,
+      deletedPins: true,
+      revision: rigOf(store).revision,
+    });
+    expect(rigOf(store).session.pins.map((pin) => pin.id)).toEqual([third.id]);
+    expect(rigOf(store).session.getGroup('Hands')).toBeUndefined();
+    expect(rigOf(store).session.getGroup('Right Side')!.pinIds).toEqual([third.id]);
+    expect(rigOf(store).selectedPinIds).toEqual([third.id]);
+    expect(rigOf(store).selectedPinId).toBe(third.id);
+    expect(store.deleteGroup('Hands', false)).toBeNull();
+
+    store.undo();
+    expect(rigOf(store).session.pins).toHaveLength(3);
+    expect(rigOf(store).session.getGroup('Hands')).toBeDefined();
+    expect(rigOf(store).session.getGroup('Right Side')!.pinIds).toEqual([
+      second.id,
+      third.id,
+    ]);
+    expect(rigOf(store).selectedPinIds).toEqual([first.id, second.id, third.id]);
+  });
+
+  it('removes a deleted pin from every group in one undoable step', () => {
+    const store = importedStore();
+    const first = addPin(store, 5, 5);
+    const second = addPin(store, 3, 3);
+    store.selectPins([first.id]);
+    store.createGroup('Hands');
+    store.selectPins([first.id, second.id]);
+    store.createGroup('All');
+
+    expect(store.deletePin(first.id)).not.toBeNull();
+    expect(rigOf(store).session.getGroup('Hands')).toBeDefined();
+    expect(rigOf(store).session.getGroup('Hands')!.pinIds).toEqual([]);
+    expect(rigOf(store).session.getGroup('All')!.pinIds).toEqual([second.id]);
+
+    store.undo();
+    expect(rigOf(store).session.pins).toHaveLength(2);
+    expect(rigOf(store).session.getGroup('Hands')!.pinIds).toEqual([first.id]);
+    expect(rigOf(store).session.getGroup('All')!.pinIds).toEqual([first.id, second.id]);
   });
 });

@@ -1,6 +1,9 @@
 import {
   createSessionFromParsed,
   exportSvg as exportSvgDocument,
+  GroupNotFoundError,
+  InvalidNameError,
+  NameConflictError,
   RigSourceMismatchError,
   type DeformationField,
   type MeshData,
@@ -8,6 +11,7 @@ import {
   type ParsedSvg,
   type PathElementRecord,
   type Pin,
+  type PinGroup,
   type RigSession,
   type SessionSnapshot,
   type SolverOptions,
@@ -206,7 +210,17 @@ export interface EditorStore {
   deletePin(id: string): PinDeletionResult | null;
   deleteSelectedPin(): PinDeletionResult | null;
   /** Rename a pin (committed once, not per keystroke). */
-  renamePin(id: string, name: string): void;
+  renamePin(id: string, name: string): NameMutationResult;
+  /** Create a group from the current selection; null when selection is empty. */
+  createGroup(name: string): PinGroup | null;
+  /** Rename a group; reports conflicts/invalid names for the inline field. */
+  renameGroup(name: string, newName: string): GroupMutationResult;
+  /** Add all currently selected pins to a group. No-op when none are new. */
+  addSelectedToGroup(name: string): void;
+  /** Remove all currently selected pins from a group. No-op when none are members. */
+  removeSelectedFromGroup(name: string): void;
+  /** Delete a group, optionally deleting all member pins as one undo step. */
+  deleteGroup(name: string, deletePins: boolean): GroupDeletionResult | null;
   /** Set a pin's 0–1 soft-constraint strength. */
   setPinStrength(id: string, strength: number): void;
   /** Coalesce a strength-slider interaction into one history entry. */
@@ -243,6 +257,22 @@ export type RigLoadOutcome = 'loaded' | 'mismatch' | 'failed';
 export interface PinDeletionResult {
   id: string;
   name: string;
+  revision: number;
+}
+
+export type NameMutationResult =
+  | { status: 'ok' }
+  | { status: 'conflict'; message: string }
+  | { status: 'invalid'; message: string };
+
+/** Alias used by group commands; both names are acceptable in call sites. */
+export type GroupMutationResult = NameMutationResult;
+
+export interface GroupDeletionResult {
+  name: string;
+  memberCount: number;
+  deletedPins: boolean;
+  /** Final `rig.revision` after deletion and any destructive-delete flush. */
   revision: number;
 }
 
@@ -343,6 +373,14 @@ function previewPathsFor(
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function pinCountLabel(count: number): string {
+  return `${count} ${count === 1 ? 'pin' : 'pins'}`;
+}
+
+function pointCountLabel(count: number): string {
+  return `${count} ${count === 1 ? 'point' : 'points'}`;
 }
 
 /** Deterministic download name derived from the imported source file. */
@@ -1412,22 +1450,237 @@ export function createEditorStore(
       return store.deletePin(rig.selectedPinId);
     },
 
-    renamePin(id, name) {
+    createGroup(name) {
       const rig = state.rig;
-      if (rig === null) return;
-      const pin = rig.session.pins.find((candidate) => candidate.id === id);
-      if (pin === undefined) return;
-      const trimmed = name.trim();
-      if (trimmed === '' || trimmed === pin.name) return;
+      if (rig === null || rig.selectedPinIds.length === 0 || state.busy !== null) {
+        return null;
+      }
+      const selectedNames = rig.selectedPinIds
+        .map((id) => rig.session.pins.find((pin) => pin.id === id))
+        .filter((pin): pin is Pin => pin !== undefined)
+        .map((pin) => pin.name);
 
       const entry = captureBeforeEdit();
-      rig.session.updatePin(id, { name: trimmed });
+      try {
+        const group = rig.session.createGroup(name, selectedNames);
+        commitEdit(entry);
+        commitRig(
+          { ...rig, warnings: [...rig.session.warnings] },
+          `Created group “${group.name}”.`,
+          true,
+        );
+        return group;
+      } catch (error) {
+        commitRig(
+          { ...rig, warnings: [...rig.session.warnings] },
+          `Cannot create group: ${errorMessage(error)}`,
+          false,
+        );
+        return null;
+      }
+    },
+
+    renameGroup(name, newName) {
+      if (state.busy !== null) {
+        return {
+          status: 'invalid',
+          message: 'Cannot rename a group while a mesh operation is running.',
+        };
+      }
+      const rig = state.rig;
+      if (rig === null || rig.session.getGroup(name) === undefined) {
+        return { status: 'invalid', message: 'Group does not exist.' };
+      }
+      const trimmed = newName.trim();
+      if (trimmed === '') {
+        return { status: 'invalid', message: 'A group name cannot be empty.' };
+      }
+      if (trimmed === name) return { status: 'ok' };
+
+      const entry = captureBeforeEdit();
+      try {
+        rig.session.renameGroup(name, trimmed);
+      } catch (error) {
+        const message = errorMessage(error);
+        commitRig(
+          { ...rig, warnings: [...rig.session.warnings] },
+          message,
+          false,
+        );
+        if (error instanceof NameConflictError) {
+          return { status: 'conflict', message };
+        }
+        if (error instanceof InvalidNameError || error instanceof GroupNotFoundError) {
+          return { status: 'invalid', message };
+        }
+        return { status: 'invalid', message };
+      }
+      commitEdit(entry);
+      commitRig(
+        { ...rig, warnings: [...rig.session.warnings] },
+        `Renamed group “${name}” to “${trimmed}”.`,
+        true,
+      );
+      return { status: 'ok' };
+    },
+
+    addSelectedToGroup(name) {
+      if (state.busy !== null) return;
+      const rig = state.rig;
+      if (rig === null) return;
+      const group = rig.session.getGroup(name);
+      if (group === undefined) return;
+
+      const newPinNames = rig.selectedPinIds
+        .map((id) => rig.session.pins.find((pin) => pin.id === id))
+        .filter((pin): pin is Pin => pin !== undefined)
+        .filter((pin) => !group.pinIds.includes(pin.id))
+        .map((pin) => pin.name);
+      if (newPinNames.length === 0) return;
+
+      const entry = captureBeforeEdit();
+      try {
+        rig.session.addPinsToGroup(name, newPinNames);
+        commitEdit(entry);
+        commitRig(
+          { ...rig, warnings: [...rig.session.warnings] },
+          `Added ${pinCountLabel(newPinNames.length)} to “${name}”.`,
+          true,
+        );
+      } catch (error) {
+        commitRig(
+          { ...rig, warnings: [...rig.session.warnings] },
+          `Cannot update group “${name}”: ${errorMessage(error)}`,
+          false,
+        );
+      }
+    },
+
+    removeSelectedFromGroup(name) {
+      if (state.busy !== null) return;
+      const rig = state.rig;
+      if (rig === null) return;
+      const group = rig.session.getGroup(name);
+      if (group === undefined) return;
+
+      const memberNames = rig.selectedPinIds
+        .map((id) => rig.session.pins.find((pin) => pin.id === id))
+        .filter((pin): pin is Pin => pin !== undefined)
+        .filter((pin) => group.pinIds.includes(pin.id))
+        .map((pin) => pin.name);
+      if (memberNames.length === 0) return;
+
+      const entry = captureBeforeEdit();
+      try {
+        rig.session.removePinsFromGroup(name, memberNames);
+        commitEdit(entry);
+        commitRig(
+          { ...rig, warnings: [...rig.session.warnings] },
+          `Removed ${pinCountLabel(memberNames.length)} from “${name}”.`,
+          true,
+        );
+      } catch (error) {
+        commitRig(
+          { ...rig, warnings: [...rig.session.warnings] },
+          `Cannot update group “${name}”: ${errorMessage(error)}`,
+          false,
+        );
+      }
+    },
+
+    deleteGroup(name, deletePins) {
+      if (state.busy !== null) return null;
+      const rig = state.rig;
+      if (rig === null) return null;
+      const group = rig.session.getGroup(name);
+      if (group === undefined) return null;
+
+      const memberCount = group.pinIds.length;
+      const memberIds = new Set(group.pinIds);
+      const entry = captureBeforeEdit();
+      try {
+        rig.session.deleteGroup(name, { deletePins });
+      } catch (error) {
+        commitRig(
+          { ...rig, warnings: [...rig.session.warnings] },
+          `Cannot delete group “${name}”: ${errorMessage(error)}`,
+          false,
+        );
+        return null;
+      }
+      commitEdit(entry);
+
+      if (!deletePins) {
+        commitRig(
+          { ...rig, warnings: [...rig.session.warnings] },
+          `Deleted group “${name}”.`,
+          true,
+        );
+      } else {
+        const remaining = rig.selectedPinIds.filter((id) => !memberIds.has(id));
+        const selectedPinId =
+          rig.selectedPinId !== null && memberIds.has(rig.selectedPinId)
+            ? (remaining[remaining.length - 1] ?? null)
+            : rig.selectedPinId;
+        const posed = pinPoseChanged(rig.session.pins);
+        publishPinEdit(
+          rig,
+          selectedPinId,
+          `Deleted group “${name}” and ${pointCountLabel(memberCount)}.`,
+          true,
+          remaining,
+        );
+        if (posed) flushPreviewNow();
+      }
+
+      const revision = state.rig?.revision;
+      if (revision === undefined) return null;
+      return { name, memberCount, deletedPins: deletePins, revision };
+    },
+
+    renamePin(id, name) {
+      if (state.busy !== null) {
+        return {
+          status: 'invalid',
+          message: 'Cannot rename a pin while a mesh operation is running.',
+        };
+      }
+      const rig = state.rig;
+      if (rig === null) {
+        return { status: 'invalid', message: 'Pin does not exist.' };
+      }
+      const pin = rig.session.pins.find((candidate) => candidate.id === id);
+      if (pin === undefined) {
+        return { status: 'invalid', message: 'Pin does not exist.' };
+      }
+      const trimmed = name.trim();
+      if (trimmed === '') {
+        return { status: 'invalid', message: 'A pin name cannot be empty.' };
+      }
+      if (trimmed === pin.name) return { status: 'ok' };
+
+      const entry = captureBeforeEdit();
+      try {
+        rig.session.updatePin(id, { name: trimmed });
+      } catch (error) {
+        const message = errorMessage(error);
+        commitRig(
+          { ...rig, warnings: [...rig.session.warnings] },
+          message,
+          false,
+        );
+        if (error instanceof NameConflictError) {
+          return { status: 'conflict', message };
+        }
+        return { status: 'invalid', message };
+      }
       commitEdit(entry);
       commitRig(
         { ...rig, warnings: [...rig.session.warnings] },
         `Renamed ${pin.name} to ${trimmed}.`,
         true,
       );
+      return { status: 'ok' };
     },
 
     setPinStrength(id, strength) {

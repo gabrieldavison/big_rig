@@ -8,7 +8,7 @@ macOS (Darwin 27.0.0) with Node 24.18.0, npm 11.16.0, and Chromium from Playwrig
 
 Related documents: [README](../README.md) · [Rig format](rig-format.md) ·
 [UI guidelines](ui-guidelines.md) · [Fixture guide](../fixtures/README.md) ·
-[Runtime example](../apps/runtime-example/README.md).
+[Simple animation](../apps/simple-animation/README.md).
 
 ## Pipeline at a glance
 
@@ -328,13 +328,21 @@ Pins store:
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Stable deterministic ID (`pin-1`, `pin-2`, …) unless loaded from a rig. |
-| `name` | Human-readable label. |
+| `id` | Stable deterministic ID (`pin-1`, `pin-2`, …) unless loaded from a rig; the persistent solver/mesh/pose reference. |
+| `name` | Unique, trimmed, non-empty, exact/case-sensitive programmatic address. |
 | `rest` | Immutable reference position in viewBox units. |
 | `position` | Current target position. |
 | `fixed` | Constrained to `rest`; cannot be dragged. |
 | `strength` | Soft-constraint weight `0–1`; `1` is a hard constraint. |
 | `meshVertex` | Index into the rest mesh `vertices` array. |
+
+Pin names are addresses for runtime and editor code, not solver input. ARAP consumes a pin's
+`position`, `fixed`, `strength`, and `meshVertex`; internal IDs remain the reference used by
+poses, mesh vertex insertion, history, and editor selectors. Named groups are
+presentation/runtime metadata and are never sent to ARAP. `translateGroup` is ordinary
+rest-relative pin movement (`rest + (dx, dy)`) for every movable member through the bulk
+`setPins` path, so prepared-system and warm-start invalidation is identical to `setPins`; fixed
+members are skipped. Names and groups do not change solver semantics.
 
 Adding a pin locates the containing rest triangle, nearest edge, or existing vertex within an
 absolute `1e-6`-unit epsilon. An interior triangle splits into three (`+2` triangles); a shared
@@ -418,7 +426,8 @@ reconstruction, so they agree.
 `exportSvg` deep-clones the sanitized document, deforms rendered `<path>` records through the
 reconstruction above, inverse-maps with each record's CTM, and sets only `d`. It preserves:
 
-- element order, groups, transforms, and nested `<svg>`;
+- element order, groups, transforms, and nested `<svg>` (these are transformed SVG `<g>`
+  containers, unrelated to rig pin groups);
 - root `viewBox`, `width`, and `height` (preserved when the pose fits; expanded to the
   deformed content bounds when it does not so export never crops a wider/taller pose);
 - styles, classes, fill rules, clip rules, filters, masks, and comments;
