@@ -57,7 +57,8 @@ const svg = view.exportSVG();          // unchanged core export
 
 ## Solve modes and tolerance
 
-- `render({ mode: 'full' })` (the default) uses `CURVE_TOLERANCE` (`0.01`).
+- `render({ mode: 'full' })` (the default) always converges with `CURVE_TOLERANCE` (`0.01`),
+  so a seek/scrub, paused render, initial render, or explicit full render is time-independent.
 - `render({ mode: 'interactive' })` and `paint(field)` use the mount `tolerance`, which
   defaults to `PREVIEW_CURVE_TOLERANCE` (`0.05`).
 - An explicit `tolerance` always wins for that call.
@@ -67,8 +68,10 @@ const svg = view.exportSVG();          // unchanged core export
 forward to the session and call `render()`.
 
 **Warm-start warning:** interactive mode is history-dependent (each step is warm-started from
-the previous solve). It is for live frames only. Do **not** use it for seeking, export, or any
-frame that must be reproduced from scratch; use `full` for those.
+the previous solve). It is for continuous live frames only. Do **not** use it for seeking,
+export, or any frame that must be reproduced from scratch; use `full` for those. Continuous
+playback may keep advancing the warm start, but a paused/scrubbed frame converges, so the pose
+is a function of time alone.
 
 ## Artwork paths
 

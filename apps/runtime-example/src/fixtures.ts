@@ -19,7 +19,7 @@ import sourceSvg from '../../../fixtures/ink-gesture.svg?raw';
 /** Paired SVG source artwork text (the file in `/fixtures`, unchanged). */
 export const FIXTURE_SOURCE_SVG: string = sourceSvg;
 
-/** Saved `big-rig` v1 rig JSON text (the file in `/fixtures`, unchanged). */
+/** Saved `big-rig` v2 rig JSON text (the file in `/fixtures`, unchanged). */
 export const FIXTURE_RIG_JSON: string = rigJson;
 
 /** File name recorded in the rig's `source.fileName`. */

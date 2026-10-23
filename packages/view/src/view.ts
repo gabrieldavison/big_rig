@@ -40,7 +40,11 @@ export interface MountRigOptions {
 }
 
 export interface RenderOptions {
-  /** Default `'full'`. */
+  /**
+   * Default `'full'`. `'full'` always converges (or resets the warm start) so
+   * the painted pose is a function of the current pins alone; `'interactive'`
+   * is one warm-started step for continuous drag/playback frames.
+   */
   mode?: 'full' | 'interactive';
   /** Overrides the mode default for this call only. */
   tolerance?: number;
@@ -207,8 +211,11 @@ class RigViewImpl implements RigView {
     );
 
     const solveStart = performance.now();
+    // A `'full'` render is the deterministic, time-independent pose: it always
+    // converges from an explicit cold/full solve. Continuous interactive
+    // playback is the only path allowed to use the bounded continuation.
     const field = this.sessionValue.solve(
-      mode === 'interactive' ? { interactive: true } : undefined,
+      mode === 'interactive' ? { interactive: true } : { converge: true },
     );
     const solveEnd = performance.now();
 

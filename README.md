@@ -29,7 +29,7 @@ saved rig and posed export are included beside it.
   only when the pose would otherwise be cropped);
 - a portable engine: `@big-rig/core` has no React or editor-state dependency and is used by
   both the editor and the runtime example;
-- deterministic: the same source, mesh options, pins, and pose produce the same geometry.
+- deterministic: the same source, mesh options, pins, starting pose, and edit sequence produce the same geometry. A pointer-up that follows a live drag continues the preview with a small bounded budget; a commit with no continuation source (fresh load, reset, or a mesh change) runs the full convergence solve from rest. A warm-start pose survives pin-set and solver-option changes because it is just `x, y` per vertex, and full convergence still reaches the configured tolerance; a bare solver call with no warm start remains cold from rest. Export is **WYSIWYG**: it serializes exactly the visible pose, and a full-convergence refine is an explicit `session.solve({ converge: true })` call rather than a hidden export side effect.
 
 **It is not**
 
@@ -120,7 +120,7 @@ To open the included example pose instead:
 2. Select `fixtures/ink-gesture.rig.json` **and** `fixtures/ink-gesture.svg` (paired mode).
 3. The saved mesh, six pins, solver settings, and pose are restored. Exporting reproduces
    [`fixtures/ink-gesture.posed.svg`](fixtures/ink-gesture.posed.svg) byte-for-byte. The pose is
-   the real default behaviour rather than a warning-free demo: the whole-layer ARAP solve folds 4
+   the real default behaviour rather than a warning-free demo: the whole-layer ARAP solve folds 5
    triangles and surfaces `arap-inverted-triangles`, and the posed export visibly shows the fold.
 
 For the runtime proof, run `npm run dev:runtime` and open <http://localhost:4781>. It loads the
@@ -130,10 +130,13 @@ see [`apps/runtime-example/README.md`](apps/runtime-example/README.md).
 For an animation example, run `npm run dev:animation` and open <http://localhost:4782>. It mounts
 the artwork once through `@big-rig/view`, then adds a keyframe timeline on top of the unchanged
 core engine: pin offsets are interpolated, passed to `session.setPins()`/`session.solve()`, and
-written back by `view.paint()` as path-only `d` updates. Each frame uses a full solve; playback
-paints at the shared preview tolerance (`0.05`) and paused frames use the export tolerance
-(`0.01`). The demo also scrubs, loops, changes speed, shows the pin overlay, and exports the
-current frame as SVG; see [`apps/animation-demo/README.md`](apps/animation-demo/README.md).
+written back by `view.paint()` as path-only `d` updates. Each frame runs the non-interactive
+solve from the changed pins: continuous playback may take the bounded continuation, while an
+initial render, a paused render, a scrub/seek, a restart, or a clip change converges (or resets
+the warm start) so the pose is a function of time alone. Playback paints at the shared preview
+tolerance (`0.05`) and paused frames use the export tolerance (`0.01`). The demo also scrubs,
+loops, changes speed, shows the pin overlay, and exports the current frame as SVG; see
+[`apps/animation-demo/README.md`](apps/animation-demo/README.md).
 
 ## Editor workflow
 
@@ -314,12 +317,18 @@ These are documented in detail in the technical approach and reviews:
   deformable component, and the outer cage reduces slivers (2 sub-5° triangles versus 173 in
   the ink cage). Thin regions can still invert under ARAP on aggressive poses; the solver keeps
   that finite folded ARAP result and surfaces `arap-inverted-triangles`. The committed example
-  pose is the documented case: 4 inverted triangles under the default whole-layer solve.
+  pose is the documented case: 5 inverted triangles under the default whole-layer solve.
   Non-finite output is never rendered as geometry — it throws a `SolveError`
   (`non-finite-solve`), which the editor shows as a status message.
+- **Solver memory ceiling.** The direct sparse Cholesky solve is the only linear solver; it has a
+  documented band-memory budget (`SPARSE_CHOLESKY_MAX_BAND_VALUES = 4_194_304` values, ~32 MB)
+  and no iterative fallback. A rest mesh whose reduced system would exceed that budget raises a
+  `SolveError` (`linear-system-too-large`); rebuild the mesh at a coarser Target edge length (or
+  lower the mesh density) to solve it. The editor surfaces the failure as `solver-failed` and
+  keeps the previous pose instead of throwing out of the event handler.
 - **Whole-layer ARAP is global by default.** Whole layer is the Photopea-style default: it avoids
-  the local region freeze and spikes, but distant marks move with the pose (measured mean 2.496
-  units over the far field for a one-pin 20-unit drag, versus exactly 0 in local mode). Select
+  the local region freeze and spikes, but distant marks move with the pose (measured mean 9.324
+  units, 46.62% of a one-pin 20-unit drag, versus exactly 0 in local mode). Select
   **Local radius** to opt into the region-restricted solve; it is never substituted silently.
 - **Bézier growth.** Adaptive reconstruction increases segment count and file size (measured
   ~1.56× segments / ~2.65× bytes on the current-default review pose). Drag-time editor previews

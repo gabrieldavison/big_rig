@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
+import {
+  createSessionFromParsed,
+  generateMesh,
+  parseSvg,
+} from '@big-rig/core';
+
 import { evaluateClip, type Clip } from '../src/animation';
 import { buildClips } from '../src/clips';
 
@@ -86,5 +92,68 @@ describe('buildClips', () => {
         expect(current.time).toBeGreaterThanOrEqual(previous.time);
       }
     }
+  });
+});
+
+
+describe('playback and scrubbing', () => {
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">' +
+    '<path d="M1 1 H19 V19 H1 Z" fill="#000"/></svg>';
+
+  function createAnimatedSession() {
+    const parsed = parseSvg(svg);
+    const mesh = generateMesh(parsed);
+    const session = createSessionFromParsed(parsed, { mesh });
+    const anchor = session.addPin({ x: 3, y: 3, fixed: true, name: 'anchor' });
+    const hand = session.addPin({ x: 10, y: 10, name: 'hand' });
+    return { session, anchor: anchor.id, hand: hand.id };
+  }
+
+  function moveTo(
+    session: ReturnType<typeof createAnimatedSession>['session'],
+    handId: string,
+    timeMs: number,
+  ): void {
+    const fraction = timeMs / 1000;
+    session.setPins({ [handId]: [10 + fraction * 4, 10 + fraction * 2] });
+  }
+
+  it('makes a paused/scrubbed frame at T equal a paused playback render at T', () => {
+    const played = createAnimatedSession();
+    moveTo(played.session, played.hand, 0);
+    played.session.solve({ converge: true });
+
+    // Continuous playback uses the bounded continuation on each frame.
+    for (let time = 100; time <= 1000; time += 100) {
+      moveTo(played.session, played.hand, time);
+      played.session.solve();
+    }
+
+    // Pausing/seeking at T re-renders with the explicit full solve.
+    moveTo(played.session, played.hand, 1000);
+    const paused = played.session.solve({ converge: true });
+
+    const scrubbed = createAnimatedSession();
+    moveTo(scrubbed.session, scrubbed.hand, 1000);
+    const seeked = scrubbed.session.solve({ converge: true });
+
+    // Both solves reach the configured tolerance, but they start from different
+    // poses (warm playback vs cold from rest), so compare up to that tolerance.
+    const bbox = played.session.mesh.stats.bbox;
+    const tolerance =
+      played.session.solver.tolerance *
+      Math.hypot(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY);
+    let maxDelta = 0;
+    for (let index = 0; index < paused.positions.length; index += 2) {
+      maxDelta = Math.max(
+        maxDelta,
+        Math.hypot(
+          paused.positions[index]! - seeked.positions[index]!,
+          paused.positions[index + 1]! - seeked.positions[index + 1]!,
+        ),
+      );
+    }
+    expect(maxDelta).toBeLessThanOrEqual(tolerance);
   });
 });

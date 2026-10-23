@@ -97,9 +97,9 @@ test('loads the repository fixture SVG and rig without console errors', async ({
     SOURCE_SHA256,
   );
   await expect(page.getByTestId('runtime-rig-name')).toHaveText('ink-gesture.rig.json');
-  await expect(page.getByTestId('runtime-rig-identity')).toContainText('big-rig v1');
+  await expect(page.getByTestId('runtime-rig-identity')).toContainText('big-rig v2');
   await expect(page.getByTestId('runtime-rig-identity')).toContainText('SHA-256 match');
-  await expect(page.getByTestId('runtime-solver')).toContainText('ARAP · max 64 iterations');
+  await expect(page.getByTestId('runtime-solver')).toContainText('ARAP · max 400 iterations');
   await expect(page.getByTestId('runtime-mesh')).toContainText('363 vertices');
   await expect(page.getByTestId('runtime-mesh')).toContainText('467 triangles');
   await expect(page.getByTestId('runtime-pin-count')).toContainText('6 pins');
@@ -284,7 +284,7 @@ test('the public API exposes read-only pin and mesh metadata', async ({ page }) 
   expect(metadata.hashStatus).toBe('match');
   // ARAP is the only solver, so the metadata reports its budget and tolerance and
   // no selection/fallback/inversion-policy fields.
-  expect(metadata.solver).toEqual({ maxIterations: 64, tolerance: 1e-6 });
+  expect(metadata.solver).toEqual({ maxIterations: 400, tolerance: 1e-4 });
   expect(Object.keys(metadata.solver).sort()).toEqual(['maxIterations', 'tolerance']);
   expect(metadata.solverFrozen).toBe(true);
   expect(metadata.hasApiMethods).toBe(true);

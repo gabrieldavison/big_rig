@@ -14,8 +14,8 @@ describe('solver options', () => {
 
     expect(resolved).toEqual(DEFAULT_SOLVER_OPTIONS);
     expect(resolved).toEqual({
-      maxIterations: 64,
-      tolerance: 1e-6,
+      maxIterations: 400,
+      tolerance: 1e-4,
       weights: 'uniform',
       influenceRadius: 'auto',
       influence: 'layer',
@@ -29,14 +29,14 @@ describe('solver options', () => {
   it('merges partial overrides and keeps field types', () => {
     const resolved = resolveSolverOptions({
       maxIterations: 12,
-      tolerance: 1e-4,
+      tolerance: 2e-4,
       influenceRadius: 7.5,
       influence: 'local',
     });
 
     expect(resolved).toEqual({
       maxIterations: 12,
-      tolerance: 1e-4,
+      tolerance: 2e-4,
       weights: 'uniform',
       influenceRadius: 7.5,
       influence: 'local',

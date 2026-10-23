@@ -32,7 +32,7 @@ npx vitest run apps/animation-demo/test
 - Loads `fixtures/ink-gesture.svg` and `fixtures/ink-gesture.rig.json` through
   `loadRig`, then overrides the stored mesh and solver with the editor's
   fresh-import defaults: outer cage with a 3.0-unit target edge, ARAP with
-  whole-layer influence, and 64 iterations. Rebuilding the mesh preserves the
+  whole-layer influence, max 400 iterations, and the relative default tolerance. Rebuilding the mesh preserves the
   stored pins and saved pose.
 - Captures the rig's saved pose as a reusable clip, then resets the session to
   rest so the animation starts from a known pose.
@@ -61,8 +61,10 @@ for (const pin of session.pins) {
 }
 session.setPins(positions);
 
-// 3. Solve the deformation field. The demo keeps a full solve per frame.
-const field = session.solve();
+// 3. Solve the deformation field. Continuous playback may use the bounded
+// continuation; initial, paused, scrubbed, restarted, and clip-selection frames
+// use session.solve({ converge: true }) so the pose is a function of time.
+const field = playing ? session.solve() : session.solve({ converge: true });
 
 // 4. Paint only the path data. The DOM stays mounted.
 const paint = view.paint(field, {
@@ -72,8 +74,11 @@ const paint = view.paint(field, {
 
 `requestAnimationFrame` drives the clock. Playback paints with the shared
 preview tolerance (`PREVIEW_CURVE_TOLERANCE = 0.05`); paused frames and exports
-use the regular precision (`CURVE_TOLERANCE = 0.01`). The export button uses
-the normal full-document exporter:
+use the regular precision (`CURVE_TOLERANCE = 0.01`). Continuous playback may
+advance the warm start with the bounded continuation, but a seek/scrub, paused
+render, initial render, restart, or clip change converges so scrubbing to time T
+matches a paused playback frame at T. The export button uses the WYSIWYG
+full-document exporter (the current field, not a hidden converge):
 
 ```ts
 const svg = session.exportSVG();

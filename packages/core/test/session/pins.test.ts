@@ -306,10 +306,10 @@ describe('pin IDs and solver options', () => {
     expect(afterDelete.id).toBe('pin-3');
   });
 
-  it('defines the v1 solver option shape once with plan defaults', () => {
+  it('defines the current solver option shape once with plan defaults', () => {
     expect(DEFAULT_SOLVER_OPTIONS).toEqual({
-      maxIterations: 64,
-      tolerance: 1e-6,
+      maxIterations: 400,
+      tolerance: 1e-4,
       weights: 'uniform',
       influenceRadius: 'auto',
       influence: 'layer',
@@ -535,7 +535,7 @@ describe('session rig serialization', () => {
     });
 
     expect(document.format).toBe('big-rig');
-    expect(document.version).toBe(1);
+    expect(document.version).toBe(2);
     expect(document.source.fileName).toBe('synthetic.svg');
     expect(document.source.embeddedSvg).toBeNull();
     expect(document.mesh.triangles).toHaveLength(2);

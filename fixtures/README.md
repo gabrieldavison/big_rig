@@ -6,17 +6,18 @@ drawing. They are generated through the public core pipeline, not hand-authored:
 | File | Purpose | Bytes |
 | --- | --- | ---: |
 | `ink-gesture.svg` | Source artwork (unchanged, SHA-256 `68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954`) | 12,220 |
-| `ink-gesture.rig.json` | Paired `big-rig` v1 rig (`source.embeddedSvg: null`) | 197,016 |
-| `ink-gesture.posed.svg` | Vector export of the saved pose | 39,661 |
+| `ink-gesture.rig.json` | Paired `big-rig` v2 rig (`source.embeddedSvg: null`) | 197,015 |
+| `ink-gesture.posed.svg` | Vector export of the saved pose | 39,339 |
 
 Root viewBox: `11.969478988647461 -0.8742710113525392 55.97249526977539 81.67250747680664`.
 The rig records the same file name, SHA-256, and viewBox. Its mesh uses the legacy
 ink cage (`cage: "ink"`, generator version 2, target edge length 1.0) and has
 1,377 vertices / 2,154 triangles. The solver block is the current default: ARAP with
-`influence: "layer"` (whole-layer reach), `influenceRadius: "auto"`, `maxIterations: 64`.
+`influence: "layer"` (whole-layer reach), `influenceRadius: "auto"`, `maxIterations: 400`, and the
+relative convergence tolerance `1e-4` (a fraction of the mesh bbox diagonal).
 The fixture is deliberately not pinned to an older configuration.
 
-Under those defaults the documented pose folds: 4 triangles invert, and the solve
+Under those defaults the documented pose converges in 322 passes and folds: 5 triangles invert, and the solve
 surfaces `arap-inverted-triangles`. That warning is the intended demonstration of
 the current default solver, not a regression, and the posed export visibly shows the
 fold. The earlier warning-free fixture was produced by the MLS solver, which is no
@@ -43,7 +44,7 @@ IDs.
 rest positions are triangle interiors (not mesh vertices or edges), so insertion
 does not create the sliver triangles noted in the M2 review. All six insertions
 succeed. Solving the saved pose under the default ARAP solver folds it and reports
-`arap-inverted-triangles` (4 inverted triangles), as described above.
+`arap-inverted-triangles` (5 inverted triangles), as described above.
 
 ## How the files were produced
 
@@ -99,7 +100,7 @@ raster fallback. `ink-gesture.posed.svg` consists solely of 8 vector `<path>`
 elements with 112 subpaths; because the ARAP folded pose extends beyond the
 source bounds, the export expands the source viewBox to fit it. The observed
 posed viewBox is
-`11.969478988647461 -0.8742710113525392 55.9724952697754 83.13047587389661`.
+`11.969478988647461 -0.8742710113525392 55.9724952697754 85.66717514785977`.
 
 ## Additional artwork
 

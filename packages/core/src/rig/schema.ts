@@ -1,5 +1,5 @@
 /**
- * Versioned `big-rig` JSON schema (format version 1).
+ * Versioned `big-rig` JSON schema (format version 2).
  *
  * Zod is the single source of truth for the serialized shape; every exported rig
  * type is inferred from a schema below. The schema deliberately carries **no
@@ -23,9 +23,9 @@ import { RigValidationError } from './errors.js';
 /** Serialized format identifier. */
 export const RIG_FORMAT = 'big-rig';
 /** Current serialized format version. */
-export const RIG_VERSION = 1;
+export const RIG_VERSION = 2;
 /** Versions this build can read directly or migrate. */
-export const SUPPORTED_RIG_VERSIONS: readonly number[] = Object.freeze([RIG_VERSION]);
+export const SUPPORTED_RIG_VERSIONS: readonly number[] = Object.freeze([1, RIG_VERSION]);
 
 const finiteNumber = z.number().finite();
 const nonNegativeFiniteNumber = finiteNumber.min(0);
@@ -105,6 +105,12 @@ export const rigPinSchema = z.object({
 export const rigSolverSchema = z.object({
   options: z.object({
     maxIterations: positiveInteger,
+    /**
+     * Position convergence tolerance as a fraction of the rest-mesh bbox
+     * diagonal (format v2). v1 stored an absolute viewBox-unit tolerance; the
+     * v1→v2 migration divides that stored value by the stored mesh diagonal so
+     * a legacy rig keeps the same effective tolerance and pose on load.
+     */
     tolerance: positiveFiniteNumber,
     weights: z.literal('uniform'),
     /** Optional for rigs written before feature 004; the loader resolves `'auto'`. */
@@ -141,7 +147,7 @@ const rigDocumentShapeSchema = z.object({
   meta: rigMetaSchema,
 });
 
-/** The current v1 document type, inferred from the schema. */
+/** The current v2 document type, inferred from the schema. */
 export type RigDocument = z.infer<typeof rigDocumentShapeSchema>;
 export type RigSource = z.infer<typeof rigSourceSchema>;
 export type RigMesh = z.infer<typeof rigMeshSchema>;

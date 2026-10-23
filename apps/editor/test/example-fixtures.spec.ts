@@ -129,7 +129,7 @@ test('the editor loads the committed example rig and reproduces its pose', async
   expect(await detailsNumber(page, 'status-vertices')).toBe(1377);
   expect(await detailsNumber(page, 'status-triangles')).toBe(2154);
 
-  // The committed v1 rig stores its original provenance: the ink cage at 1.0-unit
+  // The committed v2 rig stores its original provenance: the ink cage at 1.0-unit
   // density, and loading it reuses the stored mesh (no rebuild).
   await showInspectorTab(page, 'document');
   await expect(page.getByTestId('mesh-cage')).toHaveText('Ink with holes');

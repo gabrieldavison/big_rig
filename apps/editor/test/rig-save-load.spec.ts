@@ -111,15 +111,15 @@ test('saves a paired rig, reloads it, and reproduces the saved pose', async ({ p
     };
   };
   expect(document.format).toBe('big-rig');
-  expect(document.version).toBe(1);
+  expect(document.version).toBe(2);
   expect(document.source.fileName).toBe('ink-gesture.svg');
   expect(document.source.sha256).toMatch(/^[0-9a-f]{64}$/);
   expect(document.source.embeddedSvg).toBeNull();
   expect(document.pins).toHaveLength(1);
   // A fresh import uses the new defaults: ARAP (the only solver) with the default
   // budget and whole-layer influence. The removed selection keys are not written.
-  expect(document.solver.options.maxIterations).toBe(64);
-  expect(document.solver.options.tolerance).toBe(1e-6);
+  expect(document.solver.options.maxIterations).toBe(400);
+  expect(document.solver.options.tolerance).toBe(1e-4);
   expect(document.solver.options.weights).toBe('uniform');
   expect(document.solver.options.influenceRadius).toBe('auto');
   expect(document.solver.options.influence).toBe('layer');
@@ -523,7 +523,7 @@ test('an invalid rig leaves the current document completely untouched', async ({
     filePayload(
       'future.rig.json',
       'application/json',
-      JSON.stringify({ format: 'big-rig', version: 2 }),
+      JSON.stringify({ format: 'big-rig', version: 3 }),
     ),
   );
   await expect(page.getByTestId('dirty-dialog')).toBeVisible();

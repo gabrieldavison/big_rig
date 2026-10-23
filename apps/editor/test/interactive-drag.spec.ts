@@ -17,15 +17,15 @@ import {
 /**
  * Drag routing through the browser UI.
  *
- * `renderPose()` asks the session for `solve({ interactive: transaction !== null })`,
- * so a drag frame runs one warm-started ARAP step and pointer-up (`flushPreviewNow`
- * with no transaction) runs the full solve from rest. The solve mode is internal,
- * so this asserts what the UI exposes: drag frames stay on ARAP, never fail, keep
- * the pose live, and the pose committed at pointer-up is exactly what a later full
- * solve from rest reproduces. `editorState.test.ts` asserts the
- * `interactive` flag itself at the store boundary.
+ * `renderPose()` asks the session for the interactive path while a pose
+ * transaction is open, so a drag frame runs one warm-started ARAP step.
+ * Pointer-up continues that preview with the small bounded commit budget.
+ * History restore, mesh, and solver changes have no warm start, so they run the
+ * full convergence solve from rest (the P0 rule). This asserts what the UI
+ * exposes: drag frames stay on ARAP, never fail, and every re-solve lands where
+ * the converged solver says it should rather than on a short transient.
  */
-test('drag frames stay on ARAP and pointer-up commits the full solve', async ({
+test('drag frames stay on ARAP, pointer-up continues the preview, and re-solves converge', async ({
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
@@ -38,8 +38,8 @@ test('drag frames stay on ARAP and pointer-up commits the full solve', async ({
   await addPinAt(page, center, { expectPin: 'pin-pin-1' });
   // Adding a pin activates the Pins tab; the warning list lives in Document.
   await showInspectorTab(page, 'document');
-  // This runs with the default solver budget (64 iterations) and tolerance; a
-  // region-active drag uses the scale-aware floor so normal drags do not warn.
+  // This runs with the default solver budget (400 iterations) and relative
+  // tolerance, so normal drags do not warn.
   await expect(page.getByTestId('status-solver-type')).toHaveText('ARAP');
 
   const box = await page.getByTestId('pin-pin-1').boundingBox();
@@ -84,13 +84,42 @@ test('drag frames stay on ARAP and pointer-up commits the full solve', async ({
   await expectWarningsBadgeAbsent(page);
   await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'true');
 
-  // The committed pose is a full solve from rest: undo (back to rest) and redo
-  // (a fresh non-interactive solve) reproduce the same geometry exactly.
+  // Undo returns to rest. Redo has no warm start, so it must full-converge
+  // from rest instead of replaying the two-step transient. Compare it with a
+  // second full solve after an unchanged-geometry solver setting change: both
+  // land on the same fixed point (the P0 regression guard).
   await page.getByTestId('undo-button').click();
   await waitForRest(page, restPaths);
   await page.getByTestId('redo-button').click();
   await expect
-    .poll(async () => maxTokenDelta(await allPathData(page), committedPose), { timeout: 15_000 })
+    .poll(async () => maxTokenDelta(await allPathData(page), restPaths), { timeout: 15_000 })
+    .toBeGreaterThan(0.001);
+  const redonePose = await allPathData(page);
+  // Measured 0.0 on the default (`layer`) solver and 0.61 on the worst-case
+  // `local` region for this drag; a bounded commit is a deliberately
+  // unconverged continuation, so the re-solve is allowed to differ — but only
+  // by that much. The old bounded-without-warm-start bug moved the pose
+  // 3.67 units, so this bound has to stay well below that to be a guard at all.
+  expect(maxTokenDelta(redonePose, committedPose)).toBeLessThan(1.5);
+
+  await showInspectorTab(page, 'document');
+  const solverAdvanced = page.getByTestId('solver-advanced');
+  await solverAdvanced.locator('summary').click();
+  const iterations = page.getByTestId('inspector-solver-iterations');
+  await expect(iterations).toBeVisible();
+  await iterations.fill('65');
+  await iterations.press('Enter');
+  await expect
+    .poll(async () => maxTokenDelta(await allPathData(page), redonePose), { timeout: 15_000 })
+    .toBeLessThan(1e-9);
+
+  await page.getByTestId('undo-button').click();
+  await expect
+    .poll(async () => maxTokenDelta(await allPathData(page), redonePose), { timeout: 15_000 })
+    .toBeLessThan(1e-9);
+  await page.getByTestId('redo-button').click();
+  await expect
+    .poll(async () => maxTokenDelta(await allPathData(page), redonePose), { timeout: 15_000 })
     .toBeLessThan(1e-9);
 
   expect(consoleCapture.errors).toEqual([]);

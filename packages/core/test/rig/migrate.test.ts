@@ -20,11 +20,49 @@ async function currentDocument(): Promise<RigDocument> {
 }
 
 describe('rig migration', () => {
-  it('exposes v1 as the current supported version with no pending steps', () => {
+  it('exposes v2 as the current supported version with the v1→v2 step', () => {
     expect(RIG_FORMAT).toBe('big-rig');
-    expect(RIG_VERSION).toBe(1);
-    expect(SUPPORTED_RIG_VERSIONS).toContain(1);
-    expect(RIG_MIGRATION_STEPS).toHaveLength(0);
+    expect(RIG_VERSION).toBe(2);
+    expect(SUPPORTED_RIG_VERSIONS).toEqual([1, 2]);
+    expect(RIG_MIGRATION_STEPS).toHaveLength(1);
+    expect(RIG_MIGRATION_STEPS[0]).toMatchObject({ from: 1, to: 2 });
+  });
+
+  it('migrates a v1 absolute tolerance to the same effective relative tolerance', async () => {
+    const document = await currentDocument();
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const [x, y] of document.mesh.vertices) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const diagonal = Math.hypot(maxX - minX, maxY - minY);
+    const absoluteTolerance = 1e-6;
+    const v1 = {
+      ...document,
+      version: 1,
+      solver: {
+        ...document.solver,
+        options: { ...document.solver.options, tolerance: absoluteTolerance },
+      },
+    };
+
+    const migrated = migrateRig(v1);
+    expect(migrated.version).toBe(2);
+    expect(migrated.solver.options.tolerance).toBeCloseTo(
+      absoluteTolerance / diagonal,
+      15,
+    );
+    // The effective viewBox-unit tolerance is unchanged by the migration.
+    expect(migrated.solver.options.tolerance * diagonal).toBeCloseTo(
+      absoluteTolerance,
+      15,
+    );
+    expect(migrated.mesh).toEqual(document.mesh);
   });
 
   it('accepts the current version from an object or JSON text', async () => {
@@ -57,12 +95,12 @@ describe('rig migration', () => {
     const document = await currentDocument();
 
     try {
-      migrateRig({ ...document, version: 2 });
+      migrateRig({ ...document, version: 3 });
       throw new Error('expected migrateRig to throw');
     } catch (error) {
       expect(error).toBeInstanceOf(RigVersionError);
       expect((error as RigError).code).toBe('unsupported-version');
-      expect((error as Error).message).toMatch(/newer than this build supports \(max 1\)/);
+      expect((error as Error).message).toMatch(/newer than this build supports \(max 2\)/);
       expect((error as Error).message).toMatch(/Upgrade @big-rig\/core/);
     }
   });

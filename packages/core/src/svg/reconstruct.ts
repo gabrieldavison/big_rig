@@ -121,13 +121,49 @@ function resolveOptions(options: ReconstructOptions): ResolvedReconstructOptions
   };
 }
 
-function formatCoordinate(value: number, precision: number): string {
-  if (!Number.isFinite(value)) {
-    throw new RangeError(
-      `Cannot serialize non-finite reconstructed coordinate ${String(value)}.`,
-    );
-  }
+/**
+ * Powers of ten used by the coordinate formatter. Precision is validated to
+ * 0–12 by {@link resolvePrecision}, so every scale is an exact integer below
+ * 2^53.
+ */
+const COORDINATE_SCALES = [
+  1,
+  1e1,
+  1e2,
+  1e3,
+  1e4,
+  1e5,
+  1e6,
+  1e7,
+  1e8,
+  1e9,
+  1e10,
+  1e11,
+  1e12,
+] as const;
 
+/**
+ * Largest scaled magnitude handled by the integer fast path.
+ *
+ * At or below 1e15 the rounded integer has at most 16 decimal digits, and the
+ * only 16-digit value admitted is 1e15 itself (whose trailing zeros drop).
+ * The resulting decimal therefore has at most 15 significant digits, which is
+ * short enough that its trimmed form is also the shortest round-tripping
+ * rendering chosen by `String()`. Above this limit the decimal and binary
+ * lattices are close enough for `String()` to pick a neighbouring
+ * representation, so the reference path is used instead.
+ */
+const COORDINATE_FAST_LIMIT = 1e15;
+
+/**
+ * Reference coordinate formatting.
+ *
+ * `toFixed` rounds the exact binary value half away from zero, then `Number`
+ * and `String` produce the shortest round-tripping decimal (including
+ * exponential form for very small/large magnitudes and `"0"` for negative
+ * zero). This is the parity oracle for the fast path below.
+ */
+function formatCoordinateReference(value: number, precision: number): string {
   const rounded = Number(value.toFixed(precision));
   if (!Number.isFinite(rounded)) {
     throw new RangeError(
@@ -135,6 +171,66 @@ function formatCoordinate(value: number, precision: number): string {
     );
   }
   return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
+/**
+ * Format one reconstructed coordinate without `toFixed`/`Number`/`String`
+ * round-trips on the common path.
+ *
+ * The fast path scales by `10^precision`, rounds the magnitude half away from
+ * zero in integer space, and prints the resulting decimal directly. It is only
+ * entered when the scaled magnitude stays inside {@link COORDINATE_FAST_LIMIT}
+ * and the scaled fraction is more than one floating-point rounding error away
+ * from a `.5` tie. Ties, near-ties, large magnitudes, and results that `String`
+ * would render exponentially all defer to {@link formatCoordinateReference},
+ * so the emitted bytes are identical to the original implementation.
+ */
+export function formatCoordinate(value: number, precision: number): string {
+  if (!Number.isFinite(value)) {
+    throw new RangeError(
+      `Cannot serialize non-finite reconstructed coordinate ${String(value)}.`,
+    );
+  }
+
+  const scale = COORDINATE_SCALES[precision]!;
+  const magnitude = Math.abs(value);
+  const scaled = magnitude * scale;
+
+  // Large magnitudes can lose integer precision, and a .5 tie (or a value
+  // within multiplication error of one) needs `toFixed`'s exact tie rule.
+  if (
+    !(scaled < COORDINATE_FAST_LIMIT) ||
+    Math.abs(scaled - Math.floor(scaled) - 0.5) <= scaled * Number.EPSILON
+  ) {
+    return formatCoordinateReference(value, precision);
+  }
+
+  const rounded = Math.floor(scaled + 0.5);
+  if (rounded === 0) return '0';
+
+  // `String()` switches to exponential form below 1e-6; defer those rare
+  // high-precision cases rather than reproducing its exponent formatting.
+  if (precision > 6 && rounded < COORDINATE_SCALES[precision - 6]!) {
+    return formatCoordinateReference(value, precision);
+  }
+
+  let digits = String(rounded);
+  if (precision === 0) {
+    return value < 0 ? `-${digits}` : digits;
+  }
+
+  if (digits.length <= precision) {
+    digits = `0.${'0'.repeat(precision - digits.length)}${digits}`;
+  } else {
+    const split = digits.length - precision;
+    digits = `${digits.slice(0, split)}.${digits.slice(split)}`;
+  }
+
+  let end = digits.length;
+  while (digits.charCodeAt(end - 1) === 48) end -= 1;
+  if (digits.charCodeAt(end - 1) === 46) end -= 1;
+  const rendered = digits.slice(0, end);
+  return value < 0 ? `-${rendered}` : rendered;
 }
 
 function serializeCommands(

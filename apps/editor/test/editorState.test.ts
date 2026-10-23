@@ -6,9 +6,12 @@ import {
   createSessionFromParsed,
   generateMesh,
   loadRig,
+  meshBounds,
   parseSvg,
   serializeRig,
+  type MeshData,
   type MeshOptions,
+  type Vec2,
 } from '@big-rig/core';
 
 import { resolveWorkingViewBox } from '../src/import/viewBox';
@@ -49,6 +52,36 @@ function artworkFor(svg: string): ImportedArtwork {
   };
 }
 
+/**
+ * A fan mesh whose hub touches every leaf makes reverse Cuthill–McKee order the
+ * reduced ARAP system badly enough to exceed the solver's band-memory budget.
+ */
+function fanArtwork(leafCount: number): ImportedArtwork {
+  const artwork = artworkFor(SQUARE_SVG);
+  const vertices: Vec2[] = [{ x: 5, y: 5 }];
+  for (let leaf = 1; leaf <= leafCount; leaf += 1) {
+    const angle = (leaf / leafCount) * Math.PI * 2;
+    vertices.push({ x: 5 + 4 * Math.cos(angle), y: 5 + 4 * Math.sin(angle) });
+  }
+  const triangles: [number, number, number][] = [];
+  for (let leaf = 1; leaf < leafCount; leaf += 1) {
+    triangles.push([0, leaf, leaf + 1]);
+  }
+  const mesh: MeshData = {
+    ...artwork.mesh,
+    vertices,
+    triangles,
+    stats: {
+      vertexCount: vertices.length,
+      triangleCount: triangles.length,
+      bbox: meshBounds(vertices),
+      components: 1,
+    },
+    warnings: [],
+  };
+  return { ...artwork, mesh };
+}
+
 function importedStore(): EditorStore {
   const store = createEditorStore();
   store.completeImport(artworkFor(SQUARE_SVG), []);
@@ -62,12 +95,19 @@ function rigOf(store: EditorStore): RigEditorState {
 }
 
 /** Record the `interactive` flag of every `session.solve` call. */
-function recordSolveModes(store: EditorStore): { interactive: (boolean | undefined)[] } {
+function recordSolveModes(store: EditorStore): {
+  interactive: (boolean | undefined)[];
+  converge: (boolean | undefined)[];
+} {
   const session = rigOf(store).session;
-  const record: { interactive: (boolean | undefined)[] } = { interactive: [] };
+  const record: {
+    interactive: (boolean | undefined)[];
+    converge: (boolean | undefined)[];
+  } = { interactive: [], converge: [] };
   const original = session.solve.bind(session);
   session.solve = (options) => {
     record.interactive.push(options?.interactive);
+    record.converge.push(options?.converge);
     return original(options ?? {});
   };
   return record;
@@ -104,13 +144,13 @@ describe('editor drag routing', () => {
     expect(rigOf(store).field).not.toBeNull();
     expect(rigOf(store).posed).toBe(true);
 
-    // Pointer-up ends the transaction and re-solves non-interactively, so the
-    // committed pose is the fully converged one.
+    // Pointer-up ends the transaction and re-solves non-interactively: with the
+    // drag's warm start that is the bounded continuation commit.
     store.endPinDrag();
     expect(solveModes.interactive).toEqual([true, true, false]);
     expect(rigOf(store).posed).toBe(true);
 
-    // A non-drag edit (an arrow nudge) is also a full solve.
+    // A non-drag edit (an arrow nudge) is also a non-interactive commit.
     store.nudgeSelectedPin(0.5, 0);
     store.flushPreview();
     expect(solveModes.interactive).toEqual([true, true, false, false]);
@@ -151,15 +191,16 @@ describe('editor drag routing', () => {
     const solveModes = recordSolveModes(store);
 
     // The strength slider opens a transaction for history coalescing only. Every
-    // frame changes the solver input (pin strengths), so each frame must solve
-    // fully; a single warm-started step would land far from the converged pose.
+    // frame changes the solver input (pin strengths), so it requests full
+    // convergence while keeping the current pose as a warm start.
     store.beginPinStrengthEdit(pin.id);
     store.setPinStrength(pin.id, 0.8);
     store.flushPreview();
     store.setPinStrength(pin.id, 0.35);
     store.flushPreview();
     store.endPinStrengthEdit();
-    expect(solveModes.interactive).toEqual([false, false, false]);
+    expect(solveModes.interactive).toEqual([undefined, undefined, undefined]);
+    expect(solveModes.converge).toEqual([true, true, true]);
 
     // The whole slider interaction is still one history entry.
     expect(rigOf(store).session.pins[0]?.strength).toBeCloseTo(0.35, 10);
@@ -274,7 +315,7 @@ describe('editor cage control', () => {
  * provenance the editor therefore stores and the old-rig defaulting it inherits.
  */
 describe('rig cage provenance', () => {
-  it('loads the committed v1 rig as the ink cage and saves a new rig as outer', async () => {
+  it('loads the committed v2 rig as the ink cage and saves a new rig as outer', async () => {
     const svgText = readFileSync(FIXTURE_SVG, 'utf8');
     const rigText = readFileSync(FIXTURE_RIG, 'utf8');
 
@@ -290,7 +331,7 @@ describe('rig cage provenance', () => {
 
     const saved = await serializeRig(imported, { fileName: 'ink-gesture.svg' });
     expect(saved.mesh.generator.options.cage).toBe('outer');
-    expect(saved.version).toBe(1);
+    expect(saved.version).toBe(2);
 
     // A stored rig without a `cage` field (an old rig) resolves to ink on load.
     const legacy = JSON.parse(rigText) as {
@@ -299,5 +340,40 @@ describe('rig cage provenance', () => {
     delete legacy.mesh.generator.options['cage'];
     const reloaded = await loadRig({ svg: svgText, rig: legacy });
     expect(reloaded.mesh.generator.options.cage).toBe('ink');
+  });
+});
+
+describe('solver failure surfacing', () => {
+  it('reports a too-dense mesh as solver-failed and keeps the editor usable', () => {
+    const store = createEditorStore();
+    store.completeImport(fanArtwork(1500), []);
+    // Pin a leaf, not the hub: eliminating the hub would turn the reduced graph
+    // into a path with a tiny bandwidth and hide the over-budget case.
+    const leaf = rigOf(store).session.mesh.vertices[1]!;
+    const pin = store.addPinAt(leaf.x, leaf.y);
+    expect(pin).not.toBeNull();
+    if (pin === null) return;
+
+    expect(() => {
+      store.beginPinDrag(pin.id);
+      store.movePins({ [pin.id]: [5.5, 5] });
+      store.flushPreview();
+    }).not.toThrow();
+
+    const state = store.getState();
+    expect(state.rig).not.toBeNull();
+    const failure = state.warnings.find((warning) => warning.code === 'solver-failed');
+    expect(failure).toBeDefined();
+    expect(failure?.message).toMatch(/memory budget/i);
+    expect(failure?.message).toMatch(/coarser Target edge length/i);
+
+    // The document is still editable after the rejected solve: a further drag
+    // frame reports the same failure instead of throwing out of the handler.
+    expect(() => {
+      store.movePins({ [pin.id]: [6, 5] });
+      store.flushPreview();
+      store.endPinDrag();
+    }).not.toThrow();
+    expect(store.getState().rig).not.toBeNull();
   });
 });

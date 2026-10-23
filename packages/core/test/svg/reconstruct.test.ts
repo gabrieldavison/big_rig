@@ -19,6 +19,7 @@ import {
   RECONSTRUCT_DEFAULT_CURVE_TOLERANCE,
   RECONSTRUCT_DEFAULT_MAX_SUBDIVISION_DEPTH,
   RECONSTRUCT_DEFAULT_PRECISION,
+  formatCoordinate,
   type CubicBezier,
   type DeformationField,
   type MeshData,
@@ -389,5 +390,145 @@ describe('reconstructSubPath and computeDeformedPathData', () => {
     expect(RECONSTRUCT_DEFAULT_PRECISION).toBe(3);
     expect(RECONSTRUCT_DEFAULT_CURVE_TOLERANCE).toBe(0.01);
     expect(RECONSTRUCT_DEFAULT_MAX_SUBDIVISION_DEPTH).toBe(8);
+  });
+});
+
+
+describe('formatCoordinate fast path parity', () => {
+  /** The pre-optimization implementation, kept as the exact oracle. */
+  function referenceFormatCoordinate(value: number, precision: number): string {
+    const rounded = Number(value.toFixed(precision));
+    return Object.is(rounded, -0) ? '0' : String(rounded);
+  }
+
+  function nextUp(value: number): number {
+    if (!Number.isFinite(value)) return value;
+    if (value === 0) return Number.MIN_VALUE;
+    const buffer = new ArrayBuffer(8);
+    const view = new DataView(buffer);
+    view.setFloat64(0, value, false);
+    const bits = view.getBigUint64(0, false);
+    view.setBigUint64(0, value > 0 ? bits + 1n : bits - 1n, false);
+    return view.getFloat64(0, false);
+  }
+
+  function nextDown(value: number): number {
+    return -nextUp(-value);
+  }
+
+  function deterministicValues(): number[] {
+    const values: number[] = [
+      0,
+      -0,
+      0.5,
+      -0.5,
+      2.5,
+      -2.5,
+      1.5,
+      -1.5,
+      1.0005,
+      0.0005,
+      66.5005,
+      999.9995,
+      1e-7,
+      -1e-7,
+      1e-9,
+      -1e-9,
+      1e21,
+      -1e21,
+      0.1 + 0.2,
+      1 / 3,
+      Math.PI,
+      Number.MIN_VALUE,
+      -Number.MIN_VALUE,
+      Number.MAX_VALUE,
+      -Number.MAX_VALUE,
+      1e15,
+      -1e15,
+      1e15 - 1,
+    ];
+
+    // Values across several orders of magnitude, both signs.
+    for (let exponent = -9; exponent <= 9; exponent += 1) {
+      const scale = 10 ** exponent;
+      for (let mantissa = 1; mantissa <= 99; mantissa += 3) {
+        const value = mantissa * scale;
+        values.push(value, -value, value / 7, -value / 7);
+      }
+    }
+
+    // Integers and exact decimal fractions.
+    for (let integer = -200; integer <= 200; integer += 1) {
+      values.push(integer, integer + 0.25, integer + 0.75);
+    }
+
+    // Exact-looking p-decimal ties plus one ULP on either side.
+    for (let precision = 0; precision <= 12; precision += 1) {
+      const scale = 10 ** precision;
+      for (let numerator = -40; numerator <= 40; numerator += 1) {
+        const tie = (numerator + 0.5) / scale;
+        values.push(tie, nextUp(tie), nextDown(tie), -tie, nextUp(-tie), nextDown(-tie));
+      }
+    }
+
+    // Values on both sides of the boundary that rounds to the next integer.
+    for (let precision = 0; precision <= 12; precision += 1) {
+      const scale = 10 ** precision;
+      for (let integer = -20; integer <= 20; integer += 1) {
+        const edge = integer + 1 - 0.5 / scale;
+        for (const offset of [-1, -0.6, -0.4, 0, 0.4, 0.6, 1]) {
+          const value = edge + offset / scale;
+          values.push(value, -value, nextUp(value), nextDown(value));
+        }
+      }
+    }
+
+    // Coordinates from real reconstructed fixture path data. Parse the
+    // high-precision output so the sample contains the actual rounded values
+    // the formatter would emit at precision 12.
+    const fixture = parseSvg(readFixture());
+    const field = fixtureField();
+    for (const record of fixture.paths) {
+      const d = computeDeformedPathData(record, field, { precision: 12 });
+      for (const match of d.matchAll(/-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/gi)) {
+        values.push(Number(match[0]));
+      }
+      for (const subpath of record.path.subpaths) {
+        const points = [subpath.move.to];
+        for (const segment of subpath.segments) {
+          if (segment.type === 'C') points.push(segment.control1, segment.control2);
+          if (segment.type === 'Q') points.push(segment.control);
+          points.push(segment.to);
+        }
+        for (const point of points) {
+          const posed = field.transformPoint(point.x, point.y);
+          values.push(posed.x, posed.y, -posed.x, -posed.y);
+        }
+      }
+    }
+
+    return values;
+  }
+
+  it('matches the toFixed/Number/String reference for every supported precision', () => {
+    const values = deterministicValues();
+    let checked = 0;
+
+    for (let precision = 0; precision <= 12; precision += 1) {
+      for (const value of values) {
+        const expected = referenceFormatCoordinate(value, precision);
+        const actual = formatCoordinate(value, precision);
+        if (actual !== expected) {
+          throw new Error(
+            `formatCoordinate(${String(value)}, ${precision}) was ${actual}, expected ${expected}`,
+          );
+        }
+        checked += 1;
+      }
+    }
+
+    // Keep the differential sample large enough to make accidental coverage
+    // regressions visible while staying deterministic and fast in CI.
+    expect(checked).toBeGreaterThan(150_000);
   });
 });

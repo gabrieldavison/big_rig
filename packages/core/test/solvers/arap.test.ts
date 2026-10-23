@@ -9,11 +9,13 @@ import { describe, expect, it } from 'vitest';
 import {
   arapSolver,
   buildSparseMatrix,
-  conjugateGradient,
+  combineArapSteps,
   DEFAULT_MESH_OPTIONS,
   DEFAULT_SOLVER_OPTIONS,
+  factorizeSparseCholesky,
   generateMesh,
   meshBounds,
+  multiplySparseMatrix,
   parseSvg,
   prepareArap,
   solveArap,
@@ -298,10 +300,10 @@ describe('ARAP constrained deformation', () => {
     expect(result.positions).toHaveLength(mesh.vertices.length * 2);
     expect(allFinite(result.positions)).toBe(true);
     expect(maxHardPinError(pins, result.positions)).toBeLessThan(1e-12);
-    // The default 64-iteration budget plus the region-active tolerance floor
-    // must still report a stable, finite pose on a large corner move.
+    // The default iteration budget plus the scale-relative tolerance must still
+    // report a stable, finite pose on a large corner move.
     expect(result.iterations).toBeGreaterThan(0);
-    expect(result.iterations).toBeLessThanOrEqual(64);
+    expect(result.iterations).toBeLessThanOrEqual(DEFAULT_SOLVER_OPTIONS.maxIterations);
     expect(result.invertedTriangles).toEqual([]);
     expect(maxEdgeStretch(mesh, result.positions)).toBeLessThan(3);
 
@@ -482,7 +484,7 @@ describe('ARAP prepared solver', () => {
     ];
     const settings = options({
       maxIterations: 10,
-      tolerance: 1e-6,
+      tolerance: 1e-4,
       influence: 'local',
     });
     const prepared = prepareArap(fixtureMesh, pins, settings);
@@ -500,7 +502,7 @@ describe('ARAP prepared solver', () => {
 
     expect(Array.from(stepped.positions)).toEqual(Array.from(solved.positions));
     expect(stepped.iterations).toBe(1);
-    // The region-active tolerance floor reaches convergence inside the explicit
+    // The scale-relative tolerance reaches convergence inside the explicit
     // 10-iteration cap (recorded at 5 steps on this fixture).
     expect(solved.iterations).toBe(5);
     expect(solved.converged).toBe(true);
@@ -509,9 +511,11 @@ describe('ARAP prepared solver', () => {
     expect(hashSolve(solved)).toBe(
       // Feature 004 task 03 restricts the solve to the posed pin's region, so
       // the prepared and full paths still agree bit-for-bit with a new hash.
-      // Follow-up 03/05: the region-active tolerance floor and default 64 budget
-      // move the converged result; the hash was re-recorded after the change.
-      'c359de740152096f5194bafd03d6ccfea35b04bedef7d08f1d88157ef06904ce',
+      // Follow-up 03/05: the scale-relative tolerance and iteration budget moved
+      // the converged result; the hash was re-recorded after that change.
+      // Factor-once solve: the direct back-substitution is the only linear
+      // solver, so this hash also pins the exact direct-solve pose.
+      'ad2033f0a2210d704e677e2f45282230293b9a62434622c75f5babfef9bc63c8',
     );
     expect(prepared.region.active).toBe(true);
   });
@@ -558,6 +562,184 @@ describe('ARAP prepared solver', () => {
 
     expect(allFinite(warm.positions)).toBe(true);
     expect(warmMove).toBeLessThan(coldMove);
+  });
+
+  it('seeds solveArap from an explicit previous pose and chains the same steps', () => {
+    const mesh = gridMesh(6, 6);
+    const last = mesh.vertices.length - 1;
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { fixed: true }),
+      pinAt(mesh, 'pin-2', last, { position: { x: 8.5, y: 7.5 } }),
+    ];
+    const settings = options({ maxIterations: 10 });
+    const prepared = prepareArap(mesh, pins, settings);
+    const cold = solveArap({ restMesh: mesh, pins, options: settings });
+    const previous = Float64Array.from(cold.positions);
+    const warm = solveArap({ restMesh: mesh, pins, options: settings, previous });
+
+    let stepped: Float64Array = previous;
+    for (let iteration = 1; iteration <= warm.iterations; iteration += 1) {
+      stepped = stepArap(prepared, pins, settings, { previous: stepped }).positions;
+    }
+
+    expect(Array.from(warm.positions)).toEqual(Array.from(stepped));
+    expect(warm.iterations).toBeGreaterThan(0);
+    expect(allFinite(warm.positions)).toBe(true);
+  });
+
+  it('honours a per-call iteration budget and only warns for full attempts', () => {
+    const mesh = gridMesh(6, 6);
+    const last = mesh.vertices.length - 1;
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { fixed: true }),
+      pinAt(mesh, 'pin-2', last, { position: { x: 8.5, y: 7.5 } }),
+    ];
+    const settings = options({ maxIterations: 10 });
+
+    const bounded = solveArap({
+      restMesh: mesh,
+      pins,
+      options: settings,
+      maxIterations: 2,
+      converge: false,
+    });
+    expect(bounded.iterations).toBe(2);
+    expect(bounded.converged).toBe(false);
+    expect(
+      bounded.warnings.some((warning) => warning.code === 'arap-not-converged'),
+    ).toBe(false);
+
+    // The same budget requested as a full attempt keeps the honest warning.
+    const fullAttempt = solveArap({
+      restMesh: mesh,
+      pins,
+      options: settings,
+      maxIterations: 2,
+      converge: true,
+    });
+    expect(fullAttempt.iterations).toBe(2);
+    expect(fullAttempt.converged).toBe(false);
+    expect(
+      fullAttempt.warnings.some((warning) => warning.code === 'arap-not-converged'),
+    ).toBe(true);
+
+    // The override takes precedence over options.maxIterations.
+    const defaultBudget = solveArap({ restMesh: mesh, pins, options: settings });
+    expect(defaultBudget.iterations).toBeGreaterThan(2);
+  });
+
+  it('performs exactly min(maxIterations, steps-until-convergence) steps', () => {
+    const mesh = gridMesh(6, 6);
+    const last = mesh.vertices.length - 1;
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { fixed: true }),
+      pinAt(mesh, 'pin-2', last, { position: { x: 8.5, y: 7.5 } }),
+    ];
+    // A loose tolerance converges inside a small, deterministic step count so
+    // the budget can be checked against the natural chain length.
+    const settings = options({ maxIterations: 200, tolerance: 1e-2 });
+    const natural = solveArap({ restMesh: mesh, pins, options: settings });
+    expect(natural.converged).toBe(true);
+    expect(natural.iterations).toBeGreaterThan(1);
+    expect(natural.iterations).toBeLessThan(settings.maxIterations);
+
+    const prepared = prepareArap(mesh, pins, settings);
+    for (let budget = 1; budget <= natural.iterations + 2; budget += 1) {
+      const bounded = solveArap({
+        restMesh: mesh,
+        pins,
+        options: settings,
+        maxIterations: budget,
+        converge: false,
+      });
+      const expectedSteps = Math.min(budget, natural.iterations);
+
+      expect(bounded.iterations).toBe(expectedSteps);
+      expect(bounded.converged).toBe(budget >= natural.iterations);
+
+      // The reported result is exactly the chain of single steps it performed,
+      // which is what `combineArapSteps` reports for prepared-system consumers.
+      const steps: SolveResult[] = [];
+      let previous: Float64Array | undefined;
+      for (let step = 0; step < expectedSteps; step += 1) {
+        const outcome = stepArap(
+          prepared,
+          pins,
+          settings,
+          previous === undefined ? undefined : { previous },
+        );
+        steps.push(outcome);
+        previous = outcome.positions;
+      }
+      const combined = combineArapSteps(steps);
+      expect(combined.iterations).toBe(expectedSteps);
+      expect(combined.converged).toBe(bounded.converged);
+      expect(combined.invertedTriangles).toEqual(bounded.invertedTriangles);
+      expect(Array.from(combined.positions)).toEqual(Array.from(bounded.positions));
+    }
+
+    // Above the natural length the solve stops at convergence, not at the cap.
+    const generous = solveArap({
+      restMesh: mesh,
+      pins,
+      options: settings,
+      maxIterations: natural.iterations + 2,
+      converge: false,
+    });
+    expect(generous.iterations).toBe(natural.iterations);
+    expect(generous.converged).toBe(true);
+    expect(Array.from(generous.positions)).toEqual(Array.from(natural.positions));
+  });
+
+  it('reports one converged step from an already-converged warm start', () => {
+    const mesh = gridMesh(6, 6);
+    const last = mesh.vertices.length - 1;
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { fixed: true }),
+      pinAt(mesh, 'pin-2', last, { position: { x: 8.5, y: 7.5 } }),
+    ];
+    const settings = options({ maxIterations: 200, tolerance: 1e-2 });
+    const solved = solveArap({ restMesh: mesh, pins, options: settings });
+    expect(solved.converged).toBe(true);
+
+    // A warm start inside the position tolerance converges on its first step,
+    // so the budget is not padded: it is legitimate early convergence, not an
+    // off-by-one in the per-call override.
+    const again = solveArap({
+      restMesh: mesh,
+      pins,
+      options: settings,
+      previous: solved.positions,
+      maxIterations: 2,
+      converge: false,
+    });
+    expect(again.iterations).toBe(1);
+    expect(again.converged).toBe(true);
+  });
+
+  it('rejects a malformed warm start with the documented RangeError', () => {
+    const mesh = gridMesh(4, 3);
+    const last = mesh.vertices.length - 1;
+    const pins = [
+      pinAt(mesh, 'pin-1', 0, { fixed: true }),
+      pinAt(mesh, 'pin-2', last, { position: { x: 5.5, y: 4.25 } }),
+    ];
+    const settings = options({});
+
+    expect(() =>
+      solveArap({ restMesh: mesh, pins, options: settings, previous: new Float64Array(2) }),
+    ).toThrow('ARAP warm-start positions must match the rest mesh vertex count.');
+
+    const nonFinite = restPositions(mesh);
+    nonFinite[3] = Number.NaN;
+    expect(() =>
+      solveArap({ restMesh: mesh, pins, options: settings, previous: nonFinite }),
+    ).toThrow('ARAP warm-start positions must be finite.');
+
+    const prepared = prepareArap(mesh, pins, settings);
+    expect(() => stepArap(prepared, pins, settings, { previous: nonFinite })).toThrow(
+      'ARAP warm-start positions must be finite.',
+    );
   });
 
   it('rejects a pin set that differs from the prepared system', () => {
@@ -660,7 +842,7 @@ describe('ARAP prepared solver', () => {
 });
 
 describe('ARAP sparse solve and fixture', () => {
-  it('conjugate gradients reaches its fixed residual tolerance', () => {
+  it('factors the reference Laplacian and satisfies A x = b', () => {
     // 1D Laplacian K = tridiag(-1, 2, -1) is SPD; use a known solution.
     const size = 12;
     const entries = [];
@@ -678,15 +860,14 @@ describe('ARAP sparse solve and fixture', () => {
       if (row + 1 < size) rhs[row] = rhs[row]! - expected[row + 1]!;
     }
 
-    const result = conjugateGradient(matrix, rhs);
-    let maximumError = 0;
+    const factorization = factorizeSparseCholesky(matrix);
+    expect(factorization.ok).toBe(true);
+    if (!factorization.ok) return;
+    const x = factorization.factor.solve(rhs);
+    const residual = multiplySparseMatrix(matrix, x);
     for (let index = 0; index < size; index += 1) {
-      maximumError = Math.max(maximumError, Math.abs(result.x[index]! - expected[index]!));
+      expect(residual[index]).toBeCloseTo(rhs[index]!, 9);
     }
-
-    expect(result.converged).toBe(true);
-    expect(result.relativeResidual).toBeLessThanOrEqual(1e-10);
-    expect(maximumError).toBeLessThan(1e-8);
   });
 
   it('solves the fixture mesh with a few pins and stays finite', () => {
@@ -731,8 +912,6 @@ describe('ARAP sparse solve and fixture', () => {
     expect(result.positions).toHaveLength(fixtureMesh.vertices.length * 2);
     expect(allFinite(result.positions)).toBe(true);
     expect(maxHardPinError(pins, result.positions)).toBeLessThan(1e-12);
-    expect(result.warnings.some((warning) => warning.code === 'arap-linear-solve')).toBe(false);
-
     // A second invocation uses the same deterministic path and input.
     const again = solveArap({
       restMesh: fixtureMesh,

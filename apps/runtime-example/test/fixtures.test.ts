@@ -35,7 +35,7 @@ describe('runtime-example fixture imports', () => {
       source?: { sha256?: string; embeddedSvg?: string | null };
     };
     expect(rig.format).toBe('big-rig');
-    expect(rig.version).toBe(1);
+    expect(rig.version).toBe(2);
     expect(rig.source?.sha256).toBe(
       '68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954',
     );

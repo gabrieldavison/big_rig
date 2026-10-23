@@ -165,13 +165,39 @@ and triangles hash to `3932f5f9dd5bea2e5e8b9a72d6f352ecafa8dd154e2639f63851318a4
 ### ARAP solver
 
 ARAP is the only deformation solver. A prepared ARAP session precomputes the edge list,
-degrees, component freezing, reduced Laplacian, and free-index map for one mesh/pin set. That
-cached object is built lazily on the first interactive frame after an invalidation and then
-reused across position-only pin moves; mesh, pin-set, and solver-option changes invalidate it.
-A drag frame runs **one warm-started local/global iteration** instead of a full solve.
-Commit/export does not use the session's prepared cache: a non-interactive solve runs `solveArap`,
-which prepares its own internal system once per call and then runs the full iteration loop from
-the immutable rest mesh. ARAP is locally rigid and shape-aware. Its defaults are the whole-layer
+degrees, component freezing, reduced Laplacian, Cholesky factor, and free-index map for one
+mesh/pin set. That cached object is built lazily on the first drag frame or commit after an
+invalidation and then reused across position-only pin moves; mesh, pin-set, and solver-option
+changes invalidate it. A drag frame runs **one warm-started local/global iteration**.
+Pointer-up does not pretend to converge in one frame: the local/global iteration approaches its
+fixed point at roughly 0.95 per step and needs dozens of steps even for a small drag, so a
+normal non-interactive `session.solve()` **with a valid warm start** continues the preview by
+the deliberately small `SOLVE_COMMIT_CONTINUATION_STEPS = 2` budget and returns that pose. It
+reports the honest `iterations`/`converged` values but suppresses `arap-not-converged`, because
+this is an intentional bounded continuation rather than a failed full solve. The warm-start pose
+is just `x, y` per vertex, so it survives pin-set and solver-option changes (the prepared system
+is rebuilt, but the starting pose is still valid); only a mesh change, reset, or a restore whose
+mesh differs discards it. A commit **with no continuation source** (fresh load, reset, or a mesh
+change) runs the full convergence solve cold from rest, exactly as before the continuation
+optimisation. Repeating `solve()` with no pin change returns the cached field and moves nothing.
+Full convergence is an explicit, separate operation: `session.solve({ converge: true })` runs
+`solveArap` to the configured tolerance, starting from the current pose when one exists and warns
+if it misses. `SolveInput` also accepts a per-call `maxIterations` override that takes precedence
+over `options.maxIterations`.
+
+**Why warm-starting full convergence is safe.** Earlier the explicit full solve started cold from
+rest because a warm start was treated as an approximation. Convergence is now genuine: every
+full solve runs until the maximum free-vertex coordinate change is within
+`tolerance × rest-mesh bbox diagonal` (or the iteration cap, which warns). Starting from the
+current pose therefore reaches the same convergence target; it only takes fewer passes, which is
+why a strength edit or undo/redo after a converged pose no longer pays the full cold cost.
+Because the stopping rule bounds per-pass movement rather than the distance to the fixed point,
+two different starting poses can stop at slightly different points even though both report
+`converged: true`: on the ink fixture a warm-started post-strength-edit solve differed from a
+cold-from-rest solve of the same edit by **0.056 units max** (effective tolerance **0.0095**).
+Determinism is unaffected: a fixed edit sequence with fixed starting poses produces identical
+geometry. A bare `arapSolver.solve({ ... })` with no `previous` remains cold from rest, so the
+committed fixture generator is unchanged. ARAP is locally rigid and shape-aware. Its defaults are the whole-layer
 global solve (Photopea-style): no region freeze and no band. The opt-in `influence: 'local'`
 mode resolves an `influenceRadius` from the rest-mesh cage density (or the persisted option),
 freezes vertices outside the posed pins' regions at rest, and ramps a soft-to-rest band at the
@@ -181,26 +207,34 @@ editor, or the runtime, and nothing substitutes a second deformation model.
 
 The solver options are
 `{ maxIterations?, tolerance?, weights?, influenceRadius?, influence? }` with defaults
-`{ maxIterations: 64, tolerance: 1e-6, weights: 'uniform', influenceRadius: 'auto', influence:
+`{ maxIterations: 400, tolerance: 1e-4, weights: 'uniform', influenceRadius: 'auto', influence:
 'layer' }`; ARAP implements the `Solver` contract:
 
 - uniform edge weights over unique mesh edges, stored as a deterministic CSR graph Laplacian;
 - local step: per-triangle optimal proper rotation from cyclic rest/current edge vectors;
-- global step: sparse conjugate gradients (fixed relative tolerance `1e-10`, iteration cap
-  1000, no dense fallback);
+- global step: one-time sparse Cholesky factorization of the constant reduced matrix, with a
+  documented band-memory budget (`SPARSE_CHOLESKY_MAX_BAND_VALUES = 4_194_304`). The direct
+  solve is the only linear solver: there is no iterative or dense fallback. If a factor would
+  exceed the budget, `prepareArap` throws `SolveError` (`linear-system-too-large`) and the
+  actionable remedy is to rebuild the mesh at a coarser Target edge length (or lower the mesh
+  density); a non-positive pivot throws `SolveError` (`linear-system-not-positive-definite`).
+  A deterministic probe solve/residual validates the factor once in `prepareArap` and throws if
+  it fails, so a mapping bug cannot silently claim convergence;
 - hard pins (`strength = 1`) are eliminated from the reduced system; soft pins add a diagonal
   penalty;
 - components with no constraints are frozen at rest so the reduced matrix stays SPD;
-- commit/export always solves from the immutable rest mesh with the default iteration cap
-  **64** and requested absolute tolerance **1e-6**. When the influence region is active and
-  actually freezes vertices (`frozenVertexCount > 0`), the positional convergence bound is
-  `max(options.tolerance, 1e-4 × rest-mesh bbox diagonal)` (about **0.0095 units** on the review
-  fixture). The floor is a deliberate, scale-aware practical tolerance: the local/global
-  iteration with a frozen boundary converges slowly (measured ~193–260 iterations to reach a
-  strict `1e-6` even for 0.5–3-unit drags), so normal drags settle visually well before that. A
-  region-inactive (global) solve keeps the requested tolerance exactly, and so does an
-  effectively-global huge radius that freezes no vertices; an explicitly persisted
-  `maxIterations`/`tolerance` still wins.
+- an explicit full-convergence solve starts from the current pose when a valid warm start
+  exists (or the immutable rest mesh otherwise), with the default iteration cap **400** and
+  relative tolerance **1e-4**; a per-call `maxIterations` overrides that cap for one call. There
+  is exactly one convergence criterion for every
+  influence mode: `effective bound = options.tolerance × rest-mesh bbox diagonal` (about
+  **0.0095 viewBox units** on the fixture). The local/global iteration shrinks the maximum
+  coordinate change by roughly 5–7% per pass, so an absolute `1e-6` target is unreachable even
+  in hundreds of passes; the relative target is reachable and `converged: true` means it was
+  actually met. Measured default pass counts are **81** on the folded three-pin review pose,
+  **322** on the committed ink-cage rig pose, and **52** for a 2-unit drag. A region-inactive
+  solve, an effectively-global huge radius, and a region that freezes vertices all use the same
+  relative bound; an explicitly persisted `maxIterations`/`tolerance` still wins.
 
 **Region and band (feature 004 phase 2).** The region is the union of balls of radius `R`
 around the **rest** position of every *posed* pin (`strength > 0`, not fixed, position ≠ rest).
@@ -218,9 +252,9 @@ once. Measured on the fixture outer cage (357 vertices / 455 triangles, environm
 | Resolved radius / band inner (outer / ink cage) | **12 / 7.8 units** and **4 / 2.6 units** |
 | One-pin 20-unit drag: free / band / frozen | **41 / 5 / 311** vertices |
 | Three-pin review pose: free / band / frozen | **71 / 33 / 256** vertices (360-vertex posed mesh) |
-| Iteration budget (before / after) | **64 / 64** local/global iterations; requested tolerance **1e-6**, region floor **0.0095** on the local solve |
-| ARAP far field (>40 units), one-pin 20-unit drag | local mode: **12.48% → 0.00%** mean displacement, all 208 far vertices bitwise at rest; whole-layer mode: **2.496 units mean = 12.48%** of the drag |
-| ARAP far field (>40 units), three-pin review pose | local mode: **0.0000 units** over 21 far vertices; whole-layer mode: **1.9315 units mean / 1.9644 units max** |
+| Iteration budget | **400** local/global iterations maximum; relative tolerance **1e-4** (effective **0.0095** on the fixture), same for layer and local influence |
+| ARAP far field (>40 units), one-pin 20-unit drag | local mode: **46.62% → 0.00%** mean displacement, all 208 far vertices bitwise at rest; whole-layer mode: **9.324 units mean = 46.62%** of the drag |
+| ARAP far field (>40 units), three-pin review pose | local mode: **0.0000 units** over 21 far vertices; whole-layer mode: **1.7196 units mean / 1.7834 units max** |
 | ARAP near field (<5 units), same one-pin drag | **104.19% → 90.97%** mean displacement |
 | Max band-boundary edge displacement jump | **4.6807 units** (documented bound **6**; no crease spike above twice the widest edge) |
 | Inversions on the aggressive review pose | **8 of 10** sampled full-solve fractions (`0.1 … 1.0`) contain finite inverted triangles, kept and warned (historical M2 measurement) |
@@ -236,8 +270,7 @@ optional: `'layer'` (the default) returns an inactive region (radius recorded fo
 only, `active: false`, zero free/band/frozen counts) and prepares exactly the pre-region global
 ARAP system; the opt-in `'local'` mode applies the radius/band/freeze described above. Layer
 mode therefore produces bitwise the same positions as an explicit huge `influenceRadius` that
-freezes no vertex, and it keeps the caller's convergence tolerance rather than the regional
-floor. Both modes share the same pins, mesh, prepared-cache invalidation, and full/interactive
+freezes no vertex, and it uses the same scale-relative convergence tolerance as local mode. Both modes share the same pins, mesh, prepared-cache invalidation, and full/interactive
 solve routing; the mode is part of the prepared region fingerprint, so changing it without a
 re-prepare is rejected.
 
@@ -246,9 +279,9 @@ motion (0 on the fixture) but hard-freezes most of the mesh; on a 214-path sketc
 showed all but ~20–40 vertices frozen and spikes at the region boundary. Photopea instead warps
 the whole layer mesh globally, so its poses stay smooth and internally consistent but distant
 marks move with the drag. Whole layer is therefore the default, while local radius is the
-opt-in locality mode. On the fixture one-pin 20-unit drag the >40-unit far field moves **2.496
-units mean (12.48% of the drag)** across 208 vertices in whole-layer mode, and the three-pin
-review pose moves **1.9315 units mean / 1.9644 max** across 21 far vertices. The local mode
+opt-in locality mode. On the fixture one-pin 20-unit drag the >40-unit far field moves **9.324
+units mean (46.62% of the drag)** across 208 vertices in whole-layer mode, and the three-pin
+review pose moves **1.7196 units mean / 1.7834 max** across 21 far vertices. The local mode
 keeps those same fields at **exactly 0**. The trade-off is deliberate: rigid global consistency
 by default versus opt-in locality, with the user choosing the influence mode in Document →
 Solver advanced.
@@ -256,22 +289,24 @@ Solver advanced.
 Prepared-session routing in the editor:
 
 - only a **pin-pose drag** transaction calls `session.solve({ interactive: true })`: one prepared
-  step from the previous solved positions with relative CG tolerance **1e-5 when the influence
-  region is active** (the pre-004 and whole-layer region-inactive routing keeps **1e-3**), and no
-  per-frame warning accumulation;
-- a **strength-slider edit** changes the solver input (pin strengths), so it keeps the full
-  non-interactive solve from rest and shows the converged result instead of a warm-started step;
-- pointer-up, import, load, reset, mesh/solver changes, and export call a full non-interactive
-  solve from rest, so the committed/exported pose is always the fully converged result; a
-  non-interactive `session.solve()` runs `solveArap`, which prepares its own internal system and
-  does not create or fill the session's prepared cache (export reuses the already-committed
-  field and only solves on demand when none is cached);
-- an interactive request with no posed pin is served by the full rest solve, so for example an
+  step from the previous solved positions, and no per-frame warning accumulation. Every step
+  back-substitutes the Cholesky factor cached in `prepareArap`; there is no per-step tolerance
+  or iterative fallback to configure;
+- a **strength-slider edit** changes the solver input (pin strengths), so it invalidates the
+  prepared system and re-solves non-interactively instead of taking the one-step pose-drag path;
+  the warm-start pose is retained and makes that full solve cheap because convergence is real;
+- pointer-up after a live drag runs the bounded non-interactive commit
+  (`SOLVE_COMMIT_CONTINUATION_STEPS = 2`) from the warm start; repeated `solve()` with no change
+  returns the cached field. Import/load, reset, and mesh changes have no warm start, so they run
+  the full convergence solve from rest; a history restore keeps it when the restored mesh matches.
+  Export is WYSIWYG: it serializes the current field and does not replace the visible pose or
+  warnings. A caller that wants a refined pose calls `session.solve({ converge: true })` first;
+- an interactive request with no posed pin is served by the rest solve, so for example an
   interactive solve immediately after reset is the exact identity fast path;
 - position-only pin moves reuse the prepared system and cached rest-field grid; pin-set, mesh,
   and solver-option changes drop it;
-- the prepared object and warm-start positions are never serialized, and `restore()` clears
-  them.
+- the prepared object and warm-start positions are never serialized; `restore()` clears the
+  prepared object and discards the warm start only when the restored mesh differs.
 
 Finite inverted ARAP results are kept and warned. The solve returns the finite ARAP result with
 its `arap-inverted-triangles` warning and a `converged` flag; there is no substitution policy and
@@ -279,12 +314,13 @@ no second solver to switch to. Output that is **not** finite never reaches the f
 solve paths call the finite guard and throw a typed `SolveError` (`code: 'non-finite-solve'`) out
 of `RigSession.solve()`, which the editor already renders as a status/error message instead of a
 NaN pose. The committed example pose demonstrates the finite case: it folds, and the reported
-`arap-inverted-triangles` warning (4 inverted triangles) is the intended result. Interactive drag
-frames do not accumulate warnings, so the pointer-up commit remains the authoritative warning
-surface. On the aggressive three-pin M2 review pose (historical measurement), the full
-64-iteration commit reports 8 inverted triangles and `converged: false` and keeps the ARAP
-result. (Environment-specific measurements: Apple M1 Pro, macOS Darwin 27.0.0, Node 24.18.0,
-Chromium from Playwright 1.64.1.)
+`arap-inverted-triangles` warning (5 inverted triangles) is the intended result; the default
+solve still reaches `converged: true`. Interactive drag frames do not accumulate warnings, and
+each non-interactive solve refreshes the ARAP warnings instead of duplicating them. The
+aggressive three-pin M2 review pose now converges at the default relative tolerance (81 passes,
+`converged: true`, no inverted triangles in the measured run); finite inversions remain possible
+on other poses and are kept with the warning. (Environment-specific measurements: Apple M1 Pro,
+macOS Darwin 27.0.0, Node 24.18.0, Chromium from Playwright 1.64.1.)
 
 ### Pin constraints
 
@@ -395,7 +431,7 @@ core re-parses it, path/subpath counts match, no script/event handler/external h
 raster `<image>` is introduced, and path data contains no `NaN`/`Infinity`. Identity returns
 the sanitized source exactly.
 
-Fixture review-pose export with the current defaults (64-iteration budget): 12,220 → **32,362
+Fixture review-pose export with the current defaults (relative tolerance `1e-4`, 400-pass cap): 12,220 → **32,362
 bytes (2.65×)**, 630 → **984 drawing segments (1.56×)**, 8 paths / 112 subpaths before and after,
 built-core export median **~5.9 ms** (plan target <300 ms). The local/source raster diff was
 **5,130 / 336,000 pixels (1.5268%)**, confined to the posed limbs. The no-op
@@ -421,18 +457,20 @@ fast path is free: an identity field yields all `null` from `deformedPathData`, 
 
 Solve ownership is explicit. A host that owns the solve calls `session.setPins()` +
 `session.solve()` + `view.paint(field)`; `render()` is sugar that solves first and defaults to
-`mode: 'full'`, which uses the deterministic `0.01` tolerance. `paint()` never solves.
+`mode: 'full'`, which converges with the deterministic `0.01` tolerance. `paint()` never solves.
 `render({ mode: 'interactive' })` and plain `paint()` use the mount tolerance (default
 `PREVIEW_CURVE_TOLERANCE = 0.05`) unless an explicit tolerance wins. Interactive mode is
-warm-started and history-dependent, so it is for live frames only — never seek, export, or any
-frame that must be reproduced.
+warm-started and history-dependent, so it is for live/continuous frames only — never seek,
+export, or any frame that must be reproduced. A seek/scrub, paused render, initial render, or
+`mode: 'full'` render converges (or resets the warm start), so the pose is a function of time.
 
 `setTransform` writes a display-only transform on the mounted root (preserving any source root
 transform); it never mutates the session, solves, or reaches `exportSVG()`. The editor adopts only
 the pure policy pieces (`purifySvgText`, `deformedPathData`, and the shared preview tolerance)
 and keeps its nested mount, working viewBox, `pathOrdinals`, and React paint (D4). The runtime
-example and animation demo mount once through `mountRig`; the demo still performs a full solve per
-frame and only changes its paint tolerance for playback.
+example and animation demo mount once through `mountRig`; the demo uses the bounded
+continuation for continuous playback frames and an explicit full solve for initial, paused,
+scrubbed, restarted, and clip-selection frames.
 
 Paint benchmarks are pure and DOM-free in `packages/view/bench/paths.bench.ts`. Measured
 render-layer numbers belong in `md/features/005_render_api/reviews/performance.md` (task 11) and
@@ -453,24 +491,30 @@ core/editor measurements.
 | --- | --- | --- |
 | Outer-cage mesh generation | **~101 ms mean** (95–118 ms, 5 samples); bench ~101 ms | 357 vertices / 455 triangles / 1 component. |
 | Ink-cage mesh generation (legacy) | **~109 ms mean** (108–111 ms); bench ~109 ms | 1,371 / 2,142 regression output. |
-| Prepared ARAP `prepareArap` (region restricted) | **~0.78 ms mean** in the bench (0.59–1.28 ms) | Built once per region/pin-set revision; the unrestricted measurement on the same pose was ~1.56 ms (one run). |
-| One warm-started ARAP step (region restricted) | **~0.21 ms mean** in the bench (0.20–0.27 ms) | One local/global iteration; CG tolerance `1e-5` when the region is active. Unrestricted one-run step ~1.55 ms. |
+| Prepared ARAP `prepareArap` (region restricted, incl. factor probe) | **~0.85 ms mean** in the bench (0.75–1.22 ms) | Built once per region/pin-set revision; the unrestricted measurement on the same pose was ~1.56 ms (one run). |
+| One warm-started ARAP step (region restricted) | **~0.18 ms mean** in the bench (0.13–0.24 ms) | One local/global iteration with the exact back-substitution. |
 | Interactive session solve (step + field) | **~1.17 ms** (one measured interactive frame) | Reuses the prepared system and rest grid. |
-| ARAP commit solve (region restricted, default 64-iteration budget) | **~15.94 ms mean** in the bench (14.55–18.44 ms) | Full solve from rest plus field build on the aggressive folded three-pin review pose, which still hits the cap. Normal single-pin commits converge much earlier: ~1.0 ms for 0.5 units (4 steps), ~1.7 ms for 3 units (12 steps), ~3.0 ms for 10 units (23 steps). |
-| Settle: interactive vs commit, review pose | **6.5123 → 0.0216 units** after 64 steps | First interactive step vs the default 64-step ARAP commit on the region-restricted 3-pin pose; the 12-step delta is **5.4197** against that commit. |
-| Example fixture commit solve (ink cage, default ARAP) | **~747 ms** per commit solve (feature-006 measurement) | Whole-layer ARAP on the 1,377-vertex ink cage for the documented pose; folds 4 triangles and reports `arap-inverted-triangles`. No solve budget is enforced for the example. |
-| Drag frame total (one interactive step + 8-path preview) | **~5.50 ms mean** in the bench (5.21–5.92 ms) | Includes solve and the 0.05-tolerance preview; plan target <33 ms: pass. |
-| Preview regeneration, 8 paths | **~6.05 ms mean** in the bench at tolerance `0.02` (5.70–6.45 ms) | Drag frames use `0.05` (included in the drag-frame row). |
+| ARAP bounded commit (`SOLVE_COMMIT_CONTINUATION_STEPS = 2`) + field build | **~0.35 ms mean** in the bench (0.28–0.65 ms) | Two warm-started `stepArap` steps on the cached prepared system plus field build; a position-only commit never re-prepares or re-factorizes. `SolveResult.iterations` reports the two steps with the final step's `converged`/inversions/warnings. |
+| ARAP full-convergence solve + field build | **~0.7 ms warm mean** in the bench (already-converged pose); **~19 ms cold from rest** for **81 passes** | Explicit `solve({ converge: true })` on the aggressive folded three-pin review pose (outer cage) at the default relative tolerance; warm-started when a current pose exists, cold from rest otherwise. A post-edit warm solve reaches the same tolerance in a handful of passes. |
+| Settle: interactive vs full convergence, review pose | **10.5798 → 0.0000 units** after 228 steps | First interactive step vs the explicit full-convergence solve on the region-restricted 3-pin pose; the full solve converges in 228 passes at the default relative tolerance. |
+| Example fixture full solve (ink cage, default ARAP) | **~334 ms** per cold solve (322 passes) | Whole-layer ARAP on the 1,377-vertex ink cage for the documented pose; converges in 322 passes, folds 5 triangles, and reports `arap-inverted-triangles`. No solve-time budget is enforced for the example. |
+| Drag frame total (one interactive step + 8-path preview) | **~6.30 ms mean** in the bench (5.91–6.71 ms) | Includes solve and the 0.05-tolerance preview; plan target <33 ms: pass. |
+| Preview regeneration, 8 paths | **~10.73 ms mean** in the bench at tolerance `0.02` (10.05–11.19 ms) | Drag frames use `0.05` (included in the drag-frame row). |
 | Export | **~5.9 ms median** | Plan target <300 ms: pass. |
-| 3 pose + solve + reset cycles (default ARAP) | **~46.96 ms mean** in the bench (45.48–48.45 ms) | Includes three regional full ARAP solves on the folded review pose; reset remains exact. |
+| 3 pose + solve + reset cycles (default ARAP) | **~10.42 ms mean** in the bench (10.09–10.71 ms) | Includes three bounded commits on the folded review pose; reset remains exact. |
 | Reset exactness | **10/10 core, 5/5 browser** (M2 evidence) | Byte-identical `d` strings. |
 
 **Interactive caveat, stated honestly:** the prepared one-step drag path is comfortably inside
 the plan's <33 ms target, but it is a warm-start approximation. The max vertex delta falls from
-**6.5123** after one step to **0.0216** after the default 64 warm-started steps on the
-region-restricted three-pin fixture pose (the 12-step delta is **5.4197**), so pointer-up still
-commits the authoritative full solve from rest. The aggressive pose inverts under ARAP and the
-commit keeps that finite folded ARAP result with `arap-inverted-triangles`; a non-finite result
+**10.5798** after one step to **0.0000** after the converged 228 warm-started steps on the
+region-restricted three-pin fixture pose, so pointer-up is a bounded continuation rather than a
+full convergence: on the 20-pointermove acceptance drag (20 × 0.1 units on the 357-vertex cage)
+the commit moves the preview by **0.108 coordinate / 0.110 vertex-Euclidean units**, versus
+**1.530 / 1.668** if it ran the full convergence solve. The two-step commit policy is unchanged.
+Export is WYSIWYG and serializes that visible pose; a caller that wants the explicit full
+convergence calls `session.solve({ converge: true })` first. The aggressive pose inverts under
+ARAP and the commit keeps that finite folded ARAP result with `arap-inverted-triangles`; a
+non-finite result
 would instead throw `SolveError` and produce no pose at all. Locality concentrates strain, so a
 single-pin centre drag near 4.5 units can fold one triangle on the outer cage; 3.4 units stays
 fold-free and is used by the non-folding routing
@@ -489,10 +533,9 @@ solver settings, field, and export round-trip exactly.
 
 - **Thin bridges and ARAP inversion.** Dilation joins thin/disconnected ink into one component,
   but thin regions can still invert under ARAP. The outer cage has 2 sub-5° triangles on the
-  fixture (down from 173 in the ink cage), yet the aggressive three-pin M2 pose still reports 8
-  inverted triangles at the commit cap. Finite inversions are kept and surfaced as
-  `arap-inverted-triangles`; the committed example pose is exactly this case (4 inverted
-  triangles under the default whole-layer ARAP solve). Non-finite output is not a warning: the
+  fixture (down from 173 in the ink cage); the committed ink-cage example pose still folds 5
+  triangles even after convergence. Finite inversions are kept and surfaced as
+  `arap-inverted-triangles`; that committed pose is exactly this case. Non-finite output is not a warning: the
   solve throws `SolveError` (`non-finite-solve`) before any geometry reaches the field, preview,
   or exporter. A pin placed within a few thousandths of a vertex can create a very thin split
   triangle.
@@ -518,19 +561,18 @@ solver settings, field, and export round-trip exactly.
   ~20–40 vertices remained free and the frozen boundary produced spikes. This mode is now the
   explicit `Local radius` option, not the default.
 - **Whole-layer mode is global and is the default.** `influence: 'layer'` removes the freeze/band
-  and the spikes, but the far field moves with the pose: measured mean **2.496 units** over 208
-  far vertices for a one-pin 20-unit drag and **1.9315 units** over 21 far vertices on the review
+  and the spikes, but the far field moves with the pose: measured mean **9.324 units** over 208
+  far vertices for a one-pin 20-unit drag and **1.7196 units** over 21 far vertices on the review
   pose (local mode: exactly 0). It is the Photopea-style default; choose `Local radius` for
   locality. It also pays the full-mesh global solve cost instead of the smaller regional system;
   the prepared cache and interactive one-step path are otherwise shared.
-- **Region convergence floor and iteration budget.** A frozen local-region boundary makes the
-  local/global iteration slow: when the region freezes at least one vertex, the effective
-  positional bound is `max(tolerance, 1e-4 × bbox diagonal)` (~0.0095 units on the review
-  fixture) and the default budget is 64; a huge radius that freezes no vertices and the
-  whole-layer mode keep the requested tolerance exactly. Normal single-pin drags converge in
-  4–23 steps, but a heavily folded pose can still hit the cap, oscillate by a few hundredths of
-  a unit, and report `converged: false` (with its inversion warning). The floor is a practical
-  tolerance, not a proof of absolute convergence.
+- **Relative convergence tolerance and iteration budget.** Every influence mode uses the same
+  scale-relative bound, `tolerance × bbox diagonal` (default `1e-4`, ~0.0095 units on the review
+  fixture), with a default cap of 400 passes. The iteration shrinks the maximum coordinate change
+  by roughly 5–7% per pass, so an absolute tolerance is not a meaningful target; the relative
+  target is reachable, and `converged: true` now means it was met. Measured default pass counts:
+  81 (three-pin review), 322 (committed ink-cage rig pose), 52 (2-unit drag). A deliberately
+  bounded continuation still reports `converged: false` because it performs only two passes.
 - **Mesh quality is not proven.** The loader validates schema references, orientation, and
   duplicate/repeated indices, but a hand-edited schema-valid mesh can still solve poorly.
 - **Warnings are diagnostics.** Solver/generation warnings are not serialized; the warning list

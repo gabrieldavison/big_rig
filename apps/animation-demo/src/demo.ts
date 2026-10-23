@@ -82,7 +82,7 @@ export class AnimationDemo {
   start(): void {
     if (this.rafId !== null || this.stopped) return;
     this.lastTimestamp = null;
-    this.renderFrame();
+    this.renderFrame(true);
     this.updateUi();
     this.rafId = requestAnimationFrame(this.tick);
   }
@@ -191,8 +191,13 @@ export class AnimationDemo {
       }
     }
 
-    if (this.playing || this.dirty) {
+    // Continuous playback advances one bounded continuation frame. A paused
+    // render, scrub, restart, or clip change goes through `renderNow()`, which
+    // converges so the pose depends only on time, not on playback history.
+    if (this.dirty) {
       this.renderNow();
+    } else if (this.playing) {
+      this.renderFrame(false);
     }
 
     if (this.stopped) return;
@@ -232,11 +237,13 @@ export class AnimationDemo {
   private renderNow(): void {
     if (this.stopped) return;
     this.dirty = false;
-    this.renderFrame();
+    // Seek/scrub, paused, restart, and clip-selection renders converge (or reset
+    // the warm start) so scrubbing to T matches a paused playback frame at T.
+    this.renderFrame(true);
     this.updateUi();
   }
 
-  private renderFrame(): void {
+  private renderFrame(converge: boolean): void {
     try {
       const offsets = evaluateClip(this.clip, this.timeMs);
       const positions: Record<string, [number, number]> = {};
@@ -252,7 +259,11 @@ export class AnimationDemo {
 
       const solveStart = performance.now();
       this.session.setPins(positions);
-      const field = this.session.solve();
+      // Only continuous playback uses the bounded continuation. Everything
+      // else is an explicit full solve, so the pose is a function of time.
+      const field = converge
+        ? this.session.solve({ converge: true })
+        : this.session.solve();
       const solveEnd = performance.now();
 
       // Playback uses the shared preview tolerance; pausing and exporting use

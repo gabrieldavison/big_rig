@@ -3,22 +3,35 @@
  *
  * A session holds the parsed source document, the immutable rest mesh, pins,
  * solver options, optional poses, and warnings. It owns the current deformation
- * field: `solve()` runs the ARAP solver from the immutable rest mesh and returns
- * a field, `getDeformationField()` returns the cached field
- * (solving on demand), and `addPinAtCurrent()` inverse-maps a posed click back to
- * rest space so a pin can be added while the artwork is posed. Export and rig
- * persistence are thin wrappers over `exportSvg` (task 16) and `serializeRig`
- * (task 18).
+ * field: `solve()` runs the ARAP solver and returns a field. A normal commit
+ * continues the preview trajectory from the current pose with a deliberately
+ * small iteration budget when a valid warm start exists, so pointer-up barely
+ * moves the artwork; with no warm start (a fresh rig load, reset, or a mesh
+ * change) it runs the full convergence solve from rest exactly as before. A
+ * caller that always needs full convergence requests `solve({ converge: true
+ * })`, which runs the full budget to the configured tolerance, starting from
+ * the current pose when one exists. `getDeformationField()` returns the cached
+ * field (solving on demand), and `addPinAtCurrent()` inverse-maps a posed click
+ * back to rest space so a pin can be added while the artwork is posed. Export
+ * is WYSIWYG: it serializes the current field without changing the visible pose
+ * or warnings. Rig persistence is a thin wrapper over `serializeRig` (task 18).
  *
  * Every state change replaces immutable values instead of mutating arrays held
  * by earlier snapshots. `snapshot()` deep-clones and freezes, and `restore()`
  * deep-clones the snapshot again, so the live session cannot corrupt history.
  *
  * Any pin or mesh edit invalidates the cached field. Position-only pin changes
- * keep the prepared ARAP system for interactive drag frames, while mesh, pin-set,
- * and solver-option changes drop it. Commit solves are never accumulated: they
- * always start from `session.mesh` (the rest mesh) and the pins'
- * `rest`/`position` values.
+ * keep the prepared ARAP system for interactive drag frames. Pin-set and
+ * solver-option changes drop the prepared system but keep the warm-start pose:
+ * the pose is just `x, y` per vertex, so it remains valid while the mesh
+ * topology is unchanged. Only a mesh change, reset, or a restore whose mesh
+ * differs discards the warm start. A bounded commit is only used when a warm
+ * start exists: a drag frame is one prepared step, and pointer-up continues
+ * from that same pose by {@link SOLVE_COMMIT_CONTINUATION_STEPS} further steps.
+ * Without a warm start, a commit is cold-from-rest full convergence.
+ * `solve({ converge: true })` still runs to the configured tolerance; starting
+ * from the current pose only changes the path, not the deterministic result
+ * for a fixed edit sequence.
  */
 
 import {
@@ -45,12 +58,12 @@ import {
 } from '../rig/types.js';
 import {
   arapSolver,
+  combineArapSteps,
   isPosedPin,
   prepareArap,
   resolveInfluenceRadius,
   stepArap,
   type ArapPrepared,
-  type SolveInput,
   type SolveResult,
 } from '../solvers/index.js';
 import { parseSvg } from '../svg/document.js';
@@ -73,16 +86,23 @@ import {
 } from './field.js';
 import { insertMeshVertex, PinInsertionError } from './pins.js';
 
-/** Relative CG tolerance for one interactive ARAP step. */
-export const INTERACTIVE_CG_TOLERANCE = 1e-3;
-
 /**
- * Relative CG tolerance for one interactive step when the influence region is
- * active. The constrained region system is smaller but numerically stiffer at
- * its frozen boundary; the tighter solve keeps interactive frames on the same
- * solution branch as the commit instead of stopping at a coarse residual.
+ * Local/global continuation steps performed by a normal commit that has a valid
+ * warm start.
+ *
+ * ARAP's local/global iteration converges at roughly 0.95 per iteration, so a
+ * single frame is never a full convergence (even a small drag needs dozens of
+ * steps to reach the scale-relative default tolerance). A pointer-up commit
+ * therefore deliberately performs a bounded continuation from the preview
+ * instead of running the full budget and popping the artwork to a far-away
+ * "converged" pose. A commit with no warm start does not use this budget: it
+ * runs the full convergence solve from rest, exactly as before the continuation
+ * optimisation. The exact value
+ * is chosen from measurement: it keeps the preview-to-commit movement on the
+ * 20-pointermove acceptance drag below 0.25 viewBox units. Callers that always
+ * need the fully converged pose request `solve({ converge: true })`.
  */
-export const INTERACTIVE_REGION_CG_TOLERANCE = 1e-5;
+export const SOLVE_COMMIT_CONTINUATION_STEPS = 2;
 
 /** Stable failure codes for a rejected mesh rebuild. */
 export type MeshRebuildErrorCode =
@@ -107,6 +127,30 @@ function meshIdentity(mesh: MeshData): number {
     meshIdentities.set(mesh, identity);
   }
   return identity;
+}
+
+/**
+ * Whether a restored mesh has the same vertex/triangle topology and rest
+ * coordinates as the active one. Snapshots deep-clone their mesh, so reference
+ * identity cannot answer this for `restore()`.
+ */
+function sameMeshData(a: MeshData, b: MeshData): boolean {
+  if (a === b) return true;
+  if (a.vertices.length !== b.vertices.length) return false;
+  if (a.triangles.length !== b.triangles.length) return false;
+  for (let index = 0; index < a.vertices.length; index += 1) {
+    const left = a.vertices[index]!;
+    const right = b.vertices[index]!;
+    if (left.x !== right.x || left.y !== right.y) return false;
+  }
+  for (let index = 0; index < a.triangles.length; index += 1) {
+    const left = a.triangles[index]!;
+    const right = b.triangles[index]!;
+    if (left[0] !== right[0] || left[1] !== right[1] || left[2] !== right[2]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -138,8 +182,20 @@ export interface MeshRebuildResult {
 
 /** Options for {@link RigSession.solve}. */
 export interface SolveOptions {
-  /** One warm-started ARAP step for interactive drag frames. Defaults to a full solve. */
+  /**
+   * One warm-started ARAP step for interactive drag frames. Ignored when
+   * `converge` is true; a request with no posed pin still uses the rest solve.
+   */
   interactive?: boolean;
+  /**
+   * Force the full-convergence solve using the session's configured iteration
+   * budget. It starts from the current pose when one is available and still
+   * runs to the configured tolerance; a bare solver call with no `previous`
+   * remains cold from rest. Omit it for the normal commit: that continues the
+   * current pose only when a valid warm start exists, and otherwise runs the
+   * same full solve cold from rest.
+   */
+  converge?: boolean;
 }
 
 /** Public session contract for editor/runtime consumers. */
@@ -182,9 +238,16 @@ export interface RigSession {
   /**
    * Run ARAP and cache/return the field.
    *
-   * A normal call performs a full solve from the immutable rest mesh. With
-   * `interactive: true`, ARAP performs exactly one warm-started prepared step
-   * for drag frames.
+   * A normal call is the pointer-up commit. When a warm start that belongs to
+   * the current system exists it continues from that pose by
+   * {@link SOLVE_COMMIT_CONTINUATION_STEPS} steps, staying on the preview
+   * trajectory instead of jumping to a full solve. Otherwise (fresh load,
+   * reset, or a mesh change) it behaves exactly as before the continuation
+   * optimisation: a full convergence solve cold from rest. With `interactive:
+   * true`, ARAP performs exactly one warm-started prepared step for drag
+   * frames. With `converge: true`, it performs the configured full solve from
+   * the current pose when one exists, still stopping only at the configured
+   * tolerance.
    */
   solve(options?: SolveOptions): DeformationField;
   /** The current deformation field; solves on demand when the cached one is stale. */
@@ -318,8 +381,14 @@ class RigSessionImpl implements RigSession {
   private _prepared: ArapPrepared | null;
   /** Deterministic key for `_prepared`; pin positions are deliberately excluded. */
   private _preparedKey: string | null;
-  /** Previous solved positions used to warm-start interactive steps. */
+  /**
+   * Previous solved positions used to warm-start interactive, commit, and
+   * full-convergence solves. Valid across pin-set/option changes because it is
+   * an `x, y` pose over an unchanged mesh topology; cleared on mesh changes.
+   */
   private _lastPositions: Float64Array | null;
+  /** True when `_field` is the result of a completed non-interactive solve. */
+  private _fieldIsCommitted: boolean;
   /** Rest-mesh point-location grid reused across fields for one mesh revision. */
   private _restGrid: { mesh: MeshData; grid: TriangleGrid } | null;
 
@@ -347,6 +416,7 @@ class RigSessionImpl implements RigSession {
     this._prepared = null;
     this._preparedKey = null;
     this._lastPositions = null;
+    this._fieldIsCommitted = false;
     this._restGrid = null;
   }
 
@@ -416,10 +486,12 @@ class RigSessionImpl implements RigSession {
       meshVertex: insertion.meshVertex,
     };
 
+    const meshChanged = !sameMeshData(this._mesh, insertion.mesh);
     this._mesh = deepFreeze(insertion.mesh);
     this._pins = deepFreeze([...this._pins, pin]);
     this._restGrid = null;
     this.invalidateSolveState();
+    if (meshChanged) this._lastPositions = null;
     return this._pins[this._pins.length - 1]!;
   }
 
@@ -601,6 +673,7 @@ class RigSessionImpl implements RigSession {
     this._warnings = deepFreeze(mergeWarnings(generated.warnings));
     this._restGrid = null;
     this.invalidateSolveState();
+    this._lastPositions = null;
 
     return {
       mesh: this._mesh,
@@ -628,6 +701,7 @@ class RigSessionImpl implements RigSession {
 
   restore(snapshot: SessionSnapshot): void {
     const restored = cloneSnapshot(snapshot);
+    const meshChanged = !sameMeshData(this._mesh, restored.mesh);
     this._source = restored.source;
     this._mesh = restored.mesh;
     this._pins = restored.pins;
@@ -636,6 +710,7 @@ class RigSessionImpl implements RigSession {
     this._warnings = restored.warnings;
     this._restGrid = null;
     this.invalidateSolveState();
+    if (meshChanged) this._lastPositions = null;
   }
 
   get isIdentity(): boolean {
@@ -643,36 +718,90 @@ class RigSessionImpl implements RigSession {
   }
 
   solve(options: SolveOptions = {}): DeformationField {
-    // Interactive is only an acceleration: when no pin is posed, use the full
-    // rest solve so the result class (including exact identity) is preserved.
-    const interactive = options.interactive === true && this.hasPosedPins();
-    const input: SolveInput = {
-      restMesh: this._mesh,
-      pins: this._pins,
-      options: this._solver,
-    };
+    const converge = options.converge === true;
+    // Interactive is only an acceleration: when no pin is posed, use the rest
+    // solve so the result class (including exact identity) is preserved.
+    const interactive =
+      !converge && options.interactive === true && this.hasPosedPins();
+    // Repeating a commit with no pin/mesh/solver change returns the same field:
+    // the bounded continuation must not keep creeping toward the fixed point.
+    if (!interactive && !converge && this._field !== null && this._fieldIsCommitted) {
+      return this._field;
+    }
+
+    // `_lastPositions` survives pin-set and solver-option changes because it is
+    // just an x, y pose over an unchanged mesh topology; only a mesh change,
+    // reset, or a differing restore clears it. A normal commit may use the
+    // small continuation budget with that source. Full convergence still runs
+    // to the configured tolerance, so starting from the current pose is safe:
+    // it reaches the same convergence target with fewer passes.
+    const warmStart = this._lastPositions ?? undefined;
+    const boundedCommit = !interactive && !converge && warmStart !== undefined;
 
     let result: SolveResult;
     if (interactive) {
       const prepared = this.ensurePrepared();
       result = stepArap(prepared, this._pins, this._solver, {
-        previous: this._lastPositions ?? undefined,
-        cgTolerance: prepared.region.active
-          ? INTERACTIVE_REGION_CG_TOLERANCE
-          : INTERACTIVE_CG_TOLERANCE,
+        previous: warmStart,
       });
+    } else if (boundedCommit) {
+      // Pin positions do not change the reduced matrix, so reuse the cached
+      // prepared system instead of rebuilding and re-factorizing it on every
+      // commit. Run the fixed continuation budget exactly as the interactive
+      // branch does, then report the whole chain: the commit policy's step
+      // count with the final step's convergence, inversions, and warnings.
+      const prepared = this.ensurePrepared();
+      const steps: SolveResult[] = [];
+      let previous: Float64Array | undefined = warmStart;
+      for (let step = 0; step < SOLVE_COMMIT_CONTINUATION_STEPS; step += 1) {
+        const outcome = stepArap(prepared, this._pins, this._solver, { previous });
+        steps.push(outcome);
+        previous = outcome.positions;
+      }
+      result = combineArapSteps(steps);
     } else {
-      result = arapSolver.solve(input);
+      // Full convergence is the only path that needs its own prepare. It uses
+      // the same warm start as the bounded commit when one exists; the solve
+      // still runs to the configured tolerance, so this only shortens the path
+      // to the same convergence target. With no warm start it remains cold from
+      // rest.
+      result = arapSolver.solve({
+        restMesh: this._mesh,
+        pins: this._pins,
+        options: this._solver,
+        converge: true,
+        ...(warmStart === undefined ? {} : { previous: warmStart }),
+      });
     }
 
-    if (!interactive && result.warnings.length > 0) {
-      this._warnings = deepFreeze(mergeWarnings(this._warnings, result.warnings));
+    if (!interactive) {
+      // Solver warnings describe the latest committed pose; replace the previous
+      // ARAP diagnostics instead of accumulating near-duplicates across preview,
+      // commit, and full solves. Other warnings (for example repeated fixed-pin
+      // notices) are preserved exactly, duplicates included.
+      const hasArapWarnings = this._warnings.some((warning) =>
+        warning.code.startsWith('arap-'),
+      );
+      if (result.warnings.length > 0 || hasArapWarnings) {
+        const retained = this._warnings.filter(
+          (warning) => !warning.code.startsWith('arap-'),
+        );
+        const seen = new Set(retained.map(warningKey));
+        for (const warning of result.warnings) {
+          const key = warningKey(warning);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          retained.push(cloneWarning(warning));
+        }
+        this._warnings = deepFreeze(retained);
+      }
     }
 
     this._lastPositions = result.positions;
     this._field = createDeformationField(this._mesh, result.positions, {
       restGrid: this.getRestGrid(),
     });
+    this._fieldIsCommitted = !interactive;
     return this._field;
   }
 
@@ -726,6 +855,7 @@ class RigSessionImpl implements RigSession {
       this._field = createDeformationField(this._mesh, previousPositions, {
         restGrid: this.getRestGrid(),
       });
+      this._fieldIsCommitted = false;
       return inserted;
     }
     if (appendCount === 1) {
@@ -738,16 +868,22 @@ class RigSessionImpl implements RigSession {
       this._field = createDeformationField(this._mesh, extended, {
         restGrid: this.getRestGrid(),
       });
+      this._fieldIsCommitted = false;
       return inserted;
     }
 
     // Unexpected topology change: leave the field stale so the next read solves
     // from rest rather than reusing positions for a different vertex count.
     this.invalidateSolveState();
+    this._lastPositions = null;
     return inserted;
   }
 
   exportSVG(options?: ExportOptions): string {
+    // WYSIWYG: export exactly the visible field. When no field exists yet,
+    // `getDeformationField()` solves (cold from rest) and caches the same field
+    // a render would show. No converged re-solve replaces the on-screen pose or
+    // rewrites warnings behind the caller's back.
     return exportSvg(this.parsed, this.getDeformationField(), options).svg;
   }
 
@@ -806,6 +942,7 @@ class RigSessionImpl implements RigSession {
 
   private invalidateFieldOnly(): void {
     this._field = null;
+    this._fieldIsCommitted = false;
   }
 
   /**
@@ -825,9 +962,9 @@ class RigSessionImpl implements RigSession {
 
   private invalidateSolveState(): void {
     this._field = null;
+    this._fieldIsCommitted = false;
     this._prepared = null;
     this._preparedKey = null;
-    this._lastPositions = null;
   }
 }
 

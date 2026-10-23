@@ -45,7 +45,7 @@ const POSED_VIEWBOX = [
   11.969478988647461,
   -0.8742710113525392,
   55.9724952697754,
-  83.13047587389661,
+  85.66717514785977,
 ] as const;
 const EXPECTED_VERTICES = 1377;
 const EXPECTED_TRIANGLES = 2154;
@@ -168,8 +168,8 @@ describe('committed example fixtures', () => {
     expect(loaded.mesh.generator.options.dilation).toBe(0.5);
 
     expect(loaded.solver).toEqual({
-      maxIterations: 64,
-      tolerance: 1e-6,
+      maxIterations: 400,
+      tolerance: 1e-4,
       weights: 'uniform',
       influenceRadius: 'auto',
       influence: 'layer',

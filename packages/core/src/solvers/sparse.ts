@@ -1,14 +1,23 @@
 /**
  * Small deterministic sparse linear-algebra helpers for the deformation solvers.
  *
- * The mesh solver only needs a graph Laplacian and a conjugate-gradient solve,
- * so this module intentionally avoids a general sparse dependency. Matrices are
- * stored in compressed sparse row (CSR) form with sorted column indices; every
- * traversal follows row and then column order, making repeated solves identical.
+ * The mesh solver needs a graph Laplacian and a factor-once direct solve for its
+ * constant reduced matrix, so this module intentionally avoids a general sparse
+ * dependency. Matrices are stored in compressed sparse row (CSR) form with
+ * sorted column indices; every traversal follows row and then column order,
+ * making repeated solves identical.
  *
- * Edge weights are uniform (`1` per unique mesh edge), matching the plan's
- * stability/determinism default. Nothing here falls back to a dense O(n²)
- * representation: storage and matrix-vector products are O(vertices + edges).
+ * {@link factorizeSparseCholesky} reorders with a deterministic reverse
+ * Cuthill–McKee permutation and factors a flat band once; per-iteration work is
+ * only back-substitution. The band is a bounded O(size × bandwidth) budget: a
+ * matrix whose factor would exceed {@link SPARSE_CHOLESKY_MAX_BAND_VALUES}
+ * reports a `band-budget-exceeded` failure instead of allocating it, and a
+ * non-positive or non-finite pivot reports `not-positive-definite`. The caller
+ * turns that typed failure into an actionable solver error; there is no
+ * iterative fallback. Edge weights are uniform (`1` per unique mesh edge),
+ * matching the plan's stability/determinism default. Nothing here falls back to
+ * a dense O(n²) representation: storage and matrix-vector products are
+ * O(vertices + edges), and the band factor is O(size × bandwidth).
  */
 
 /** A unique undirected mesh edge and the triangles that share it. */
@@ -38,32 +47,16 @@ export interface SparseEntry {
   readonly value: number;
 }
 
-/** Fixed conjugate-gradient relative tolerance used by the solvers. */
-export const SPARSE_CG_TOLERANCE = 1e-10;
-
-/** Fixed conjugate-gradient iteration cap used by the solvers. */
-export const SPARSE_CG_MAX_ITERATIONS = 1000;
-
-/** Options for {@link conjugateGradient}. */
-export interface ConjugateGradientOptions {
-  /** Relative residual tolerance; defaults to {@link SPARSE_CG_TOLERANCE}. */
-  tolerance?: number;
-  /** Iteration cap; defaults to {@link SPARSE_CG_MAX_ITERATIONS}. */
-  maxIterations?: number;
-  /** Optional initial guess; the default is the zero vector. */
-  initial?: ArrayLike<number>;
-}
-
-/** Result of a conjugate-gradient solve. */
-export interface ConjugateGradientResult {
-  x: Float64Array;
-  iterations: number;
-  /** Final absolute residual norm `||b - A x||`. */
-  residual: number;
-  /** Final residual divided by `max(1, ||b||)`. */
-  relativeResidual: number;
-  converged: boolean;
-}
+/**
+ * Maximum number of `Float64` values the banded Cholesky factor may allocate.
+ *
+ * The band is `size × (bandwidth + 1)`, which is small for mesh-like orderings
+ * but can grow toward `size²` for a pathological ordering. `4_194_304` values
+ * is a ~32 MB ceiling; when a factor would exceed it, {@link
+ * factorizeSparseCholesky} reports `band-budget-exceeded` instead of risking a
+ * multi-hundred-MB allocation on the main thread.
+ */
+export const SPARSE_CHOLESKY_MAX_BAND_VALUES = 4_194_304;
 
 function validateSize(size: number): void {
   if (!Number.isInteger(size) || size < 0) {
@@ -218,137 +211,284 @@ export function multiplySparseMatrix(
   return result;
 }
 
-function dot(left: ArrayLike<number>, right: ArrayLike<number>): number {
-  let sum = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    sum += left[index]! * right[index]!;
-  }
-  return sum;
+/**
+ * Deterministic reverse Cuthill–McKee ordering for a symmetric sparse matrix.
+ *
+ * The ordering is a bandwidth-reducing permutation: `order.permutation[new]`
+ * is the original row/column index placed at `new`, and `order.inverse[old]` is
+ * its position in the new ordering. Every choice has a fixed tie-break — the
+ * next BFS start is the unvisited node with the smallest degree, then the
+ * smallest index; neighbours are queued by degree, then index — so repeated
+ * runs (and runs on different platforms) produce identical arrays. There is no
+ * hashing or `Map` iteration in the traversal.
+ */
+export interface SparseOrdering {
+  /** `permutation[newIndex] = oldIndex`. */
+  readonly permutation: Int32Array;
+  /** `inverse[oldIndex] = newIndex`. */
+  readonly inverse: Int32Array;
+  /** Maximum `|inverse[row] - inverse[column]|` over the matrix graph. */
+  readonly bandwidth: number;
 }
 
 /**
- * Solve `A x = b` with unpreconditioned conjugate gradients.
+ * Sparse Cholesky factorization of a banded, reordered SPD matrix.
  *
- * `A` must be symmetric positive definite. The relative tolerance is measured
- * against `max(1, ||b||)`, and iteration stops only when that tolerance is met
- * or the fixed iteration cap is reached. The implementation is deterministic
- * for a given matrix, right-hand side, and initial guess.
+ * The factor stores the lower-triangular Cholesky factor in a flat row-major
+ * band (`bandwidth + 1` values per row) and keeps the ordering so `solve` can
+ * permute the right-hand side, run a forward/back substitution, and scatter the
+ * result back. `solve` reuses internal workspace, so supplying `out` avoids any
+ * per-call allocation. A factor is not safe for re-entrant/concurrent use.
  */
-export function conjugateGradient(
-  matrix: SparseMatrix,
-  rightHandSide: ArrayLike<number>,
-  options: ConjugateGradientOptions = {},
-): ConjugateGradientResult {
-  if (rightHandSide.length !== matrix.size) {
-    throw new RangeError('Conjugate-gradient right-hand side length does not match the matrix.');
-  }
+export interface SparseCholeskyFactorization {
+  readonly size: number;
+  /** Bandwidth after reverse Cuthill–McKee reordering. */
+  readonly bandwidth: number;
+  /** Number of non-zero values in the stored Cholesky factor. */
+  readonly factorNonZeros: number;
+  readonly ordering: SparseOrdering;
+  /**
+   * Solve `A x = b` by back-substitution. `out` may alias `rightHandSide`;
+   * the right-hand side is copied into internal workspace before the result is
+   * written, so no stale values are read.
+   */
+  solve(rightHandSide: ArrayLike<number>, out?: Float64Array): Float64Array;
+}
 
-  const tolerance = options.tolerance ?? SPARSE_CG_TOLERANCE;
-  const maxIterations = options.maxIterations ?? SPARSE_CG_MAX_ITERATIONS;
-  if (!Number.isFinite(tolerance) || tolerance <= 0) {
-    throw new RangeError('Conjugate-gradient tolerance must be finite and positive.');
-  }
-  if (!Number.isInteger(maxIterations) || maxIterations < 0) {
-    throw new RangeError('Conjugate-gradient maxIterations must be a non-negative integer.');
-  }
+function rowDegree(matrix: SparseMatrix, row: number): number {
+  const start = matrix.rowOffsets[row]!;
+  const end = matrix.rowOffsets[row + 1]!;
+  return end - start;
+}
 
+/**
+ * Compute the deterministic reverse Cuthill–McKee ordering described by
+ * {@link SparseOrdering}. Isolated vertices are appended in index order when
+ * their component is selected, so disconnected systems stay deterministic too.
+ */
+export function reverseCuthillMcKeeOrdering(matrix: SparseMatrix): SparseOrdering {
   const size = matrix.size;
-  const x = new Float64Array(size);
-  if (options.initial !== undefined) {
-    if (options.initial.length !== size) {
-      throw new RangeError('Conjugate-gradient initial guess length does not match the matrix.');
-    }
-    for (let index = 0; index < size; index += 1) {
-      const value = options.initial[index]!;
-      if (!Number.isFinite(value)) {
-        throw new RangeError('Conjugate-gradient initial guess must be finite.');
+  const degrees = new Int32Array(size);
+  for (let row = 0; row < size; row += 1) {
+    degrees[row] = rowDegree(matrix, row);
+  }
+
+  const visited = new Uint8Array(size);
+  const bfsOrder: number[] = [];
+
+  while (bfsOrder.length < size) {
+    // Stable tie-break: lowest degree, then lowest original index.
+    let start = -1;
+    for (let node = 0; node < size; node += 1) {
+      if (visited[node] === 1) continue;
+      if (
+        start < 0 ||
+        degrees[node]! < degrees[start]! ||
+        (degrees[node] === degrees[start] && node < start)
+      ) {
+        start = node;
       }
-      x[index] = value;
     }
+    if (start < 0) break;
+
+    visited[start] = 1;
+    const queue: number[] = [start];
+    for (let head = 0; head < queue.length; head += 1) {
+      const node = queue[head]!;
+      const neighbours: number[] = [];
+      const startOffset = matrix.rowOffsets[node]!;
+      const endOffset = matrix.rowOffsets[node + 1]!;
+      for (let offset = startOffset; offset < endOffset; offset += 1) {
+        const neighbour = matrix.columnIndices[offset]!;
+        if (neighbour === node || visited[neighbour] === 1) continue;
+        neighbours.push(neighbour);
+      }
+      neighbours.sort(
+        (left, right) =>
+          degrees[left]! - degrees[right]! || left - right,
+      );
+      for (const neighbour of neighbours) {
+        if (visited[neighbour] === 1) continue;
+        visited[neighbour] = 1;
+        queue.push(neighbour);
+      }
+    }
+    // A plain loop avoids the `RangeError` that spreading a very large queue
+    // (roughly >100k arguments) would throw for one big connected component.
+    for (const node of queue) bfsOrder.push(node);
   }
 
-  const rhs = new Float64Array(size);
-  let rhsSquared = 0;
+  const permutation = new Int32Array(size);
   for (let index = 0; index < size; index += 1) {
-    const value = rightHandSide[index]!;
-    if (!Number.isFinite(value)) {
-      throw new RangeError('Conjugate-gradient right-hand side must be finite.');
-    }
-    rhs[index] = value;
-    rhsSquared += value * value;
+    permutation[index] = bfsOrder[size - 1 - index]!;
   }
-
-  const rhsNorm = Math.sqrt(rhsSquared);
-  const threshold = tolerance * Math.max(1, rhsNorm);
-  const multiply = (vector: Float64Array): Float64Array =>
-    multiplySparseMatrix(matrix, vector);
-
-  const residual = new Float64Array(size);
-  const initialProduct = multiply(x);
+  const inverse = new Int32Array(size);
   for (let index = 0; index < size; index += 1) {
-    residual[index] = rhs[index]! - initialProduct[index]!;
+    inverse[permutation[index]!] = index;
   }
 
-  let residualSquared = dot(residual, residual);
-  let residualNorm = Math.sqrt(residualSquared);
-  if (residualNorm <= threshold) {
-    return {
-      x,
-      iterations: 0,
-      residual: residualNorm,
-      relativeResidual: residualNorm / Math.max(1, rhsNorm),
-      converged: true,
-    };
-  }
-
-  const direction = new Float64Array(residual);
-  let iterations = 0;
-
-  for (let iteration = 0; iteration < maxIterations; iteration += 1) {
-    const product = multiply(direction);
-    const denominator = dot(direction, product);
-    if (!Number.isFinite(denominator) || denominator <= 0) {
-      return {
-        x,
-        iterations,
-        residual: residualNorm,
-        relativeResidual: residualNorm / Math.max(1, rhsNorm),
-        converged: false,
-      };
+  let bandwidth = 0;
+  for (let row = 0; row < size; row += 1) {
+    const rowIndex = inverse[row]!;
+    const start = matrix.rowOffsets[row]!;
+    const end = matrix.rowOffsets[row + 1]!;
+    for (let offset = start; offset < end; offset += 1) {
+      const column = matrix.columnIndices[offset]!;
+      const difference = Math.abs(rowIndex - inverse[column]!);
+      if (difference > bandwidth) bandwidth = difference;
     }
+  }
 
-    const previousResidualSquared = residualSquared;
-    const alpha = previousResidualSquared / denominator;
+  return { permutation, inverse, bandwidth };
+}
+
+/** Why a banded Cholesky factorization could not be produced. */
+export type SparseCholeskyFailureReason =
+  | 'band-budget-exceeded'
+  | 'not-positive-definite';
+
+/** Discriminated outcome of {@link factorizeSparseCholesky}. */
+export type SparseCholeskyResult =
+  | { readonly ok: true; readonly factor: SparseCholeskyFactorization }
+  | { readonly ok: false; readonly reason: SparseCholeskyFailureReason };
+
+/**
+ * Factor a symmetric positive-definite sparse matrix once for repeated solves.
+ *
+ * The matrix is reordered with {@link reverseCuthillMcKeeOrdering} and the
+ * lower triangle is copied into a flat band before an in-place Cholesky
+ * factorization. A failure is reported as a discriminated result so the caller
+ * can raise the matching actionable error: `band-budget-exceeded` when the band
+ * would exceed {@link SPARSE_CHOLESKY_MAX_BAND_VALUES}, `not-positive-definite`
+ * when any pivot is non-positive or non-finite. The matrix is not modified. All
+ * traversal and arithmetic order is fixed by the ordering arrays, so the factor
+ * is deterministic for identical input.
+ */
+export function factorizeSparseCholesky(matrix: SparseMatrix): SparseCholeskyResult {
+  const size = matrix.size;
+  const ordering = reverseCuthillMcKeeOrdering(matrix);
+  const bandwidth = ordering.bandwidth;
+  const width = bandwidth + 1;
+
+  // Refuse to allocate a band that could exhaust the tab; the caller reports
+  // the documented memory limit instead of risking O(size x bandwidth) storage.
+  // Dividing rather than multiplying keeps the test safe for size values whose
+  // product would lose precision.
+  if (size > 0 && width > SPARSE_CHOLESKY_MAX_BAND_VALUES / size) {
+    return { ok: false, reason: 'band-budget-exceeded' };
+  }
+
+  const band = new Float64Array(size * width);
+
+  // Copy the lower triangle of the permuted matrix into band storage. Both
+  // halves of a symmetric matrix map to the same slot; the value is identical,
+  // so assignment (not accumulation) preserves the diagonal exactly once.
+  for (let row = 0; row < size; row += 1) {
+    const rowIndex = ordering.inverse[row]!;
+    const start = matrix.rowOffsets[row]!;
+    const end = matrix.rowOffsets[row + 1]!;
+    for (let offset = start; offset < end; offset += 1) {
+      const column = matrix.columnIndices[offset]!;
+      const columnIndex = ordering.inverse[column]!;
+      if (columnIndex > rowIndex) continue;
+      const distance = rowIndex - columnIndex;
+      if (distance > bandwidth) continue;
+      band[rowIndex * width + distance] = matrix.values[offset]!;
+    }
+  }
+
+  for (let row = 0; row < size; row += 1) {
+    const rowBase = row * width;
+    const startColumn = Math.max(0, row - bandwidth);
+    for (let column = startColumn; column <= row; column += 1) {
+      const columnBase = column * width;
+      let sum = band[rowBase + (row - column)]!;
+      const startInner = Math.max(startColumn, column - bandwidth);
+      for (let inner = startInner; inner < column; inner += 1) {
+        sum -= band[rowBase + (row - inner)]! * band[columnBase + (column - inner)]!;
+      }
+
+      if (column === row) {
+        if (!Number.isFinite(sum) || sum <= 0) {
+          return { ok: false, reason: 'not-positive-definite' };
+        }
+        const diagonal = Math.sqrt(sum);
+        if (!Number.isFinite(diagonal) || diagonal === 0) {
+          return { ok: false, reason: 'not-positive-definite' };
+        }
+        band[rowBase] = diagonal;
+      } else {
+        const diagonal = band[columnBase]!;
+        if (!Number.isFinite(diagonal) || diagonal === 0) {
+          return { ok: false, reason: 'not-positive-definite' };
+        }
+        const value = sum / diagonal;
+        if (!Number.isFinite(value)) {
+          return { ok: false, reason: 'not-positive-definite' };
+        }
+        band[rowBase + (row - column)] = value;
+      }
+    }
+  }
+
+  let factorNonZeros = 0;
+  for (let index = 0; index < band.length; index += 1) {
+    if (band[index] !== 0) factorNonZeros += 1;
+  }
+
+  const permutation = ordering.permutation;
+  const permutedRhs = new Float64Array(size);
+  const permutedSolution = new Float64Array(size);
+
+  const solve = (rightHandSide: ArrayLike<number>, out?: Float64Array): Float64Array => {
+    if (rightHandSide.length !== size) {
+      throw new RangeError('Sparse Cholesky right-hand side length does not match the matrix.');
+    }
     for (let index = 0; index < size; index += 1) {
-      x[index] = x[index]! + alpha * direction[index]!;
-      residual[index] = residual[index]! - alpha * product[index]!;
+      if (!Number.isFinite(rightHandSide[index]!)) {
+        throw new RangeError('Sparse Cholesky right-hand side must be finite.');
+      }
+    }
+    const target = out ?? new Float64Array(size);
+    if (target.length !== size) {
+      throw new RangeError('Sparse Cholesky output length does not match the matrix.');
     }
 
-    residualSquared = dot(residual, residual);
-    residualNorm = Math.sqrt(residualSquared);
-    iterations = iteration + 1;
-
-    if (residualNorm <= threshold) {
-      return {
-        x,
-        iterations,
-        residual: residualNorm,
-        relativeResidual: residualNorm / Math.max(1, rhsNorm),
-        converged: true,
-      };
+    // Forward substitution: L z = P b.
+    for (let row = 0; row < size; row += 1) {
+      const rowBase = row * width;
+      let sum = rightHandSide[permutation[row]!]!;
+      const startColumn = Math.max(0, row - bandwidth);
+      for (let column = startColumn; column < row; column += 1) {
+        sum -= band[rowBase + (row - column)]! * permutedRhs[column]!;
+      }
+      permutedRhs[row] = sum / band[rowBase]!;
     }
 
-    const beta = residualSquared / previousResidualSquared;
-    for (let index = 0; index < size; index += 1) {
-      direction[index] = residual[index]! + beta * direction[index]!;
+    // Back substitution: Lᵀ y = z.
+    for (let row = size - 1; row >= 0; row -= 1) {
+      let sum = permutedRhs[row]!;
+      const endRow = Math.min(size - 1, row + bandwidth);
+      for (let other = row + 1; other <= endRow; other += 1) {
+        sum -= band[other * width + (other - row)]! * permutedSolution[other]!;
+      }
+      permutedSolution[row] = sum / band[row * width]!;
     }
-  }
+
+    for (let row = 0; row < size; row += 1) {
+      target[permutation[row]!] = permutedSolution[row]!;
+    }
+    return target;
+  };
 
   return {
-    x,
-    iterations,
-    residual: residualNorm,
-    relativeResidual: residualNorm / Math.max(1, rhsNorm),
-    converged: false,
+    ok: true,
+    factor: {
+      size,
+      bandwidth,
+      factorNonZeros,
+      ordering,
+      solve,
+    },
   };
 }

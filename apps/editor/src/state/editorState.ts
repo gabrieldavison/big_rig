@@ -537,12 +537,16 @@ export function createEditorStore(
    * Only a pointer **pose** drag asks the session for the interactive path: one
    * warm-started ARAP step against the prepared system, so a drag frame stays
    * cheap. Strength-edit transactions change the solver input (pin strengths)
-   * and therefore re-solve fully, as does every other call site (pointer-up via
-   * `flushPreviewNow`, import, load, history, reset, mesh/solver changes), so the
-   * committed pose is always the converged one.
+   * and therefore request full convergence, which is cheap because the session
+   * keeps the current pose as a warm start across pin-set/option changes. Load
+   * and history restores also request full convergence. Pointer-up via
+   * `flushPreviewNow` uses the session's small bounded continuation budget so it
+   * stays on the preview trajectory; export explicitly requests the full
+   * convergence solve instead.
    */
-  const renderPose = (rig: RigEditorState): RenderedPose => {
-    const interactive = transaction?.kind === 'pose';
+  const renderPose = (rig: RigEditorState, converge = false): RenderedPose => {
+    const fullConvergence = converge || transaction?.kind === 'strength';
+    const interactive = !fullConvergence && transaction?.kind === 'pose';
     if (!pinPoseChanged(rig.session.pins)) {
       return {
         field: null,
@@ -556,7 +560,9 @@ export function createEditorStore(
 
     try {
       const solveStart = now();
-      const field = rig.session.solve({ interactive });
+      const field = fullConvergence
+        ? rig.session.solve({ converge: true })
+        : rig.session.solve({ interactive });
       const solveMs = now() - solveStart;
 
       const previewStart = now();
@@ -596,13 +602,17 @@ export function createEditorStore(
     warnings: [...rig.session.warnings],
   });
 
-  const flushPreviewNow = (statusMessage?: string, markDirty = false): void => {
+  const flushPreviewNow = (
+    statusMessage?: string,
+    markDirty = false,
+    converge = false,
+  ): void => {
     cancelScheduledPreview();
     if (state.busy !== null) return;
     const rig = state.rig;
     if (rig === null) return;
 
-    const rendered = renderPose(rig);
+    const rendered = renderPose(rig, converge);
     if (rendered.error !== null) {
       appendOperationWarning('solver-failed', `Solve failed: ${rendered.error}`);
     }
@@ -724,7 +734,9 @@ export function createEditorStore(
 
     const selection = restoredSelection(rig, entry);
 
-    const rendered = renderPose(rig);
+    // Undo/redo restores a saved pose and should land on the fully converged
+    // version, now warm-started from the restored mesh/pose when possible.
+    const rendered = renderPose(rig, true);
     if (rendered.error !== null) {
       appendOperationWarning('history-solve-failed', `Solve failed after ${label.toLowerCase()}: ${rendered.error}`);
     }
@@ -788,7 +800,9 @@ export function createEditorStore(
       revision: 0,
     };
 
-    const rendered = renderPose(rig);
+    // Loading a saved rig is latency-tolerant and should reproduce the stored
+    // fully converged pose, so it uses the explicit full-convergence solve.
+    const rendered = renderPose(rig, true);
     if (rendered.error !== null) {
       appendOperationWarning(
         'load-solve-failed',
@@ -1212,7 +1226,9 @@ export function createEditorStore(
     endPinStrengthEdit() {
       endTransaction();
       const rig = state.rig;
-      if (rig !== null && pinPoseChanged(rig.session.pins)) flushPreviewNow();
+      if (rig !== null && pinPoseChanged(rig.session.pins)) {
+        flushPreviewNow(undefined, false, true);
+      }
     },
 
     addPinAt(x, y) {
@@ -1617,8 +1633,9 @@ export function createEditorStore(
       }
 
       try {
-        // The session solves on demand from the immutable rest mesh and returns
-        // the exact identity field when every pin is at rest.
+        // WYSIWYG export: serialize exactly the pose that is on screen. A
+        // caller that wants a refined pose asks the solver explicitly first;
+        // exporting never replaces the visible field behind the user's back.
         const field = rig.session.getDeformationField();
         const result = exportSvgDocument(rig.parsed, field);
         const fileName = exportedSvgFileName(state.artwork.fileName);

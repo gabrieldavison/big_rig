@@ -58,7 +58,7 @@ test('compact status bar exposes the live task state and Details renders every g
   await expect(page.getByTestId('details-solver-influence')).toHaveText(
     'Whole layer (global)',
   );
-  await expect(page.getByTestId('details-tolerance')).toHaveText('0.000001');
+  await expect(page.getByTestId('details-tolerance')).toHaveText('0.0001');
   await expect(page.getByTestId('details-weights')).toHaveText('uniform');
   await expect(page.getByTestId('status-solve')).toHaveText('—');
   await expect(page.getByTestId('status-preview')).toHaveText('—');

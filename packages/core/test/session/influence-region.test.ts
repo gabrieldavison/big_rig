@@ -6,6 +6,7 @@ import {
   createSessionFromParsed,
   generateMesh,
   loadRig,
+  meshBounds,
   parseSvg,
   prepareArap,
   solveArap,
@@ -29,6 +30,17 @@ interface SessionInternals {
 
 function internals(session: RigSession): SessionInternals {
   return session as unknown as SessionInternals;
+}
+
+function maxDelta(actual: ArrayLike<number>, expected: ArrayLike<number>): number {
+  let maximum = 0;
+  for (let index = 0; index < actual.length; index += 2) {
+    maximum = Math.max(
+      maximum,
+      Math.hypot(actual[index]! - expected[index]!, actual[index + 1]! - expected[index + 1]!),
+    );
+  }
+  return maximum;
 }
 
 function restPositions(mesh: MeshData): Float64Array {
@@ -221,19 +233,25 @@ describe('session region cache and posed-ness', () => {
     const localPositions = session.solve().positions;
 
     session.setSolverOptions({ influence: 'layer' });
-    // A solver-option change invalidates the prepared system and warm start.
+    // A solver-option change invalidates the prepared system but keeps the
+    // warm-start pose, which is just x, y over the unchanged mesh topology.
     expect(internals(session)._prepared).toBeNull();
     expect(internals(session)._preparedKey).toBeNull();
-    expect(internals(session)._lastPositions).toBeNull();
+    expect(internals(session)._lastPositions).not.toBeNull();
     expect(session.solver.influence).toBe('layer');
 
-    const layerField = session.solve();
+    const layerField = session.solve({ converge: true });
     const layerExpected = solveArap({
       restMesh: session.mesh,
       pins: session.pins,
       options: session.solver,
     });
-    expect(Array.from(layerField.positions)).toEqual(Array.from(layerExpected.positions));
+    const bbox = meshBounds(session.mesh.vertices);
+    const tolerance =
+      session.solver.tolerance * Math.hypot(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY);
+    expect(maxDelta(layerField.positions, layerExpected.positions)).toBeLessThanOrEqual(
+      tolerance,
+    );
     // The whole layer moves; local mode froze vertices beyond the radius at rest.
     const owners = session.pins.filter(
       (pin) =>
@@ -270,16 +288,29 @@ describe('session region cache and posed-ness', () => {
     session.setSolverOptions({ influence: 'local' });
     expect(internals(session)._prepared).toBeNull();
     expect(session.solver.influence).toBe('local');
-    const restored = session.solve();
+    const restored = session.solve({ converge: true });
     const restoredExpected = solveArap({
       restMesh: session.mesh,
       pins: session.pins,
       options: session.solver,
     });
-    expect(Array.from(restored.positions)).toEqual(
-      Array.from(restoredExpected.positions),
+    // The switch back keeps the warm-start pose but still converges to the
+    // configured tolerance, so it matches the cold-from-rest solution up to
+    // that tolerance rather than byte-for-byte.
+    expect(maxDelta(restored.positions, restoredExpected.positions)).toBeLessThanOrEqual(
+      tolerance,
     );
-    expect(Array.from(restored.positions)).toEqual(Array.from(localPositions));
+    let restoredDelta = 0;
+    for (let index = 0; index < restored.positions.length; index += 2) {
+      restoredDelta = Math.max(
+        restoredDelta,
+        Math.hypot(
+          restored.positions[index]! - localPositions[index]!,
+          restored.positions[index + 1]! - localPositions[index + 1]!,
+        ),
+      );
+    }
+    expect(restoredDelta).toBeGreaterThan(0.01);
     const reprepared = prepareArap(session.mesh, session.pins, session.solver);
     expect(reprepared.region.active).toBe(true);
 
@@ -297,9 +328,12 @@ describe('session region cache and posed-ness', () => {
     expect(savedLayer.solver.options.influence).toBe('layer');
     const loaded = await loadRig({ svg: squareSvg, rig: savedLayer });
     expect(loaded.solver.influence).toBe('layer');
-    expect(Array.from(loaded.getDeformationField().positions)).toEqual(
-      Array.from(session.getDeformationField().positions),
-    );
+    const convergedLayer = session.solve({ converge: true });
+    // The loaded session is cold from rest; the live session is warm-started.
+    // Both reach the configured tolerance, so compare up to that tolerance.
+    expect(
+      maxDelta(loaded.getDeformationField().positions, convergedLayer.positions),
+    ).toBeLessThanOrEqual(tolerance);
   });
 
   it('keeps the prepared region inactive when every pin is at rest', () => {

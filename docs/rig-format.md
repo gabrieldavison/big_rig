@@ -1,8 +1,8 @@
-# Rig format (`big-rig` v1)
+# Rig format (`big-rig` v2)
 
 A `big-rig` rig is a portable JSON document describing the source identity, rest mesh, pins,
-solver settings, optional named poses, and metadata needed to reproduce a pose. Version 1 is
-the current format. This document reflects the implemented Zod schema in
+solver settings, optional named poses, and metadata needed to reproduce a pose. Version 2 is
+the current format; v1 documents are migrated on load. This document reflects the implemented Zod schema in
 `packages/core/src/rig/schema.ts`, not the earlier plan sketch.
 
 Related: [README](../README.md) · [Technical approach](technical-approach.md) ·
@@ -11,7 +11,7 @@ Related: [README](../README.md) · [Technical approach](technical-approach.md) �
 ## Version and coordinate space
 
 - `format` is the literal string `"big-rig"`.
-- `version` is an integer and starts at `1`.
+- `version` is an integer and starts at `1`; the current format is `2`.
 - **All coordinates are source-SVG viewBox user units, `y` down.** Screen pixels, zoom, pan,
   selection, and other editor state are never serialized.
 - The schema carries **no defaults**. A valid document must state its solver options
@@ -27,7 +27,7 @@ Related: [README](../README.md) · [Technical approach](technical-approach.md) �
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
 | `format` | string | yes | Must be `"big-rig"`. |
-| `version` | integer | yes | Must be `1` for this build. |
+| `version` | integer | yes | Must be `2` for this build. v1 documents are migrated before validation. |
 | `source` | object | yes | Source identity; see below. |
 | `mesh` | object | yes | Rest mesh; see below. |
 | `pins` | array | yes | May be empty; see below. |
@@ -61,8 +61,7 @@ Related: [README](../README.md) · [Technical approach](technical-approach.md) �
 | `triangles` | array of `[i, j, k]` | Non-negative integer vertex indices; each triangle must use distinct in-range vertices and pass mesh validation. |
 
 The generator options are **provenance**, not a regeneration recipe. The mesh itself is what a
-load uses. `MESH_GENERATOR_VERSION` is `2`; the rig format version is still `1` because `cage`
-is additive and optional. The committed example rig deliberately stores `cage: "ink"` and
+load uses. `MESH_GENERATOR_VERSION` is `2`; `cage` remains additive and optional in the v2 rig format. The committed example rig deliberately stores `cage: "ink"` and
 `targetEdgeLength: 1.0` as the old-rig compatibility proof.
 
 ### `pins[]`
@@ -81,23 +80,23 @@ is additive and optional. The committed example rig deliberately stores `cage: "
 
 | Field | Type | Rules |
 | --- | --- | --- |
-| `options.maxIterations` | integer | Positive; default `64`. It is the ARAP local/global iteration cap, and the committed example stores `64`. |
-| `options.tolerance` | number | Finite, `> 0`; default `1e-6`. |
+| `options.maxIterations` | integer | Positive; default `400`. It is the ARAP local/global iteration cap, and the committed example stores `400`. |
+| `options.tolerance` | number | Finite, `> 0`; default `1e-4`. In v2 this is a fraction of the rest-mesh bbox diagonal; the effective viewBox-unit bound is `tolerance × diagonal`. v1 stored the absolute viewBox-unit value and is migrated to the equivalent relative value. |
 | `options.weights` | `"uniform"` | Only uniform weights are supported; default `"uniform"`. |
 | `options.influenceRadius` | `"auto"` \| number | Optional; default `"auto"`, which resolves per mesh to `4 × generator.options.targetEdgeLength` (12 units on the 3.0-unit outer cage, 4 on the 1.0-unit ink cage). An explicit value is a finite, positive length in viewBox units. It applies to the ARAP local mode only; whole-layer ARAP ignores it (the resolved value is diagnostics). |
 | `options.influence` | `"local"` \| `"layer"` | Optional; default `"layer"`. `"layer"` solves the whole layer mesh globally with no region freeze (Photopea-style) and is what the committed example stores. `"local"` is the opt-in mode that applies the ARAP radius/band region and freezes the rest of the mesh. |
 
-`big-rig` v1 stores exactly one deformation solver, ARAP, so there is no solver-selection field:
+`big-rig` v2 stores exactly one deformation solver, ARAP, so there is no solver-selection field:
 the rig records the ARAP options only. Loading keeps stored option values as-is — an old rig
 without `influenceRadius` loads as `"auto"`, an old rig without `influence` loads as the
-whole-layer default `"layer"` — and no migration or format-version bump is applied.
+whole-layer default `"layer"` — and the v1→v2 migration only reinterprets `tolerance`.
 
 **Reading older files.** Documents written before this build may still carry `solver.type`,
 `solver.options.fallback`, and `solver.options.inversionPolicy` (including `type: "mls"`). They
 load normally: the Zod schema is non-strict, so those unknown keys are accepted and stripped and
-the rig then solves as ARAP with the stored options resolved against the ARAP defaults. This
-stripping is the whole migration story — there is no migration step, no version bump
-(`RIG_VERSION` stays `1`), and no legacy-key warning. A rig written that way re-solves to a
+the rig then solves as ARAP with the stored options resolved against the ARAP defaults. Unknown
+keys are stripped without a warning; the only explicit versioned migration is v1→v2, which
+divides the stored absolute tolerance by the stored mesh bbox diagonal. A rig written that way re-solves to a
 different pose than MLS produced, because MLS no longer exists.
 
 ### `poses[]` (optional)
@@ -108,7 +107,7 @@ different pose than MLS produced, because MLS no longer exists.
 | `name` | string | Human-readable label. |
 | `positions` | object | Maps pin ID → `[x, y]`. Every key must reference an existing pin. |
 
-Named poses are supported by the format but have **no editor UI in v1**. Serialization drops
+Named poses are supported by the format but have **no editor UI**. Serialization drops
 stale entries for deleted pins; loading rejects unknown pose pin IDs and duplicate pose IDs.
 
 ### `meta`
@@ -120,13 +119,13 @@ stale entries for deleted pins; loading rejects unknown pose pin IDs and duplica
 
 ## Example
 
-This minimal illustrative document is valid v1 (a single triangle and one fixed pin). It is
+This minimal illustrative document is valid v2 (a single triangle and one fixed pin). It is
 not the real fixture; the included example has 1,377 vertices / 2,154 triangles and six pins.
 
 ```json
 {
   "format": "big-rig",
-  "version": 1,
+  "version": 2,
   "source": {
     "fileName": "example.svg",
     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
@@ -169,8 +168,8 @@ not the real fixture; the included example has 1,377 vertices / 2,154 triangles 
   ],
   "solver": {
     "options": {
-      "maxIterations": 64,
-      "tolerance": 0.000001,
+      "maxIterations": 400,
+      "tolerance": 0.0001,
       "weights": "uniform",
       "influenceRadius": "auto",
       "influence": "layer"
@@ -240,7 +239,7 @@ history/selection/viewport, and marks the document clean.
 2. Checks the `format`/`version` envelope. Unknown formats, non-integer versions, versions
    below 1, and newer-than-supported versions fail with explicit `RigError` /
    `RigVersionError` codes.
-3. Applies registered ascending migration steps (none for v1), then validates the document
+3. Applies registered ascending migration steps (v1→v2 reinterprets the solver tolerance), then validates the document
    against the Zod schema, including cross-field reference checks: duplicate pin/pose IDs,
    out-of-range triangle or pin `meshVertex` indices, and stale pose pin references.
 4. Validates the stored mesh with `validateRigMesh`: finite vertices, integer distinct in-range
@@ -331,8 +330,8 @@ metadata, and uses the same core session/exporter. See
 
 ## Versioning policy
 
-- `version` is an integer. `1` is the current and only directly supported version
-  (`SUPPORTED_RIG_VERSIONS` is `[1]`).
+- `version` is an integer. `2` is the current version; `SUPPORTED_RIG_VERSIONS` is `[1, 2]`
+  because v1 documents are migrated on load.
 - **Breaking changes require a version bump and a migration step.** Add exactly one ascending
   `RIG_MIGRATION_STEPS` entry per bump (`from → from + 1`) that upgrades only the fields it
   owns; `migrateRig` chains steps until the current version.
@@ -340,9 +339,9 @@ metadata, and uses the same core session/exporter. See
   non-integer, or missing versions and unknown formats fail with actionable errors that tell the
   user to upgrade the reader or re-save.
 - **One accepted exception, documented above:** the removal of `solver.type`,
-  `solver.options.fallback`, and `solver.options.inversionPolicy` needed no bump because a v1
-  reader strips those keys instead of misreading them; the current reader cannot write them.
-- Additive optional fields may stay within v1 only if existing v1 readers still accept them
+  `solver.options.fallback`, and `solver.options.inversionPolicy` needed no bump because readers
+  strip those keys instead of misreading them; the current reader cannot write them.
+- Additive optional fields may stay within the current version only if existing readers still accept them
   (for example `generator.options.maxComponents`, `generator.options.cage`, and
   `solver.options.influence`, all added after the original plan). Anything an older reader would
   reject needs a version bump. Missing `cage` defaults to `"ink"` when a rig mesh is rebuilt and

@@ -21,6 +21,7 @@ import {
   validateMesh,
   type MeshData,
   type ParsedSvg,
+  type Pin,
   type Vec2,
 } from '../../src/index';
 
@@ -606,6 +607,58 @@ describe('session deformation field', () => {
 
     session.resetPose();
     expect(session.isIdentity).toBe(true);
+  });
+
+  it('keeps a vertex with several soft pins at rest byte-identically', () => {
+    const mesh = gridMesh(4, 4);
+    const sharedRest = mesh.vertices[5]!;
+    const otherRest = mesh.vertices[10]!;
+    const softPin = (
+      id: string,
+      meshVertex: number,
+      rest: Vec2,
+      strength: number,
+    ): Pin => ({
+      id,
+      name: id,
+      rest: { x: rest.x, y: rest.y },
+      position: { x: rest.x, y: rest.y },
+      fixed: false,
+      strength,
+      meshVertex,
+    });
+    // Accumulated soft targets (0.1 + 0.7, 0.13 + 0.29) do not round-trip
+    // through `strength * rest` exactly; the direct solve must still recognise
+    // the rest equilibrium instead of turning it into ~1e-15 round-off.
+    const pins = [
+      softPin('pin-1', 5, sharedRest, 0.1),
+      softPin('pin-2', 5, sharedRest, 0.7),
+      softPin('pin-3', 10, otherRest, 0.13),
+      softPin('pin-4', 10, otherRest, 0.29),
+    ];
+    const session = createSessionFromParsed(parseSvg(syntheticSvg), { mesh, pins });
+    const field = session.getDeformationField();
+
+    expect(field.isIdentity).toBe(true);
+    expect(Array.from(field.positions)).toEqual(Array.from(restPositions(mesh)));
+    expect(session.exportSVG()).toBe(session.parsed.svgText);
+  });
+
+  it('exports the visible field without replacing it or its warnings', () => {
+    const session = sessionFrom(gridMesh(4, 4));
+    const pin = session.addPin({ x: 2, y: 2 });
+    session.setPinPosition(pin.id, 3.5, 2.5);
+    const field = session.solve();
+    const warnings = session.warnings;
+
+    const svg = session.exportSVG();
+
+    expect(svg.length).toBeGreaterThan(0);
+    expect(session.getDeformationField()).toBe(field);
+    expect(session.warnings).toBe(warnings);
+    expect(Array.from(session.getDeformationField().positions)).toEqual(
+      Array.from(field.positions),
+    );
   });
 
   it('adds a pin at a posed click without jumping the pose', () => {

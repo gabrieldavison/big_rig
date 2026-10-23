@@ -71,7 +71,7 @@ export interface Pose {
 }
 
 /**
- * The v1 solver option shape from plan §5.1.
+ * The solver option shape from plan §5.1.
  *
  * **Ownership decision:** this is the single definition of `SolverOptions`.
  * The ARAP solver, the session, the rig schema, and the editor must import it
@@ -79,9 +79,13 @@ export interface Pose {
  * defaults and validates values; task 09 should consume the resolved form.
  */
 export interface SolverOptions {
-  /** Local/global iterations for the ARAP solve. Default 64. */
+  /** Local/global iterations for the ARAP solve. Default 400. */
   maxIterations?: number;
-  /** Position convergence tolerance in viewBox units. Default 1e-6. */
+  /**
+   * Position convergence tolerance as a fraction of the rest-mesh bounding-box
+   * diagonal. Default 1e-4. The effective bound in viewBox units is
+   * `tolerance × diagonal`; it applies to every influence mode.
+   */
   tolerance?: number;
   /** Only `'uniform'` is supported. */
   weights?: 'uniform';
@@ -104,7 +108,7 @@ export interface SolverOptions {
 export type ResolvedSolverOptions = Required<SolverOptions>;
 
 /**
- * Defaults for the v1 solver. Frozen so callers cannot mutate shared state.
+ * Defaults for the current solver. Frozen so callers cannot mutate shared state.
  *
  * `influenceRadius: 'auto'` derives the radius from the rest mesh cage density
  * (`resolveInfluenceRadius`), so rigs stored without the field keep working.
@@ -114,8 +118,8 @@ export type ResolvedSolverOptions = Required<SolverOptions>;
  * without the field load as `'layer'`.
  */
 export const DEFAULT_SOLVER_OPTIONS: Readonly<ResolvedSolverOptions> = Object.freeze({
-  maxIterations: 64,
-  tolerance: 1e-6,
+  maxIterations: 400,
+  tolerance: 1e-4,
   weights: 'uniform',
   influenceRadius: 'auto',
   influence: 'layer',

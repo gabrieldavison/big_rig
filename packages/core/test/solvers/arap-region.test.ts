@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DEFAULT_MESH_OPTIONS,
+  DEFAULT_SOLVER_OPTIONS,
   INFLUENCE_FALLOFF_BAND_RATIO,
   INFLUENCE_RADIUS_EDGE_MULTIPLIER,
   generateMesh,
@@ -210,9 +211,9 @@ describe('ARAP influence region', () => {
     expect(farFieldAfter).toBe(0);
     const beforePercent = (farFieldBefore / farFieldCount / drag) * 100;
     expect(beforePercent).toBeGreaterThan(0);
-    // The recorded ARAP far field (>40u) is 12.48% of the drag with the current
-    // 64-iteration default; locality removes it.
-    expect(beforePercent).toBeCloseTo(12.48, 1);
+    // The converged whole-layer ARAP far field (>40u) is 46.62% of the drag with
+    // the scale-relative default; locality removes it.
+    expect(beforePercent).toBeCloseTo(46.62, 1);
 
     // eslint-disable-next-line no-console
     console.log(
@@ -289,8 +290,9 @@ describe('ARAP influence region', () => {
     expect(localFarField).toBe(0);
     expect(layerFarField).toBeGreaterThan(0);
     const layerPercent = (layerFarField / farFieldCount / drag) * 100;
-    // The whole-layer far field matches the recorded global ARAP value.
-    expect(layerPercent).toBeCloseTo(12.48, 1);
+    // The whole-layer far field matches the converged global ARAP value with the
+    // scale-relative default.
+    expect(layerPercent).toBeCloseTo(46.62, 1);
 
     // eslint-disable-next-line no-console
     console.log(
@@ -541,32 +543,37 @@ describe('ARAP influence region', () => {
     ).toThrow(/influence region/);
   });
 
-  it('applies the convergence floor only when the region actually freezes vertices', () => {
+  it('uses the same scale-relative tolerance whether or not vertices freeze', () => {
     const { pins } = dragFixture(20);
-    const strict: SolverOptions = {
-      ...options(),
-      tolerance: 1e-9,
-      maxIterations: 64,
-    };
-    const wideOptions: SolverOptions = {
-      ...options({ influenceRadius: 1e9 }),
-      tolerance: 1e-9,
-      maxIterations: 64,
-    };
+    const restrictedOptions = options();
+    // The effectively-global system is much slower to converge than the frozen
+    // region; give this fixture enough budget to reach the same relative target.
+    const wideOptions: SolverOptions = options({
+      influenceRadius: 1e9,
+      maxIterations: 1200,
+    });
 
-    const restricted = solveArap({ restMesh: fixtureMesh, pins, options: strict });
+    const restricted = solveArap({
+      restMesh: fixtureMesh,
+      pins,
+      options: restrictedOptions,
+    });
     const wide = solveArap({ restMesh: fixtureMesh, pins, options: wideOptions });
     const widePrepared = prepareArap(fixtureMesh, pins, wideOptions);
 
     expect(widePrepared.region.active).toBe(true);
     expect(widePrepared.region.frozenVertexCount).toBe(0);
-    // The restricted solve uses the ~0.0095-unit floor and converges (48 steps).
+    // Both influence modes apply `tolerance × bbox diagonal`; the wide solve no
+    // longer keeps an absolute tolerance that the iteration cannot reach. The
+    // formerly non-converging wide fixture pose now reaches the same criterion.
     expect(restricted.converged).toBe(true);
-    // The effectively-global solve keeps the strict 1e-9 tolerance instead of
-    // the floor, reaches the 64-iteration cap, and reports non-convergence.
-    expect(wide.converged).toBe(false);
-    expect(wide.iterations).toBe(64);
-    expect(restricted.iterations).toBeLessThan(wide.iterations);
+    expect(wide.converged).toBe(true);
+    expect(restricted.iterations).toBeLessThanOrEqual(
+      restrictedOptions.maxIterations ?? DEFAULT_SOLVER_OPTIONS.maxIterations,
+    );
+    expect(wide.iterations).toBeLessThanOrEqual(
+      wideOptions.maxIterations ?? DEFAULT_SOLVER_OPTIONS.maxIterations,
+    );
   });
 
   it('records prepared and step timings for restricted and unrestricted systems', () => {
@@ -581,15 +588,15 @@ describe('ARAP influence region', () => {
     };
     const measureStep = (prepared: ReturnType<typeof prepareArap>, settings: SolverOptions): number => {
       const start = performance.now();
-      stepArap(prepared, pins, settings, { cgTolerance: 1e-3 });
+      stepArap(prepared, pins, settings);
       return performance.now() - start;
     };
 
     const restricted = measurePrepare(restrictedOptions);
     const unrestricted = measurePrepare(unrestrictedOptions);
-    // Warm both CG paths once, then measure a representative step.
-    stepArap(restricted.prepared, pins, restrictedOptions, { cgTolerance: 1e-3 });
-    stepArap(unrestricted.prepared, pins, unrestrictedOptions, { cgTolerance: 1e-3 });
+    // Warm both direct-solve paths once, then measure a representative step.
+    stepArap(restricted.prepared, pins, restrictedOptions);
+    stepArap(unrestricted.prepared, pins, unrestrictedOptions);
     const restrictedStepMs = measureStep(restricted.prepared, restrictedOptions);
     const unrestrictedStepMs = measureStep(unrestricted.prepared, unrestrictedOptions);
 

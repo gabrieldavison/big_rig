@@ -122,7 +122,7 @@ function serializedMesh(mesh: MeshData): RigDocument['mesh'] {
 }
 
 /**
- * Serialize a session to a `big-rig` v1 document.
+ * Serialize a session to a `big-rig` v2 document.
  *
  * Rejects (with `RigSerializationError`) missing source metadata and any session
  * state that would produce an invalid rig; it never writes a document the loader

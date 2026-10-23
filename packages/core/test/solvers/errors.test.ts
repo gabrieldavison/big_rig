@@ -96,3 +96,34 @@ describe('assertFiniteSolveResult', () => {
     expect(error.vertexCount).toBe(1);
   });
 });
+
+describe('SolveError linear-system failures', () => {
+  it('carries the not-positive-definite code with a meaningful vertex/system size', () => {
+    const error = new SolveError('The ARAP linear system is not positive definite.', {
+      code: 'linear-system-not-positive-definite',
+      solver: 'arap',
+      vertexCount: 10,
+      systemSize: 20,
+    });
+    expect(error.code).toBe('linear-system-not-positive-definite');
+    expect(error.solver).toBe('arap');
+    expect(error.vertexCount).toBe(10);
+    expect(error.systemSize).toBe(20);
+    expect(error.name).toBe('SolveError');
+  });
+
+  it('carries the too-large code and leaves systemSize optional for finite failures', () => {
+    const tooLarge = new SolveError('Rebuild at a coarser Target edge length.', {
+      code: 'linear-system-too-large',
+      solver: 'arap',
+      vertexCount: 10,
+      systemSize: 20,
+    });
+    expect(tooLarge.code).toBe('linear-system-too-large');
+    expect(tooLarge.systemSize).toBe(20);
+
+    const finite = new SolveError('Non-finite pose.', { solver: 'arap', vertexCount: 3 });
+    expect(finite.code).toBe('non-finite-solve');
+    expect(finite.systemSize).toBeUndefined();
+  });
+});

@@ -46,7 +46,7 @@ describe('rig serialize/load round-trip', () => {
     const document = await serializeRig(session, { createdAt: FIXED_TIME });
 
     expect(document.format).toBe('big-rig');
-    expect(document.version).toBe(1);
+    expect(document.version).toBe(2);
     expect(document.source.embeddedSvg).toBeNull();
     expect(document.pins).toHaveLength(1);
     expect(document.poses).toHaveLength(1);

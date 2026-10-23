@@ -42,7 +42,7 @@ byte-identical to `fixtures/ink-gesture.svg` and
    its SHA-256 against the rig, and restores the saved pins and pose.
 2. The example then intentionally overrides the rig's stored mesh and solver with
    the editor's fresh-import defaults: outer cage with a 3.0-unit target edge,
-   ARAP with whole-layer influence, and 64 iterations. `rebuildMesh` preserves
+   ARAP with whole-layer influence, max 400 iterations, and the relative default tolerance. `rebuildMesh` preserves
    the stored pins and saved pose, and the source-hash/rig metadata checks are
    unchanged.
 3. `@big-rig/view` mounts the sanitized SVG once. Its shared DOMPurify profile is

@@ -1,7 +1,11 @@
 /**
  * Deterministic 2D as-rigid-as-possible (ARAP) solver.
  *
- * The solver starts from the immutable rest mesh on every call. Each local step
+ * The solver starts from the immutable rest mesh on every call unless the
+ * caller supplies a warm start (`SolveInput.previous` or `ArapStepOptions`
+ * `previous`); a solve is deterministic for a given rest mesh, pin set,
+ * options, and starting pose, and an omitted warm start keeps the original
+ * cold-from-rest behaviour. Each local step
  * finds the optimal proper 2D rotation per triangle from the rest and current
  * edge vectors. The global step solves a sparse uniform-weight graph Laplacian
  * for the free vertices:
@@ -15,18 +19,25 @@
  *     pulled toward its target but is not forced onto it.
  *   - `strength === 0` contributes no constraint.
  *
- * Edge weights are uniform (`1` per unique mesh edge). The global system is
- * solved with the fixed-tolerance conjugate-gradient helper in `sparse.ts`.
+ * Edge weights are uniform (`1` per unique mesh edge). The reduced matrix is
+ * constant for a prepared system, so `prepareArap` factors it once with a
+ * deterministic banded Cholesky factorization and validates that factor with one
+ * probe solve/residual. The direct solve is the only linear solver: there is no
+ * iterative fallback. If the factor would exceed the documented band-memory
+ * budget or is not positive definite, `prepareArap` throws `SolveError`
+ * (`linear-system-too-large` / `linear-system-not-positive-definite`) with an
+ * actionable message.
  * Local/global iterations stop early when the maximum free-vertex coordinate
  * change is within the effective positional tolerance; otherwise they stop at
- * `options.maxIterations` and report `converged: false`. The effective tolerance
- * is `options.tolerance` for a global solve, but an active influence region that
- * actually freezes vertices also applies a scale-aware floor of
- * `1e-4 × rest-mesh bbox diagonal`: a frozen boundary makes the local/global
- * iteration converge slowly, and this floor is the deliberate practical bound
- * for the regional solve (~0.009 units on the review fixture). It keeps normal
- * drags converged without changing the global (region-inactive) contract. A
- * huge radius that leaves no frozen vertices keeps `options.tolerance` exactly.
+ * the iteration budget (the per-call `SolveInput.maxIterations` override, else
+ * `options.maxIterations`) and report `converged: false`. The effective
+ * tolerance is always scale-relative: `options.tolerance × rest-mesh bbox
+ * diagonal`. The iteration shrinks the maximum coordinate change by roughly
+ * 5–7% per pass, so an absolute tolerance is unreachable in a frame; a relative
+ * tolerance keeps the convergence target meaningful across mesh scales and
+ * influence modes, and makes `converged: true` an honest statement that the
+ * configured target was reached. The default budget is chosen so the in-repo
+ * reference poses do reach it (see `DEFAULT_SOLVER_OPTIONS`).
  *
  * Triangles whose deformed signed area collapses below `ARAP_AREA_EPSILON` or
  * changes sign are reported by index and returned with the computed positions,
@@ -41,7 +52,7 @@ import { triangleSignedArea, type Triangle } from '../mesh/quality.js';
 import type { Pin, SolverOptions } from '../rig/types.js';
 import { DEFAULT_SOLVER_OPTIONS, resolveSolverOptions } from '../rig/types.js';
 import type { Warning } from '../types.js';
-import { assertFiniteSolveResult } from './errors.js';
+import { assertFiniteSolveResult, SolveError } from './errors.js';
 import {
   influenceBandInnerRadius,
   isPosedPin,
@@ -50,7 +61,10 @@ import {
 import {
   buildSparseMatrix,
   buildUniformEdgeList,
-  conjugateGradient,
+  factorizeSparseCholesky,
+  multiplySparseMatrix,
+  SPARSE_CHOLESKY_MAX_BAND_VALUES,
+  type SparseCholeskyFactorization,
   type SparseEntry,
   type SparseMatrix,
   type UniformEdge,
@@ -63,23 +77,6 @@ import type { SolveInput, SolveResult, Solver } from './types.js';
  * only catches genuine collapse rather than ordinary thin-triangle scale.
  */
 export const ARAP_AREA_EPSILON = 1e-12;
-
-/**
- * Practical positional-convergence floor for a region-active ARAP solve, as a
- * fraction of the rest-mesh bounding-box diagonal.
- *
- * With a frozen region boundary the local/global iteration approaches its fixed
- * point more slowly than a global solve (measured ~193–260 iterations to reach
- * an absolute `1e-6` even for a 0.5–3 unit drag). At 10 iterations the pose is
- * visually settled but the strict absolute tolerance is unreachable, so the
- * editor would warn on every drag. `1e-4 × diagonal` is scale-aware and is
- * ~0.0095 units on the review fixture: a deliberate practical tolerance, not a
- * claim of absolute convergence. It only applies when the influence region is
- * active **and actually freezes vertices** (`frozenVertexCount > 0`); global
- * solves, including an effectively-global huge radius, keep the caller's
- * `options.tolerance` unchanged.
- */
-export const REGION_POSITION_TOLERANCE_BBOX_FRACTION = 1e-4;
 
 /** Stable identifier for the single ARAP solver. */
 export const ARAP_SOLVER_NAME = 'arap';
@@ -140,6 +137,12 @@ export interface ArapPrepared {
   readonly freeVertices: readonly number[];
   /** Reduced system, built once. */
   readonly matrix: SparseMatrix;
+  /**
+   * Cholesky factor of {@link ArapPrepared.matrix}, built once. Each
+   * local/global iteration is an exact back-substitution; preparation throws
+   * `SolveError` if the factor cannot be built.
+   */
+  readonly linearSolve: SparseCholeskyFactorization;
   /** Deterministic pin-set fingerprint (no pin positions, but posed-ness included). */
   readonly pinSetKey: string;
   /**
@@ -155,8 +158,6 @@ export interface ArapPrepared {
 export interface ArapStepOptions {
   /** Previous solved positions (x,y per vertex). Omit to start from rest. */
   previous?: Float64Array;
-  /** Relative CG tolerance for this step. Defaults to the existing solver tolerance. */
-  cgTolerance?: number;
 }
 
 interface TriangleRotation {
@@ -251,6 +252,17 @@ function regionFingerprint(
     );
   });
   return `influence:${influence}|radius:${radius}|owners:${parts.join(';')}`;
+}
+
+function validateWarmStart(previous: Float64Array, vertexCount: number): void {
+  if (previous.length !== vertexCount * 2) {
+    throw new RangeError('ARAP warm-start positions must match the rest mesh vertex count.');
+  }
+  for (let index = 0; index < previous.length; index += 1) {
+    if (!Number.isFinite(previous[index])) {
+      throw new RangeError('ARAP warm-start positions must be finite.');
+    }
+  }
 }
 
 function buildConstraints(vertexCount: number, pins: readonly Pin[]): Constraints {
@@ -694,17 +706,91 @@ function assembleRightHandSide(
 
 }
 
-function extractFreeInitial(
-  positions: Float64Array,
-  freeVertices: readonly number[],
-): Float64Array {
-  const initial = new Float64Array(freeVertices.length * 2);
-  for (let free = 0; free < freeVertices.length; free += 1) {
-    const vertex = freeVertices[free]!;
-    initial[free * 2] = positions[vertex * 2]!;
-    initial[free * 2 + 1] = positions[vertex * 2 + 1]!;
+/**
+ * True when every active constraint targets the rest position, so the rest pose
+ * itself is the solution. The direct solve is mathematically exact but can
+ * introduce round-off from a non-zero residual around a rest equilibrium;
+ * preserving the exact rest pose here keeps the session's bit-for-bit identity
+ * fast path (reset, no posed pins) intact.
+ *
+ * Soft targets are accumulated (`sum(strength * target)`), so several soft pins
+ * sharing one vertex do not necessarily round-trip through `strength * rest`
+ * exactly (e.g. 0.1 + 0.7 versus 0.8). Compare with a relative epsilon instead
+ * of `!==`; the caller then snaps the solution to exact rest values.
+ */
+function isRestEquilibrium(
+  vertices: readonly Vec2[],
+  constraints: Constraints,
+): boolean {
+  const REST_EPSILON = 1e-12;
+  for (let vertex = 0; vertex < vertices.length; vertex += 1) {
+    const rest = vertices[vertex]!;
+    if (constraints.isHard[vertex] === 1) {
+      if (
+        constraints.hardTarget[vertex * 2] !== rest.x ||
+        constraints.hardTarget[vertex * 2 + 1] !== rest.y
+      ) {
+        return false;
+      }
+    }
+
+    const strength = constraints.softStrength[vertex]!;
+    if (strength <= 0) continue;
+    const targetX = constraints.softTarget[vertex * 2]!;
+    const targetY = constraints.softTarget[vertex * 2 + 1]!;
+    const expectedX = strength * rest.x;
+    const expectedY = strength * rest.y;
+    const scaleX = Math.max(1, Math.abs(targetX), Math.abs(expectedX));
+    const scaleY = Math.max(1, Math.abs(targetY), Math.abs(expectedY));
+    if (
+      Math.abs(targetX - expectedX) > REST_EPSILON * scaleX ||
+      Math.abs(targetY - expectedY) > REST_EPSILON * scaleY
+    ) {
+      return false;
+    }
   }
-  return initial;
+  return true;
+}
+
+/**
+ * Relative residual ceiling for the one-time factor probe. A correct factor
+ * reduces a deterministic probe vector to `A x ≈ b` well below this; a mapping
+ * bug in the band copy would fail it instead of silently claiming convergence.
+ * The probe is the only check keeping the direct solve honest, so a failure is
+ * a hard `SolveError` rather than a warning.
+ */
+const SPARSE_CHOLESKY_PROBE_TOLERANCE = 1e-8;
+
+/** Validate a factor once with one solve and one sparse residual. */
+function validateFactorization(
+  matrix: SparseMatrix,
+  factor: SparseCholeskyFactorization,
+): boolean {
+  const size = matrix.size;
+  if (size === 0) return true;
+
+  const probe = new Float64Array(size);
+  let probeSquared = 0;
+  for (let index = 0; index < size; index += 1) {
+    // Deterministic, non-zero, and not aligned with a constant vector.
+    const value = ((index * 37) % 101) / 101 + 0.1;
+    probe[index] = value;
+    probeSquared += value * value;
+  }
+
+  const solution = factor.solve(probe);
+  const product = multiplySparseMatrix(matrix, solution);
+  let residualSquared = 0;
+  for (let index = 0; index < size; index += 1) {
+    const difference = product[index]! - probe[index]!;
+    residualSquared += difference * difference;
+  }
+  const relativeResidual =
+    Math.sqrt(residualSquared) / Math.max(1, Math.sqrt(probeSquared));
+  return (
+    Number.isFinite(relativeResidual) &&
+    relativeResidual <= SPARSE_CHOLESKY_PROBE_TOLERANCE
+  );
 }
 
 function detectInvertedTriangles(
@@ -754,9 +840,10 @@ function detectInvertedTriangles(
  * Build the per-mesh, per-pin-set ARAP system once.
  *
  * The returned object holds the unique edge list, degrees, reduced Laplacian,
- * free-index mapping, and frozen-component targets; it contains no pin
- * positions. Hard and soft pin targets are rebuilt per {@link stepArap} call so
- * a position-only pin move can reuse the system. Rebuild when the pin set
+ * the precomputed (and probe-validated) Cholesky factorization, free-index
+ * mapping, and frozen-component targets; it contains no pin positions. Hard and
+ * soft pin targets are rebuilt per {@link stepArap} call so a position-only pin
+ * move can reuse the system. Rebuild when the pin set
  * (`meshVertex`, `fixed`, `strength`), posed-ness, or the resolved influence
  * region (radius and posed-pin rest identity) changes, because the reduced
  * matrix already includes the soft-constraint diagonal and the frozen/band
@@ -766,7 +853,16 @@ function detectInvertedTriangles(
  * `prepareArap` consumes `options.influence` and `options.influenceRadius` to
  * resolve the region and band (`'layer'` produces an inactive region and no
  * band, i.e. the pre-region global solve); iteration/tolerance settings are read
- * by `stepArap`/`solveArap`.
+ * by `stepArap`/`solveArap`. Factorization makes prepare slower one-time work
+ * (measured ~0.7 ms on the 363-vertex review fixture, a 714×714 reduced matrix)
+ * in exchange for a much cheaper exact solve on every local/global iteration.
+ *
+ * Throws `SolveError` when the reduced system cannot be factored: `code:
+ * 'linear-system-too-large'` if the banded factor would exceed
+ * {@link SPARSE_CHOLESKY_MAX_BAND_VALUES}, or `code:
+ * 'linear-system-not-positive-definite'` if the factor has a bad pivot or fails
+ * its residual probe. The messages are actionable (rebuild coarser / check the
+ * mesh) because there is no iterative fallback.
  */
 export function prepareArap(
   restMesh: MeshData,
@@ -800,6 +896,47 @@ export function prepareArap(
     constraints.softStrength,
     degrees,
   );
+  // The reduced matrix is constant for a prepared system, so factor it once
+  // here and use back-substitution per local/global iteration. This makes
+  // `prepareArap` slower (measured ~0.7 ms on the 363-vertex review fixture) while
+  // removing the iterative solve from every iteration.
+  const factorization = factorizeSparseCholesky(matrix);
+  if (!factorization.ok) {
+    if (factorization.reason === 'band-budget-exceeded') {
+      throw new SolveError(
+        `The ARAP rest mesh needs a ${matrix.size}-unknown linear system whose banded factor would exceed the solver's memory budget (${SPARSE_CHOLESKY_MAX_BAND_VALUES} values). Rebuild the mesh at a coarser Target edge length, or lower the mesh density, so the solver can factor it.`,
+        {
+          code: 'linear-system-too-large',
+          solver: ARAP_SOLVER_NAME,
+          vertexCount,
+          systemSize: matrix.size,
+        },
+      );
+    }
+    throw new SolveError(
+      `The ARAP linear system for this rest mesh is not positive definite, so the pose was rejected. Check the mesh for degenerate or collapsed triangles, or rebuild it at a coarser Target edge length.`,
+      {
+        code: 'linear-system-not-positive-definite',
+        solver: ARAP_SOLVER_NAME,
+        vertexCount,
+        systemSize: matrix.size,
+      },
+    );
+  }
+
+  const factor = factorization.factor;
+  if (!validateFactorization(matrix, factor)) {
+    throw new SolveError(
+      `The ARAP linear-system factor failed its residual probe, so the direct solve is not trustworthy and the pose was rejected. Check the rest mesh for degenerate triangles, or rebuild it at a coarser Target edge length.`,
+      {
+        code: 'linear-system-not-positive-definite',
+        solver: ARAP_SOLVER_NAME,
+        vertexCount,
+        systemSize: matrix.size,
+      },
+    );
+  }
+  const linearSolve = factor;
 
   const frozenTarget = new Float64Array(vertexCount * 2);
   for (let vertex = 0; vertex < vertexCount; vertex += 1) {
@@ -818,6 +955,7 @@ export function prepareArap(
     freeIndex,
     freeVertices,
     matrix,
+    linearSolve,
     pinSetKey: pinSetFingerprint(pins),
     regionKey: regionFingerprint(restMesh, pins, options),
     region,
@@ -834,28 +972,21 @@ function restMeshDiagonal(restMesh: MeshData): number {
 /**
  * Effective positional convergence tolerance for one solve.
  *
- * A region-active solve that freezes vertices uses
- * `max(options.tolerance, 1e-4 × bbox diagonal)` so the practical floor is
- * scale-aware; a global solve (including a huge radius with no frozen vertices)
- * keeps the requested absolute tolerance exactly.
+ * The configured tolerance is relative to the rest-mesh bounding-box diagonal,
+ * so the same option value means the same fraction of the artwork regardless of
+ * mesh scale or influence mode. This is the only convergence criterion: there
+ * is no absolute floor, and an influence-mode change cannot silently loosen or
+ * tighten it.
  */
 function effectivePositionTolerance(
   prepared: ArapPrepared,
   requestedTolerance: number,
 ): number {
-  if (!prepared.region.active || prepared.region.frozenVertexCount === 0) {
-    return requestedTolerance;
-  }
-  return Math.max(
-    requestedTolerance,
-    REGION_POSITION_TOLERANCE_BBOX_FRACTION * restMeshDiagonal(prepared.restMesh),
-  );
+  return requestedTolerance * restMeshDiagonal(prepared.restMesh);
 }
 
 interface ArapStepOutcome {
   readonly result: SolveResult;
-  readonly linearConverged: boolean;
-  readonly linearResidual: number;
   readonly nonFinite: boolean;
   readonly positionalConverged: boolean;
 }
@@ -864,8 +995,8 @@ interface ArapStepOutcome {
  * One local/global iteration against a prepared system.
  *
  * This is the shared primitive behind both {@link stepArap} and
- * {@link solveArap}. It also returns the CG diagnostics that `solveArap` needs
- * to aggregate its warnings across iterations.
+ * {@link solveArap}. The global step is an exact back-substitution of the
+ * prepared Cholesky factor; there is no iterative fallback.
  */
 function runArapStep(
   prepared: ArapPrepared,
@@ -917,9 +1048,7 @@ function runArapStep(
 
   const positions = new Float64Array(vertexCount * 2);
   if (step?.previous !== undefined) {
-    if (step.previous.length !== positions.length) {
-      throw new RangeError('ARAP warm-start positions must match the rest mesh vertex count.');
-    }
+    validateWarmStart(step.previous, vertexCount);
     positions.set(step.previous);
   } else {
     for (let vertex = 0; vertex < vertexCount; vertex += 1) {
@@ -933,8 +1062,6 @@ function runArapStep(
   const freeCount = freeVertices.length;
   let maxChange = 0;
   let nonFinite = false;
-  let linearConverged = true;
-  let lastLinearResidual = 0;
 
   if (freeCount > 0) {
     const rotations = computeTriangleRotations(vertices, triangles, positions);
@@ -951,18 +1078,25 @@ function runArapStep(
       rightHandSide,
     );
 
-    const initial = extractFreeInitial(positions, freeVertices);
-    const linear = conjugateGradient(prepared.matrix, rightHandSide, {
-      initial,
-      tolerance: step?.cgTolerance,
-    });
-    linearConverged = linear.converged;
-    lastLinearResidual = linear.relativeResidual;
+    let linearX: Float64Array;
+    if (isRestEquilibrium(vertices, constraints)) {
+      // Exact rest pose, including the session's bit-for-bit identity path.
+      linearX = new Float64Array(freeCount * 2);
+      for (let free = 0; free < freeCount; free += 1) {
+        const rest = vertices[freeVertices[free]!]!;
+        linearX[free * 2] = rest.x;
+        linearX[free * 2 + 1] = rest.y;
+      }
+    } else {
+      // Exact direct solve; no initial guess is needed and the residual is zero
+      // by construction (up to floating-point round-off).
+      linearX = prepared.linearSolve.solve(rightHandSide);
+    }
 
     for (let free = 0; free < freeCount; free += 1) {
       const vertex = freeVertices[free]!;
-      const nextX = linear.x[free * 2]!;
-      const nextY = linear.x[free * 2 + 1]!;
+      const nextX = linearX[free * 2]!;
+      const nextY = linearX[free * 2 + 1]!;
       const changeX = Math.abs(nextX - positions[vertex * 2]!);
       const changeY = Math.abs(nextY - positions[vertex * 2 + 1]!);
       if (changeX > maxChange) maxChange = changeX;
@@ -989,18 +1123,9 @@ function runArapStep(
   const positionTolerance = effectivePositionTolerance(prepared, resolved.tolerance);
   const positionalConverged =
     freeCount === 0 ? true : !nonFinite && maxChange <= positionTolerance;
-  const converged = positionalConverged && linearConverged;
+  const converged = positionalConverged;
   const invertedTriangles = detectInvertedTriangles(vertices, triangles, positions);
   const warnings: Warning[] = [...constraints.warnings];
-
-  if (!linearConverged) {
-    warnings.push(
-      warning(
-        'arap-linear-solve',
-        `The sparse Laplacian solve did not reach its fixed tolerance (last relative residual ${lastLinearResidual.toExponential(3)}).`,
-      ),
-    );
-  }
 
   if (invertedTriangles.length > 0) {
     const preview = invertedTriangles.slice(0, 10).join(', ');
@@ -1015,8 +1140,6 @@ function runArapStep(
 
   return {
     result: { positions, iterations: 1, converged, invertedTriangles, warnings },
-    linearConverged,
-    linearResidual: lastLinearResidual,
     nonFinite,
     positionalConverged,
   };
@@ -1046,21 +1169,72 @@ export function stepArap(
 }
 
 /**
+ * Combine the results of a chain of {@link stepArap} calls into one result.
+ *
+ * {@link stepArap} deliberately reports `iterations: 1` for each single step.
+ * A caller that runs a fixed multi-step continuation against one prepared
+ * system (the session's bounded commit) needs one honest result for the whole
+ * chain: the total number of steps performed, and the final step's positions,
+ * convergence, inversions, and warnings. Aggregating here keeps `stepArap`
+ * consumers from re-deriving that shape differently.
+ *
+ * Throws `RangeError` when no step was supplied, because there is no pose to
+ * report.
+ */
+export function combineArapSteps(steps: readonly SolveResult[]): SolveResult {
+  const final = steps[steps.length - 1];
+  if (final === undefined) {
+    throw new RangeError('At least one ARAP step is required to combine a result.');
+  }
+  return {
+    positions: final.positions,
+    iterations: steps.length,
+    converged: final.converged,
+    invertedTriangles: final.invertedTriangles,
+    warnings: final.warnings,
+  };
+}
+
+/**
  * Solve a 2D ARAP pose from an immutable rest mesh and the current pins.
  *
- * This is the commit/export entry point: it prepares the system once and then
- * runs one local/global iteration per step (warm-starting from the previous
- * result) until convergence or `options.maxIterations`. It throws `RangeError`
- * for malformed topology or non-finite rest/pin coordinates, and `SolveError`
- * (`code: 'non-finite-solve'`) when the solved positions are non-finite; other
- * geometric failures after the solve (inverted triangles, non-convergence, a
- * linear-solve residual) are still reported through `warnings`,
- * `invertedTriangles`, and `converged` instead of throwing.
+ * This is the full-solve entry point: it prepares the system once and then runs
+ * one local/global iteration per step (warm-starting from the previous result)
+ * until convergence or the iteration budget. The budget is `input.maxIterations`
+ * when supplied, otherwise `options.maxIterations`. `SolveResult.iterations`
+ * reports the number of steps actually performed: a budget of `N` performs
+ * `min(N, steps-until-convergence)` steps, including a single step when the
+ * supplied warm start is already within the position tolerance.
+ *
+ * The solve is deterministic for a given rest mesh, pin set, options, and
+ * starting pose. When `input.previous` is supplied the first local/global
+ * iteration starts from that pose and the loop chains warm starts from there;
+ * otherwise it starts from the rest mesh exactly as before, so a fresh
+ * full-convergence solve remains cold-from-rest and unchanged. The caller is
+ * responsible for only supplying a previous pose that belongs to the same rest
+ * mesh and pin set (the session clears its warm start on any such change).
+ *
+ * A caller may deliberately run a bounded continuation by supplying a small
+ * `maxIterations` and `converge: false`. That still reports the honest
+ * `iterations`/`converged` values but suppresses the `arap-not-converged`
+ * warning, because the local/global iteration is known not to reach the
+ * configured tolerance in two passes. A full-convergence attempt (the default,
+ * or `converge: true`) keeps the warning when it misses.
+ *
+ * It throws `RangeError` for malformed topology, non-finite rest/pin
+ * coordinates, or a warm start with the wrong length or a non-finite value, and
+ * `SolveError` (`code: 'non-finite-solve'`) when the solved positions are
+ * non-finite, and from {@link prepareArap} (`linear-system-too-large` /
+ * `linear-system-not-positive-definite`) when the direct linear system cannot
+ * be factored; other geometric failures after the solve (inverted triangles,
+ * non-convergence) are still reported through `warnings`, `invertedTriangles`,
+ * and `converged` instead of throwing.
  */
 export function solveArap(input: SolveInput): SolveResult {
   const restMesh = input.restMesh;
   validateRestMesh(restMesh);
   const vertexCount = restMesh.vertices.length;
+  if (input.previous !== undefined) validateWarmStart(input.previous, vertexCount);
   const constraints = buildConstraints(vertexCount, input.pins);
 
   if (vertexCount === 0 || restMesh.triangles.length === 0) {
@@ -1083,17 +1257,23 @@ export function solveArap(input: SolveInput): SolveResult {
   const resolved = resolveSolverOptions(input.options);
 
   if (prepared.freeVertices.length === 0) {
-    const outcome = runArapStep(prepared, input.pins, resolved);
+    const outcome = runArapStep(
+      prepared,
+      input.pins,
+      resolved,
+      input.previous === undefined ? undefined : { previous: input.previous },
+    );
     return { ...outcome.result, iterations: 0 };
   }
 
-  const maxIterations = resolved.maxIterations;
+  const maxIterations = input.maxIterations ?? resolved.maxIterations;
+  if (!Number.isInteger(maxIterations) || maxIterations < 1) {
+    throw new RangeError('Solve maxIterations must be a positive integer.');
+  }
   const positionTolerance = effectivePositionTolerance(prepared, resolved.tolerance);
-  let previous: Float64Array | undefined;
+  let previous: Float64Array | undefined = input.previous;
   let positions: Float64Array = new Float64Array(vertexCount * 2);
   let iterations = 0;
-  let linearConverged = true;
-  let lastLinearResidual = 0;
   let positionalConverged = false;
   let nonFinite = false;
   const constraintsWarnings = constraints.warnings;
@@ -1109,8 +1289,6 @@ export function solveArap(input: SolveInput): SolveResult {
 
     positions = outcome.result.positions;
     iterations = iteration;
-    linearConverged = linearConverged && outcome.linearConverged;
-    lastLinearResidual = outcome.linearResidual;
     nonFinite = outcome.nonFinite;
     positionalConverged = outcome.positionalConverged;
     invertedTriangles = outcome.result.invertedTriangles;
@@ -1124,17 +1302,8 @@ export function solveArap(input: SolveInput): SolveResult {
   // pose — but it keeps the exported `solveArap` contract local and explicit.
   assertFiniteSolveResult(positions, 'arap');
 
-  const converged = positionalConverged && linearConverged;
+  const converged = positionalConverged;
   const warnings: Warning[] = [...constraintsWarnings];
-
-  if (!linearConverged) {
-    warnings.push(
-      warning(
-        'arap-linear-solve',
-        `The sparse Laplacian solve did not reach its fixed tolerance (last relative residual ${lastLinearResidual.toExponential(3)}).`,
-      ),
-    );
-  }
 
   if (invertedTriangles.length > 0) {
     const preview = invertedTriangles.slice(0, 10).join(', ');
@@ -1147,11 +1316,14 @@ export function solveArap(input: SolveInput): SolveResult {
     );
   }
 
-  if (!converged && invertedTriangles.length === 0) {
+  // A bounded continuation (e.g. pointer-up after a drag) deliberately uses a
+  // small budget and must not spam the editor with a not-converged warning. A
+  // full-convergence attempt still warns when it misses the tolerance.
+  if (!converged && invertedTriangles.length === 0 && input.converge !== false) {
     warnings.push(
       warning(
         'arap-not-converged',
-        `ARAP reached the ${maxIterations}-iteration cap without meeting the effective ${positionTolerance.toExponential(3)} position tolerance (requested ${resolved.tolerance.toExponential(3)}).`,
+        `ARAP reached the ${maxIterations}-iteration cap without meeting the effective ${positionTolerance.toExponential(3)} position tolerance (relative tolerance ${resolved.tolerance.toExponential(3)}).`,
       ),
     );
   }
