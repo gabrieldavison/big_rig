@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 import { openDetails } from '../test/editorHelpers';
 
 test('editor shell renders the scaffold', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/?bridge=off');
 
   await expect(page).toHaveTitle('big_rig');
   await expect(page.getByTestId('app-title')).toHaveText('big_rig');

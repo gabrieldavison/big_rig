@@ -6,7 +6,7 @@ review artifacts plus the feature-003/004 measurements. Numbers are environment-
 than performance guarantees; the feature-003 figures were measured on an Apple M1 Pro running
 macOS (Darwin 27.0.0) with Node 24.18.0, npm 11.16.0, and Chromium from Playwright 1.64.1.
 
-Related documents: [README](../README.md) · [Rig format](rig-format.md) ·
+Related documents: [README](../README.md) · [Project format](rig-format.md) ·
 [UI guidelines](ui-guidelines.md) · [Fixture guide](../fixtures/README.md) ·
 [Simple animation](../apps/simple-animation/README.md).
 
@@ -32,15 +32,62 @@ SVG text
   → structure-preserving SVG export
 ```
 
-The editor adds a browser-side DOMPurify pass before mounting the sanitized source; the core
-pipeline itself is framework-independent and deterministic. A rig stores the resulting mesh,
-pins, solver settings, and optionally the canonical source so a later load reuses the stored
-mesh verbatim instead of regenerating it.
+The editor adds a browser-side DOMPurify pass before mounting each layer's sanitized source; the
+core pipeline itself is framework-independent and deterministic. A v3 project stores the artboard,
+the ordered layers, each layer's canonical embedded source, mesh, pins, solver settings, groups,
+and poses so a later load reuses every stored mesh verbatim instead of regenerating it.
+
+## Projects and layers
+
+A `RigProject` is one artboard plus an ordered list of independent `RigSession`s. Layer order is
+bottom→top and is both the render order and the export order. Each layer owns its own source,
+mesh, pins, groups, poses, and solver options; there is no shared/cross-layer mesh and no scene
+solve. Placement (`x`, `y`, uniform `scale`) lives outside the sessions: pins, mesh vertices, and
+exported paths remain in layer-local source-SVG units, and the editor/export apply the placement
+transform in the DOM/XML layer only. This preserves the engine's one-coordinate-space-per-artwork
+invariant.
+
+New layers are contain-fitted into the artboard with
+`s = min(1, min(aw/vw, ah/vh))`, centered, accounting for a non-zero source viewBox origin:
+`x = ax + (aw - vw*s)/2 - vx*s`, `y = ay + (ah - vh*s)/2 - vy*s`. The first layer uses
+`{x:0,y:0,scale:1}`, so the artboard equals its working viewBox. Editing scale later does not
+re-center the layer. The artboard is a project property and is not recomputed when layers change.
+
+## Project export mapping
+
+`exportProjectSVG` writes one root `<svg>` with the artboard viewBox and one
+`<g data-layer-id data-layer-name transform="translate(x y) scale(s)">` per visible layer. Inside
+each group is the layer's single-layer `exportSvg` result as a nested
+`<svg x="vx" y="vy" width="vw" height="vh" viewBox="vx vy vw vh" overflow="visible">`. The nested
+viewBox comes from the exported layer root, so a pose-driven viewBox expansion moves with it and
+layer-local coordinates map 1:1 into artboard space. Hidden layers are omitted by default. The
+editor preview uses the same placement-group plus nested-SVG nesting, which is why export is
+WYSIWYG.
+
+## Remote control
+
+The editor talks to a local bridge over HTTP and SSE. The bridge process owns the queue and ack
+correlation; the editor owns command semantics. `POST /commands` carries a batch with an optional
+`wait` and `converge` flag; the bridge assigns a monotonic `seq`, forwards one `commands` SSE frame
+to every connected editor, and allows at most one in-flight batch. The editor executes the commands,
+solves/paints the affected layers, then `POST /ack` with `{seq, ok, results, state}`. `wait:true`
+holds the HTTP response until that ack; `wait:false` returns `202` immediately but the batch still
+runs. Timeouts return `504`, disconnects fail in-flight `wait:true` requests with `503`, and later
+batches remain FIFO.
+
+Remote commands are motion-only: `translate` moves by a delta from current positions, `setOffset`
+uses `rest + offset` (idempotent), `reset` returns a layer to rest, and `selectLayer` changes the
+batch target. Fixed pins are skipped; unknown layer/pin/group names are reported in per-command
+results without aborting other commands. Each affected layer receives one `setPins`/`resetPose`
+and one solve, and all affected layers are committed in a single editor state update. The default
+is one warm-started interactive ARAP step per batch; `converge:true` requests the full convergence
+solve. Remote edits never create history and never set the project dirty flag.
 
 ## Coordinate and transform conventions
 
-- **All persisted coordinates are source-SVG viewBox user units, `y` down.** Screen pixels,
-  zoom, pan, selection, and other editor state are never serialized into rigs or geometry.
+- **All persisted layer coordinates are source-SVG viewBox user units, `y` down.** Screen pixels,
+  zoom, pan, selection, hidden-UI state, and other editor state are never serialized into a
+  project or geometry; placement is stored separately per layer.
 - **Path-local → root user space.** Each parsed path record carries a `ctm` that accumulates
   element and ancestor `transform` attributes plus nested `<svg>` viewBox mapping. It maps the
   raw `d` coordinates to root viewBox user space. A root viewBox→viewport transform and a root
@@ -49,13 +96,13 @@ mesh verbatim instead of regenerating it.
   space. Reconstruction maps each segment to root space, transforms it, error-checks it, then
   inverse-maps the result into the path's local space so the element's own transform and
   subpath structure remain intact.
-- **Mesh and pins share the root space.** A pin is inserted into the rest mesh at the
-  inverse-mapped click position; a pin added while posed inverse-maps through the deformation
-  field so the visible pose does not jump.
+- **Mesh and pins share the layer-local root space.** A pin is inserted into that layer's rest
+  mesh at the inverse-mapped click position; a pin added while posed inverse-maps through the
+  deformation field so the visible pose does not jump.
 - **Missing viewBox.** If the root has no usable viewBox, the editor derives a working space
   from numeric width/height, or else from filled path bounds plus 1% padding. The canonical
   source is not rewritten; the derived choice is recorded and warned about, and the working
-  viewBox is what a saved rig records.
+  viewBox is what a saved layer records.
 - **Affine composition.** Transform functions compose left-to-right as
   `result = result * next`, so the rightmost function applies to a point first; this matches
   Chromium's `getCTM()` behavior as verified during implementation.
@@ -156,7 +203,7 @@ targetEdgeLength  = max(3.0 outer | 1.0 ink, shortSide / 60)      round to 3 dec
   warning reports when the budget is still exceeded after three retries. The solver error
   `linear-system-too-large` remains authoritative: the guard is a conservative gross net, not a
   feasibility proof.
-- Calibration is **import-only**. `rebuildMesh`, loaded rigs, and prebuilt meshes pass concrete
+- Calibration is **import-only**. `rebuildMesh`, loaded projects, and prebuilt meshes pass concrete
   options and never re-derive or re-guard. Changing Raster after import does not re-derive
   dilation/simplify; the import-time concrete values persist. The existing Cage switch still
   resets Target edge to the new mode's floor (`outer` 3.0 / `ink` 1.0).
@@ -479,7 +526,7 @@ reconstruction, so they agree.
 
 ## Export structure preservation
 
-`exportSvg` deep-clones the sanitized document, deforms rendered `<path>` records through the
+`exportSvg` deep-clones one layer's sanitized document, deforms rendered `<path>` records through the
 reconstruction above, inverse-maps with each record's CTM, and sets only `d`. It preserves:
 
 - element order, groups, transforms, and nested `<svg>` (these are transformed SVG `<g>`
@@ -504,7 +551,12 @@ source-vs-identity-export raster diff was **0 / 336,000 pixels**.
 
 ## Render layer (view)
 
-`@big-rig/view` is the browser-side layer between `@big-rig/core` and a host. It exists because
+`@big-rig/view` is the browser-side layer between `@big-rig/core` and a host. It stays
+single-session: a multi-layer host mounts one view per layer inside that layer's placement
+`<g>` and sets the mounted root's `x`/`y`/`width`/`height` from the layer viewBox so local
+coordinates map 1:1. The editor and `apps/simple-animation` are the reference hosts.
+
+It exists because
 the same glue — sanitize, parse, mount, pair path records with mounted `<path>` elements, apply
 a pose, write `d` — had been implemented three times with three DOMPurify profiles and three
 different answers to “which paths are artwork” (investigation §3.1–3.2). Core stays DOM-free; the
@@ -646,7 +698,12 @@ solver settings, field, and export round-trip exactly.
   after a load starts from load-time warnings plus a post-load solve.
 - **Bundle size.** Core + Zod + DOMPurify produce a Vite >500 kB chunk warning; no
   code-splitting optimization is included.
-- **No animation.** This is a static pose editor. Named poses are schema-only in v1.
+- **No animation timeline.** This is a static pose editor. Named poses are schema-only. The local
+  bridge is the external animation interface; the core has no timeline or playback API.
+- **Structural layer operations are not undoable.** Import, rename, visibility, placement,
+  reorder, and delete clear history; pin, mesh, and solver edits are per-layer undoable.
+- **No older-format migration or companion files.** v1/v2 projects are rejected with an
+  actionable version error, and every v3 source is embedded.
 
 ## Future improvements (unapproved possibilities)
 

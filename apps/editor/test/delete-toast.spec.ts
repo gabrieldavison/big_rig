@@ -23,7 +23,7 @@ async function posedArtworkPoint(page: Page): Promise<{ x: number; y: number } |
     const pin = document.querySelector('[data-testid="pin-pin-1"]');
     const pinBox = pin?.getBoundingClientRect() ?? null;
     const paths = Array.from(
-      document.querySelectorAll('[data-testid="artwork-root"] path'),
+      document.querySelectorAll('[data-testid^="artwork-root-"][data-active="true"] path'),
     ) as SVGPathElement[];
 
     const candidates: { x: number; y: number }[] = [];

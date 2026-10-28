@@ -15,6 +15,7 @@ import {
   PIN_POINT_EPSILON,
   PinInsertionError,
   resolveSolverOptions,
+  serializeProject,
   triangleSignedArea,
   validateMesh,
   type MeshData,
@@ -22,6 +23,7 @@ import {
   type Pin,
   type Vec2,
 } from '../../src/index';
+import { singleLayerProject } from '../rig/helpers.js';
 
 function readFixture(): string {
   return readFileSync(
@@ -523,21 +525,22 @@ describe('snapshots', () => {
   });
 });
 
-describe('session rig serialization', () => {
-  it('delegates to the task-18 serializer', async () => {
+describe('session project serialization', () => {
+  it('serializes through the project serializer', async () => {
     const session = createSessionFromParsed(syntheticSvgSession().parsed, {
+      source: { fileName: 'synthetic.svg' },
       mesh: syntheticMesh(),
     });
 
-    const document = await session.serializeRig({
-      fileName: 'synthetic.svg',
-      createdAt: '2026-10-20T00:00:00.000Z',
-    });
+    const document = await serializeProject(
+      singleLayerProject(session, { fileName: 'synthetic.svg' }),
+      { createdAt: '2026-10-20T00:00:00.000Z' },
+    );
 
     expect(document.format).toBe('big-rig');
-    expect(document.version).toBe(2);
-    expect(document.source.fileName).toBe('synthetic.svg');
-    expect(document.source.embeddedSvg).toBeNull();
-    expect(document.mesh.triangles).toHaveLength(2);
+    expect(document.version).toBe(3);
+    expect(document.layers[0]!.source.fileName).toBe('synthetic.svg');
+    expect(document.layers[0]!.source.embeddedSvg.length).toBeGreaterThan(0);
+    expect(document.layers[0]!.mesh.triangles).toHaveLength(2);
   });
 });

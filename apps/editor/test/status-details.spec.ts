@@ -140,10 +140,12 @@ test('outside pointerdown closes Details and leaves the document unchanged', asy
 
 test('Details is safe without a document and reports zero warnings', async ({ page }) => {
   const consoleCapture = captureConsoleErrors(page);
-  await page.goto('/');
+  await page.goto('/?bridge=off');
 
   await expect(page.getByTestId('status-zoom')).toHaveText('—');
-  await expect(page.getByTestId('status-pins')).toHaveText('0');
+  await expect(page.getByTestId('status-pins')).toHaveText('—');
+  await expect(page.getByTestId('status-layers')).toHaveText('—');
+  await expect(page.getByTestId('status-active-layer')).toHaveText('—');
   await expect(page.getByTestId('status-solver-type')).toHaveText('—');
   await expectWarningsBadgeAbsent(page);
   await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'false');

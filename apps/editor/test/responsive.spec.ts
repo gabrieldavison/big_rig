@@ -98,7 +98,7 @@ test('1024×768 reflows the header, keeps commands and the 264px inspector, and 
 }) => {
   const consoleCapture = captureConsoleErrors(page);
   await page.setViewportSize({ width: 1024, height: 768 });
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, fixturePath('unsupported-content.svg'));
   await expectImported(page);
 
@@ -115,7 +115,6 @@ test('1024×768 reflows the header, keeps commands and the 264px inspector, and 
     'import-button',
     'load-rig',
     'save-rig',
-    'save-options-button',
     'export-svg',
   ]) {
     const control = page.getByTestId(testId);
@@ -220,13 +219,14 @@ test('long document names and warning text do not overflow and keep a full-value
 
   const longStem = 'extremely-long-artwork-name-'.repeat(8);
   const longName = `${longStem}gesture.svg`;
+  const projectName = `${longStem}gesture.rig.json`;
   const longId = `warning-target-${'x'.repeat(180)}`;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" viewBox="0 0 40 30">
   <path d="M5 5 H35 V25 H5 Z" fill="#000"/>
   <image id="${longId}" x="0" y="0" width="40" height="30" href="https://example.invalid/tracker.png"/>
 </svg>`;
 
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await page
     .getByTestId('file-input')
     .setInputFiles(filePayload(longName, 'image/svg+xml', svg));
@@ -234,8 +234,8 @@ test('long document names and warning text do not overflow and keep a full-value
   await expectNoDocumentHorizontalOverflow(page);
 
   const headerName = page.getByTestId('header-document-name');
-  await expect(headerName).toHaveText(longName);
-  await expect(headerName).toHaveAttribute('title', longName);
+  await expect(headerName).toHaveText(projectName);
+  await expect(headerName).toHaveAttribute('title', projectName);
 
   await showInspectorTab(page, 'document');
   const artworkName = page.getByTestId('artwork-file-name');

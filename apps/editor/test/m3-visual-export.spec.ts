@@ -147,7 +147,7 @@ test('editor preview geometry and downloaded export render identically in Chromi
   await addPinAndMove(page, 42, 24);
 
   const previewSvg = await page.evaluate(() => {
-    const root = document.querySelector('[data-testid="artwork-root"]');
+    const root = document.querySelector('[data-testid^="artwork-root-"][data-active="true"]');
     if (!(root instanceof SVGSVGElement)) throw new Error('Artwork root not mounted.');
     return new XMLSerializer().serializeToString(root);
   });
@@ -159,8 +159,13 @@ test('editor preview geometry and downloaded export render identically in Chromi
   expect(downloadPath).not.toBeNull();
   if (downloadPath === null) return;
   const exportedSvg = readFileSync(downloadPath, 'utf8');
+  const exportedLayerSvg = await page.evaluate((text) => {
+    const document = new DOMParser().parseFromString(text, 'image/svg+xml');
+    const nested = document.querySelector('svg > g > svg');
+    return nested === null ? text : new XMLSerializer().serializeToString(nested);
+  }, exportedSvg);
 
-  const comparison = await compareInBrowser(page, previewSvg, exportedSvg);
+  const comparison = await compareInBrowser(page, previewSvg, exportedLayerSvg);
   // eslint-disable-next-line no-console
   console.log(
     `[m3] browser preview vs export: ${comparison.changedPixels}/${comparison.totalPixels} pixels ` +

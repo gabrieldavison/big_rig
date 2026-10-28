@@ -1,10 +1,12 @@
 import {
+  createRigProject,
   createSessionFromParsed,
-  exportSvg as exportSvgDocument,
+  exportProjectSVG,
   GroupNotFoundError,
   InvalidNameError,
   NameConflictError,
-  RigSourceMismatchError,
+  loadProject as loadCoreProject,
+  serializeProject,
   type DeformationField,
   type MeshData,
   type MeshOptions,
@@ -12,6 +14,8 @@ import {
   type PathElementRecord,
   type Pin,
   type PinGroup,
+  type RigPlacement as Placement,
+  type RigProject,
   type RigSession,
   type SessionSnapshot,
   type SolverOptions,
@@ -20,20 +24,29 @@ import {
 } from '@big-rig/core';
 import { deformedPathData, PREVIEW_CURVE_TOLERANCE } from '@big-rig/view';
 
+import type {
+  BridgeStatus,
+  RemoteBatch,
+  RemoteBatchResult,
+  RemoteCommandResult,
+  RemoteState,
+} from '../bridge/protocol';
 import type { ViewBoxDecision } from '../import/viewBox';
-import { downloadRigText } from '../export/downloadRig';
+import { downloadProjectText } from '../export/downloadProject';
 import { downloadSvgText } from '../export/downloadSvg';
 import {
-  prepareRigLoad,
+  importedArtworkFromProjectLayer,
   rigFileNameFor,
-  type PreparedRigLoad,
-  type RigLoadInput,
+  type ProjectFileInput,
 } from '../import/rigIO';
 import {
   mergeEditorWarnings,
   toEditorWarnings,
   type EditorWarning,
 } from './editorWarnings';
+import { fileBaseName, nextLayerId, uniqueLayerName } from './layerModel';
+import { fitPlacement, placementIsValid } from './placement';
+import { findLayer, resolveCommandPins, targetPosition } from './remoteCommands';
 import { viewportEquals, type ViewportState } from './viewport';
 
 export { mergeEditorWarnings, toEditorWarnings } from './editorWarnings';
@@ -110,44 +123,42 @@ export interface ImportedArtwork {
   timings: ImportTimings;
 }
 
+export interface LayerEditorState {
+  readonly id: string;
+  readonly name: string;
+  readonly visible: boolean;
+  readonly placement: Placement;
+  readonly phase: ImportPhase;
+  readonly errorMessage: string | null;
+  readonly artwork: ImportedArtwork | null;
+  readonly rig: RigEditorState | null;
+  readonly importWarnings: readonly EditorWarning[];
+}
+
 export interface EditorState {
-  meshVisible: boolean;
-  phase: ImportPhase;
-  statusMessage: string;
-  errorMessage: string | null;
-  artwork: ImportedArtwork | null;
-  /** Active rig session and live preview state (task 12). */
-  rig: RigEditorState | null;
-  warnings: EditorWarning[];
-  viewport: ViewportState;
-  /** True after any rig edit or undo/redo; cleared only by save, load, or import. */
-  dirty: boolean;
-  /** Non-null while a synchronous mesh operation is running. */
-  busy: string | null;
-  canUndo: boolean;
-  canRedo: boolean;
-  /** When true, Save Rig embeds the canonical sanitized source in the rig JSON. */
-  embedSource: boolean;
-  /** Identity of the rig file most recently loaded or saved, for the status bar. */
-  rigFile: RigFileInfo | null;
-  /** Non-null while a source-hash mismatch awaits explicit confirmation. */
-  pendingLoad: PendingRigLoad | null;
+  readonly artboard: ViewBox;
+  readonly layers: readonly LayerEditorState[];
+  readonly activeLayerId: string | null;
+  readonly meshVisible: boolean;
+  readonly statusMessage: string;
+  readonly errorMessage: string | null;
+  readonly warnings: readonly EditorWarning[];
+  readonly viewport: ViewportState;
+  readonly dirty: boolean;
+  readonly busy: string | null;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly rigFile: RigFileInfo | null;
+  readonly projectFileName: string | null;
+  /** Editor-only presentation mode; never serialized or undoable. */
+  readonly uiHidden: boolean;
+  readonly bridge: BridgeStatus;
 }
 
-/** How a loaded/saved rig relates to its source SVG. */
+/** How a loaded/saved project relates to the current session. */
 export interface RigFileInfo {
-  fileName: string;
-  mode: 'paired' | 'embedded';
-  hashStatus: 'match' | 'mismatch';
-}
-
-/** Source-identity mismatch that needs the user's explicit confirmation. */
-export interface PendingRigLoad {
-  rigFileName: string;
-  sourceFileName: string;
-  expectedHash: string;
-  actualHash: string;
-  message: string;
+  readonly fileName: string;
+  readonly hashStatus: 'match' | 'mismatch';
 }
 
 export interface EditorStore {
@@ -155,9 +166,24 @@ export interface EditorStore {
   subscribe(listener: () => void): () => void;
   setMeshVisible(visible: boolean): void;
   toggleMesh(): void;
-  beginImport(fileName: string): void;
-  completeImport(artwork: ImportedArtwork, warnings: EditorWarning[]): void;
-  failImport(message: string, warnings?: EditorWarning[]): void;
+  setUiHidden(hidden: boolean): void;
+  toggleUiHidden(): void;
+  applyRemoteBatch(batch: RemoteBatch): RemoteBatchResult;
+  remoteState(): RemoteState;
+  setBridgeStatus(status: BridgeStatus): void;
+  beginLayerImport(fileName: string): string | null;
+  completeLayerImport(
+    layerId: string,
+    artwork: ImportedArtwork,
+    warnings: EditorWarning[],
+  ): void;
+  failLayerImport(layerId: string, message: string): void;
+  selectLayer(id: string): void;
+  renameLayer(id: string, name: string): NameMutationResult;
+  setLayerVisible(id: string, visible: boolean): void;
+  setLayerPlacement(id: string, patch: Partial<Placement>): void;
+  moveLayer(id: string, direction: 'up' | 'down'): void;
+  removeLayer(id: string): void;
   /** Report a non-import failure (load/save selection) without touching the document. */
   reportError(message: string, code?: string): void;
   /** Set a non-error status message (for example, a cancelled prompt). */
@@ -165,23 +191,13 @@ export interface EditorStore {
   dismissError(): void;
   dismissWarning(id: string): void;
   setViewport(viewport: ViewportState): void;
-  /** Toggle whether Save Rig embeds the canonical sanitized SVG. */
-  setEmbedSource(embed: boolean): void;
   /**
-   * Download the current session as a versioned `big-rig` v1 JSON file.
-   * Resolves `true` only when the download was started; saving adds no history.
+   * Download the whole project as a v3 `big-rig` JSON file with every source
+   * embedded. Resolves `true` only when the download was started.
    */
-  saveRig(): Promise<boolean>;
-  /**
-   * Validate and apply a rig JSON plus optional paired SVG. Resolves `'mismatch'`
-   * when the source hash differs and `state.pendingLoad` awaits confirmation.
-   * Failures leave the current document untouched.
-   */
-  loadRig(input: RigLoadInput): Promise<RigLoadOutcome>;
-  /** Apply the pending load after the user confirmed a source mismatch. */
-  confirmLoad(): Promise<RigLoadOutcome>;
-  /** Discard a pending mismatch; the current document stays untouched. */
-  cancelLoad(): void;
+  saveProject(): Promise<boolean>;
+  /** Validate and replace the current project. Failures leave it untouched. */
+  loadProject(input: ProjectFileInput): Promise<RigLoadOutcome>;
 
   /** Select one pin by id (resets the selection), or clear with `null`. */
   selectPin(id: string | null): void;
@@ -242,8 +258,8 @@ export interface EditorStore {
   exportSvg(): void;
 }
 
-/** Result of a load attempt. */
-export type RigLoadOutcome = 'loaded' | 'mismatch' | 'failed';
+/** Result of a project load attempt. */
+export type RigLoadOutcome = 'loaded' | 'failed';
 
 /**
  * Result of deleting one pin: captured name plus the final `rig.revision`
@@ -278,23 +294,104 @@ const DEFAULT_VIEWPORT: ViewportState = {
   fitted: true,
 };
 
+const DEFAULT_ARTBOARD: ViewBox = { x: 0, y: 0, width: 1000, height: 1000 };
+
 export const initialEditorState: EditorState = {
+  artboard: DEFAULT_ARTBOARD,
+  layers: [],
+  activeLayerId: null,
   meshVisible: true,
-  phase: 'empty',
   statusMessage: 'Ready. Import an SVG to begin.',
   errorMessage: null,
-  artwork: null,
-  rig: null,
   warnings: [],
   viewport: DEFAULT_VIEWPORT,
   dirty: false,
   busy: null,
   canUndo: false,
   canRedo: false,
-  embedSource: false,
   rigFile: null,
-  pendingLoad: null,
+  projectFileName: null,
+  uiHidden: false,
+  bridge: { state: 'off' },
 };
+
+/** Active layer, or `null` for an empty project. */
+export function activeLayer(state: EditorState): LayerEditorState | null {
+  if (state.activeLayerId === null) return null;
+  return state.layers.find((layer) => layer.id === state.activeLayerId) ?? null;
+}
+
+export function activeLayerIndex(state: EditorState): number {
+  if (state.activeLayerId === null) return -1;
+  return state.layers.findIndex((layer) => layer.id === state.activeLayerId);
+}
+
+export function activeRig(state: EditorState): RigEditorState | null {
+  return activeLayer(state)?.rig ?? null;
+}
+
+export function activeArtwork(state: EditorState): ImportedArtwork | null {
+  return activeLayer(state)?.artwork ?? null;
+}
+
+function layerIsReady(
+  layer: LayerEditorState,
+): layer is LayerEditorState & { artwork: ImportedArtwork; rig: RigEditorState } {
+  return layer.artwork !== null && layer.rig !== null;
+}
+
+function firstUnreadyLayer(state: EditorState): LayerEditorState | null {
+  return state.layers.find((layer) => !layerIsReady(layer)) ?? null;
+}
+
+/** Build the core project container from the editor's ready layers. */
+export function projectFromState(state: EditorState): RigProject {
+  if (state.layers.length === 0) {
+    throw new Error('The project is empty.');
+  }
+  const layers = state.layers.map((layer) => {
+    if (!layerIsReady(layer)) {
+      throw new Error(`Layer “${layer.name}” has no loaded artwork or session.`);
+    }
+    return {
+      id: layer.id,
+      name: layer.name,
+      visible: layer.visible,
+      placement: layer.placement,
+      fileName: layer.artwork.fileName,
+      viewBox: layer.artwork.workingViewBox,
+      session: layer.rig.session,
+    };
+  });
+  return createRigProject({ artboard: state.artboard, layers });
+}
+
+/** Project download name: saved name, then the first layer's file base. */
+export function defaultProjectFileName(state: EditorState): string {
+  if (
+    state.projectFileName !== null &&
+    state.projectFileName.trim() !== ''
+  ) {
+    return state.projectFileName;
+  }
+  const first = state.layers[0]?.artwork?.fileName;
+  return first === undefined ? 'untitled.rig.json' : rigFileNameFor(first);
+}
+
+/** Export download name: project base, then the first layer base, then artwork. */
+export function exportedSvgFileName(state: EditorState): string {
+  const projectBase = state.projectFileName
+    ?.replace(/(?:\.rig)?\.json$/i, '')
+    .trim();
+  if (projectBase !== undefined && projectBase !== '') {
+    return `${projectBase}-posed.svg`;
+  }
+  const first = state.layers[0]?.artwork?.fileName;
+  if (first !== undefined) {
+    return `${fileBaseName(first)}-posed.svg`;
+  }
+  return 'artwork-posed.svg';
+}
 
 function now(): number {
   return globalThis.performance.now();
@@ -377,17 +474,12 @@ function pointCountLabel(count: number): string {
   return `${count} ${count === 1 ? 'point' : 'points'}`;
 }
 
-/** Deterministic download name derived from the imported source file. */
-function exportedSvgFileName(sourceFileName: string): string {
-  const base = sourceFileName.replace(/\.svg$/i, '').trim();
-  return `${base === '' ? 'artwork' : base}-deformed.svg`;
-}
-
 function formatBytes(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} kB`;
 }
 
 interface HistoryEntry {
+  readonly layerId: string;
   readonly snapshot: SessionSnapshot;
   readonly selectedPinId: string | null;
   readonly selectedPinIds: readonly string[];
@@ -422,8 +514,6 @@ export function createEditorStore(
 ): EditorStore {
   let state = initialState;
   const listeners = new Set<() => void>();
-  /** Import warnings are kept separate so a solve refresh never drops them. */
-  let importWarnings: EditorWarning[] = [];
   /** Warnings raised by editor-level operations (history solve, aborted solves). */
   let operationWarnings: EditorWarning[] = [];
   let operationWarningSequence = 0;
@@ -432,8 +522,6 @@ export function createEditorStore(
   let undoStack: HistoryEntry[] = [];
   let redoStack: HistoryEntry[] = [];
   let transaction: PendingTransaction | null = null;
-  /** Input kept only while a source-hash mismatch awaits confirmation. */
-  let pendingLoadInput: RigLoadInput | null = null;
 
   const setState = (next: EditorState): void => {
     state = next;
@@ -446,14 +534,48 @@ export function createEditorStore(
     canRedo: redoStack.length > 0,
   });
 
-  const allWarnings = (rig: RigEditorState | null): EditorWarning[] => {
-    const sessionWarnings =
-      rig === null
-        ? []
-        : toEditorWarnings('session', coalesceSolverWarnings(rig.warnings));
-    return mergeEditorWarnings(importWarnings, operationWarnings, sessionWarnings).filter(
-      (warning) => !dismissedWarningKeys.has(warningKey(warning)),
+  const allWarnings = (layers: readonly LayerEditorState[] = state.layers): EditorWarning[] => {
+    const warningLayers = layers.filter(
+      (layer) => layer.rig !== null && layer.rig.warnings.length > 0,
     );
+    const multiple = warningLayers.length > 1;
+    const collected = new Map<
+      string,
+      { warning: EditorWarning; layerNames: string[] }
+    >();
+    for (const layer of warningLayers) {
+      const warnings = toEditorWarnings(
+        'session',
+        coalesceSolverWarnings(layer.rig?.warnings ?? []),
+      );
+      for (const warning of warnings) {
+        const key = warningKey(warning);
+        const existing = collected.get(key);
+        if (existing === undefined) {
+          collected.set(key, { warning, layerNames: [layer.name] });
+        } else {
+          existing.layerNames.push(layer.name);
+        }
+      }
+    }
+    const sessionWarnings = [...collected.values()].map(
+      ({ warning, layerNames }) => ({
+        ...warning,
+        id: `${warning.id}-${layerNames.join('-')}`,
+        // Attribute a warning to its layer only when it is unique to that layer;
+        // identical warnings from several layers stay one dismissable entry.
+        message:
+          multiple && layerNames.length === 1
+            ? `${warning.message} (${layerNames[0] ?? ''})`
+            : warning.message,
+      }),
+    );
+    const layerImportWarnings = layers.flatMap((layer) => layer.importWarnings);
+    return mergeEditorWarnings(
+      operationWarnings,
+      layerImportWarnings,
+      sessionWarnings,
+    ).filter((warning) => !dismissedWarningKeys.has(warningKey(warning)));
   };
 
   const appendOperationWarning = (
@@ -476,17 +598,23 @@ export function createEditorStore(
     ];
   };
 
-  const commitRig = (
+  const commitRigForLayer = (
+    layerId: string,
     rig: RigEditorState,
     statusMessage?: string,
     markDirty = false,
+    activeLayerId: string | null = state.activeLayerId,
   ): void => {
     const nextRig: RigEditorState = { ...rig, revision: rig.revision + 1 };
+    const layers = state.layers.map((layer) =>
+      layer.id === layerId ? { ...layer, rig: nextRig } : layer,
+    );
     setState(
       withHistory({
         ...state,
-        rig: nextRig,
-        warnings: allWarnings(nextRig),
+        activeLayerId,
+        layers,
+        warnings: allWarnings(layers),
         busy: null,
         dirty: markDirty ? true : state.dirty,
         ...(statusMessage === undefined ? {} : { statusMessage }),
@@ -494,10 +622,22 @@ export function createEditorStore(
     );
   };
 
+  const commitRig = (
+    rig: RigEditorState,
+    statusMessage?: string,
+    markDirty = false,
+  ): void => {
+    const layer = activeLayer(state);
+    if (layer === null) return;
+    commitRigForLayer(layer.id, rig, statusMessage, markDirty);
+  };
+
   const captureEntry = (): HistoryEntry | null => {
-    const rig = state.rig;
-    if (rig === null) return null;
+    const layer = activeLayer(state);
+    const rig = layer?.rig ?? null;
+    if (layer === null || rig === null) return null;
     return {
+      layerId: layer.id,
       snapshot: rig.session.snapshot(),
       selectedPinId: rig.selectedPinId,
       selectedPinIds: [...rig.selectedPinIds],
@@ -525,11 +665,13 @@ export function createEditorStore(
     kind: PendingTransaction['kind'],
     selectedPinId?: string | null,
   ): boolean => {
-    const rig = state.rig;
-    if (rig === null || transaction !== null) return false;
+    const layer = activeLayer(state);
+    const rig = layer?.rig ?? null;
+    if (layer === null || rig === null || transaction !== null) return false;
     transaction = {
       kind,
       entry: {
+        layerId: layer.id,
         snapshot: rig.session.snapshot(),
         selectedPinId:
           selectedPinId === undefined ? rig.selectedPinId : selectedPinId,
@@ -576,9 +718,18 @@ export function createEditorStore(
    * stays on the preview trajectory; export explicitly requests the full
    * convergence solve instead.
    */
-  const renderPose = (rig: RigEditorState, converge = false): RenderedPose => {
-    const fullConvergence = converge || transaction?.kind === 'strength';
-    const interactive = !fullConvergence && transaction?.kind === 'pose';
+  type SolveMode = 'commit' | 'converge' | 'interactive';
+
+  const renderPose = (
+    rig: RigEditorState,
+    mode: SolveMode = 'commit',
+  ): RenderedPose => {
+    const fullConvergence =
+      mode === 'converge' ||
+      (mode === 'commit' && transaction?.kind === 'strength');
+    const interactive =
+      mode === 'interactive' ||
+      (mode === 'commit' && transaction?.kind === 'pose');
     if (!pinPoseChanged(rig.session.pins)) {
       return {
         field: null,
@@ -598,7 +749,11 @@ export function createEditorStore(
       const solveMs = now() - solveStart;
 
       const previewStart = now();
-      const previewPaths = previewPathsFor(rig.parsed, field, transaction !== null);
+      const previewPaths = previewPathsFor(
+        rig.parsed,
+        field,
+        interactive || transaction !== null,
+      );
       const previewMs = now() - previewStart;
 
       return {
@@ -641,10 +796,10 @@ export function createEditorStore(
   ): void => {
     cancelScheduledPreview();
     if (state.busy !== null) return;
-    const rig = state.rig;
+    const rig = activeRig(state);
     if (rig === null) return;
 
-    const rendered = renderPose(rig, converge);
+    const rendered = renderPose(rig, converge ? 'converge' : 'commit');
     if (rendered.error !== null) {
       appendOperationWarning('solver-failed', `Solve failed: ${rendered.error}`);
     }
@@ -653,7 +808,7 @@ export function createEditorStore(
 
   /** One pending rAF at most: rapid pointer moves collapse to the latest pose. */
   const schedulePreview = (): void => {
-    if (state.rig === null || state.busy !== null || previewFrame !== null) return;
+    if (activeRig(state) === null || state.busy !== null || previewFrame !== null) return;
     previewFrame = requestFrame(() => {
       previewFrame = null;
       flushPreviewNow();
@@ -743,47 +898,97 @@ export function createEditorStore(
   };
 
   const selectedPin = (): Pin | null => {
-    const rig = state.rig;
+    const rig = activeRig(state);
     if (rig === null || rig.selectedPinId === null) return null;
     return rig.session.pins.find((pin) => pin.id === rig.selectedPinId) ?? null;
   };
 
   const selectPinInState = (id: string): RigEditorState | null => {
-    const rig = state.rig;
+    const rig = activeRig(state);
     if (rig === null) return null;
     if (!rig.session.pins.some((pin) => pin.id === id)) return null;
     if (rig.selectedPinId === id && sameSelection(rig.selectedPinIds, [id])) return rig;
     const next = { ...rig, selectedPinId: id, selectedPinIds: [id] };
     commitRig(next, undefined, false);
-    return state.rig;
+    return activeRig(state);
   };
 
   const applyHistoryEntry = (entry: HistoryEntry, label: string): void => {
-    const rig = state.rig;
-    if (rig === null) return;
+    const layer = state.layers.find((candidate) => candidate.id === entry.layerId);
+    if (layer === undefined || layer.rig === null) return;
     cancelScheduledPreview();
+    const rig = layer.rig;
     rig.session.restore(entry.snapshot);
 
     const selection = restoredSelection(rig, entry);
 
     // Undo/redo restores a saved pose and should land on the fully converged
     // version, now warm-started from the restored mesh/pose when possible.
-    const rendered = renderPose(rig, true);
+    const rendered = renderPose(rig, 'converge');
     if (rendered.error !== null) {
-      appendOperationWarning('history-solve-failed', `Solve failed after ${label.toLowerCase()}: ${rendered.error}`);
+      appendOperationWarning(
+        'history-solve-failed',
+        `Solve failed after ${label.toLowerCase()}: ${rendered.error}`,
+      );
     }
-    commitRig(
+    const switched = state.activeLayerId !== layer.id;
+    commitRigForLayer(
+      layer.id,
       {
         ...applyRenderedPose(rig, rendered),
         ...selection,
       },
-      label,
+      switched ? `${label}: layer “${layer.name}” activated.` : label,
       true,
+      layer.id,
     );
   };
 
+  const buildRigEditorState = (
+    artwork: ImportedArtwork,
+    session: RigSession,
+    meshBuildMs: number | null,
+  ): RigEditorState => ({
+    session,
+    parsed: artwork.parsed,
+    pathRecords: artwork.parsed.paths,
+    pathOrdinals: artwork.pathOrdinals,
+    field: null,
+    selectedPinId: null,
+    selectedPinIds: [],
+    previewPaths: artwork.parsed.paths.map(() => null),
+    solveMs: null,
+    previewMs: null,
+    posed: false,
+    warnings: [...session.warnings],
+    meshBuildMs,
+    revision: 0,
+  });
+
+  const buildLoadedLayer = (projectLayer: RigProject['layers'][number]): LayerEditorState => {
+    const artwork = importedArtworkFromProjectLayer(projectLayer);
+    const baseRig = buildRigEditorState(artwork, projectLayer.session, null);
+    const rendered = renderPose(baseRig, 'converge');
+    if (rendered.error !== null) {
+      appendOperationWarning(
+        'load-solve-failed',
+        `The project loaded, but layer “${projectLayer.name}” could not be re-solved: ${rendered.error}`,
+      );
+    }
+    return {
+      id: projectLayer.id,
+      name: projectLayer.name,
+      visible: projectLayer.visible,
+      placement: { ...projectLayer.placement },
+      phase: 'ready',
+      errorMessage: null,
+      artwork,
+      rig: applyRenderedPose(baseRig, rendered),
+      importWarnings: [],
+    };
+  };
+
   const reportLoadFailure = (error: unknown): void => {
-    pendingLoadInput = null;
     const message = `Load failed: ${errorMessage(error)}`;
     appendOperationWarning('rig-load-failed', message, 'error');
     setState(
@@ -791,87 +996,31 @@ export function createEditorStore(
         ...state,
         statusMessage: message,
         errorMessage: message,
-        pendingLoad: null,
-        warnings: allWarnings(state.rig),
+        warnings: allWarnings(),
       }),
     );
   };
 
-  /**
-   * Replace the live document with a validated rig.
-   *
-   * The stored mesh is reused (never regenerated), pins/poses/solver settings are
-   * restored from the rig, the coordinate space comes from the rig's recorded
-   * viewBox, and the undo/redo stacks are cleared so history cannot resurrect the
-   * pre-load document. Warnings, selection, and the viewport are reset.
-   */
-  const applyPreparedLoad = (prepared: PreparedRigLoad): void => {
+  const cancelPendingWork = (): void => {
     cancelScheduledPreview();
     transaction = null;
+  };
+
+  /** Structural layer actions cancel in-flight work and clear undo/redo. */
+  const clearStructuralHistory = (): void => {
+    cancelPendingWork();
     undoStack = [];
     redoStack = [];
-    importWarnings = [];
-    operationWarnings = [];
-    dismissedWarningKeys.clear();
+  };
 
-    const session = prepared.session;
-    const rig: RigEditorState = {
-      session,
-      parsed: prepared.artwork.parsed,
-      pathRecords: prepared.artwork.parsed.paths,
-      pathOrdinals: prepared.artwork.pathOrdinals,
-      field: null,
-      selectedPinId: null,
-      selectedPinIds: [],
-      previewPaths: prepared.artwork.parsed.paths.map(() => null),
-      solveMs: null,
-      previewMs: null,
-      posed: false,
-      warnings: [...session.warnings],
-      meshBuildMs: null,
-      revision: 0,
-    };
-
-    // Loading a saved rig is latency-tolerant and should reproduce the stored
-    // fully converged pose, so it uses the explicit full-convergence solve.
-    const rendered = renderPose(rig, true);
-    if (rendered.error !== null) {
-      appendOperationWarning(
-        'load-solve-failed',
-        `The rig loaded, but its saved pose could not be re-solved: ${rendered.error}`,
-      );
+  const notReadyMessage = (action: string): string | null => {
+    if (state.layers.length === 0) {
+      return `${action} failed: import or load a project first.`;
     }
-    const nextRig = applyRenderedPose(rig, rendered);
-    const viewBox = prepared.artwork.workingViewBox;
-    const mode = prepared.mode === 'embedded' ? 'embedded source' : 'paired source';
-    const hashNote =
-      prepared.hashStatus === 'mismatch' ? ', source hash mismatch confirmed' : '';
-
-    setState(
-      withHistory({
-        ...state,
-        phase: 'ready',
-        statusMessage: `Loaded ${prepared.rigFileName} (${mode}${hashNote}).`,
-        errorMessage: null,
-        artwork: prepared.artwork,
-        rig: nextRig,
-        warnings: allWarnings(nextRig),
-        viewport: {
-          zoom: 1,
-          centerX: viewBox.x + viewBox.width / 2,
-          centerY: viewBox.y + viewBox.height / 2,
-          fitted: true,
-        },
-        dirty: false,
-        busy: null,
-        rigFile: {
-          fileName: prepared.rigFileName,
-          mode: prepared.mode,
-          hashStatus: prepared.hashStatus,
-        },
-        pendingLoad: null,
-      }),
-    );
+    const unready = firstUnreadyLayer(state);
+    return unready === null
+      ? null
+      : `${action} failed: layer “${unready.name}” is not ready.`;
   };
 
   const store: EditorStore = {
@@ -889,40 +1038,309 @@ export function createEditorStore(
     toggleMesh() {
       setState({ ...state, meshVisible: !state.meshVisible });
     },
-    beginImport(fileName) {
-      cancelScheduledPreview();
-      transaction = null;
-      pendingLoadInput = null;
-      undoStack = [];
-      redoStack = [];
-      importWarnings = [];
-      operationWarnings = [];
-      dismissedWarningKeys.clear();
+    setUiHidden(hidden) {
+      if (state.uiHidden === hidden) return;
+      setState({ ...state, uiHidden: hidden });
+    },
+    toggleUiHidden() {
+      store.setUiHidden(!state.uiHidden);
+    },
+
+    applyRemoteBatch(batch) {
+      if (transaction !== null) {
+        return {
+          ok: false,
+          seq: batch.seq,
+          results: [],
+          error: {
+            code: 'busy',
+            message: 'The editor is busy with a local edit.',
+          },
+        };
+      }
+
+      interface RemotePlan {
+        reset: boolean;
+        readonly positions: Map<string, [number, number]>;
+        readonly moved: Map<string, { layer: string; pin: string; x: number; y: number }>;
+      }
+      const plans = new Map<string, RemotePlan>();
+      const planFor = (layerId: string): RemotePlan => {
+        const existing = plans.get(layerId);
+        if (existing !== undefined) return existing;
+        const created: RemotePlan = {
+          reset: false,
+          positions: new Map(),
+          moved: new Map(),
+        };
+        plans.set(layerId, created);
+        return created;
+      };
+
+      const results: RemoteCommandResult[] = [];
+      let workingLayerId = state.activeLayerId;
+      let nextActiveLayerId = state.activeLayerId;
+      let selectedLayerName: string | null = null;
+
+      for (const command of batch.commands) {
+        if (command.op === 'selectLayer') {
+          const resolved = findLayer(state, command.layer);
+          if (resolved.error !== undefined) {
+            results.push({
+              op: command.op,
+              layer: command.layer,
+              moved: [],
+              skipped: [],
+              error: resolved.error,
+            });
+            continue;
+          }
+          const layer = resolved.layer!;
+          workingLayerId = layer.id;
+          nextActiveLayerId = layer.id;
+          selectedLayerName = layer.name;
+          results.push({
+            op: command.op,
+            layer: layer.id,
+            moved: [],
+            skipped: [],
+          });
+          continue;
+        }
+
+        const reference = command.layer ?? workingLayerId ?? undefined;
+        const resolved = findLayer(state, reference);
+        if (resolved.error !== undefined) {
+          results.push({
+            op: command.op,
+            layer: command.layer,
+            moved: [],
+            skipped: [],
+            error: resolved.error,
+          });
+          continue;
+        }
+        const layer = resolved.layer!;
+        if (layer.rig === null || layer.phase !== 'ready') {
+          results.push({
+            op: command.op,
+            layer: layer.id,
+            moved: [],
+            skipped: [],
+            error: {
+              code: 'unknown-layer',
+              message: `Layer “${layer.name}” is not ready.`,
+            },
+          });
+          continue;
+        }
+
+        if (command.op === 'reset') {
+          const plan = planFor(layer.id);
+          plan.reset = true;
+          plan.positions.clear();
+          plan.moved.clear();
+          results.push({
+            op: command.op,
+            layer: layer.id,
+            moved: [],
+            skipped: [],
+          });
+          continue;
+        }
+
+        const targets = resolveCommandPins(layer, command);
+        if (targets.error !== undefined) {
+          results.push({
+            op: command.op,
+            layer: layer.id,
+            moved: [],
+            skipped: targets.skipped,
+            error: targets.error,
+          });
+          continue;
+        }
+
+        const plan = planFor(layer.id);
+        const moved: { layer: string; pin: string; x: number; y: number }[] = [];
+        for (const pin of targets.pins) {
+          const pending = plan.positions.get(pin.id);
+          const current =
+            pending !== undefined
+              ? { x: pending[0], y: pending[1] }
+              : plan.reset
+                ? { x: pin.rest.x, y: pin.rest.y }
+                : { x: pin.position.x, y: pin.position.y };
+          const target = targetPosition(command, pin, current);
+          plan.positions.set(pin.id, [target.x, target.y]);
+          const entry = {
+            layer: layer.id,
+            pin: pin.name,
+            x: target.x,
+            y: target.y,
+          };
+          plan.moved.set(pin.id, entry);
+          moved.push(entry);
+        }
+        results.push({
+          op: command.op,
+          layer: layer.id,
+          moved,
+          skipped: targets.skipped,
+        });
+      }
+
+      const finalResults = results.map((result) => {
+        if (result.layer === undefined) return result;
+        const plan = plans.get(result.layer);
+        if (plan === undefined) return result;
+        const finalByPin = new Map(
+          [...plan.moved.values()].map((entry) => [entry.pin, entry]),
+        );
+        return {
+          ...result,
+          moved: result.moved.flatMap((entry) => {
+            const final = finalByPin.get(entry.pin);
+            return final === undefined ? [] : [final];
+          }),
+        };
+      });
+
+      const affected = [...plans.entries()].filter(
+        ([, plan]) => plan.reset || plan.positions.size > 0,
+      );
+      if (affected.length === 0 && nextActiveLayerId === state.activeLayerId) {
+        return { ok: true, seq: batch.seq, results: finalResults };
+      }
+
+      const mode = batch.converge === true ? 'converge' : 'interactive';
+      const nextLayers = state.layers.map((layer) => {
+        const plan = plans.get(layer.id);
+        if (plan === undefined || layer.rig === null) return layer;
+        if (plan.reset) layer.rig.session.resetPose();
+        if (plan.positions.size > 0) {
+          layer.rig.session.setPins(Object.fromEntries(plan.positions));
+        }
+        const rendered = renderPose(layer.rig, mode);
+        if (rendered.error !== null) {
+          appendOperationWarning(
+            'solver-failed',
+            `Remote solve failed: ${rendered.error}`,
+          );
+        }
+        return {
+          ...layer,
+          rig: {
+            ...applyRenderedPose(layer.rig, rendered),
+            revision: layer.rig.revision + 1,
+          },
+        };
+      });
+
+      const movedCount = affected.reduce(
+        (count, [, plan]) => count + plan.moved.size,
+        0,
+      );
+      let statusMessage = state.statusMessage;
+      if (movedCount > 0) {
+        statusMessage =
+          affected.length === 1
+            ? `Remote: ${movedCount} pins on ${
+                state.layers.find((layer) => layer.id === affected[0]![0])?.name ?? 'layer'
+              }`
+            : `Remote: ${movedCount} pins on ${affected.length} layers`;
+      } else if (affected.length === 1) {
+        statusMessage = `Remote: reset ${
+          state.layers.find((layer) => layer.id === affected[0]![0])?.name ?? 'layer'
+        }`;
+      } else if (affected.length > 1) {
+        statusMessage = `Remote: reset ${affected.length} layers`;
+      } else if (selectedLayerName !== null) {
+        statusMessage = `Remote: selected ${selectedLayerName}`;
+      }
+
+      setState({
+        ...state,
+        layers: nextLayers,
+        activeLayerId: nextActiveLayerId,
+        statusMessage,
+        warnings: allWarnings(nextLayers),
+      });
+      return { ok: true, seq: batch.seq, results: finalResults };
+    },
+
+    remoteState() {
+      const layers: RemoteState['layers'] = state.layers.flatMap((layer) => {
+        if (layer.rig === null || layer.artwork === null) return [];
+        const session = layer.rig.session;
+        return [
+          {
+            id: layer.id,
+            name: layer.name,
+            visible: layer.visible,
+            posed: layer.rig.posed,
+            placement: { ...layer.placement },
+            pins: session.pins.map((pin) => ({
+              id: pin.id,
+              name: pin.name,
+              rest: { x: pin.rest.x, y: pin.rest.y },
+              position: { x: pin.position.x, y: pin.position.y },
+              fixed: pin.fixed,
+            })),
+            groups: session.groups.map((group) => ({
+              id: group.id,
+              name: group.name,
+              pins: group.pinIds.map(
+                (pinId) =>
+                  session.pins.find((pin) => pin.id === pinId)?.name ?? pinId,
+              ),
+            })),
+          },
+        ];
+      });
+
+      const { x, y, width, height } = state.artboard;
+      return {
+        project: { fileName: state.projectFileName, dirty: state.dirty },
+        artboard: { viewBox: [x, y, width, height] },
+        activeLayer: state.activeLayerId,
+        layers,
+        warnings: state.warnings.length,
+      };
+    },
+
+    setBridgeStatus(status) {
+      setState({ ...state, bridge: status });
+    },
+    beginLayerImport(fileName) {
+      if (state.layers.some((layer) => layer.phase === 'loading')) return null;
+      const id = nextLayerId(state.layers);
+      const name = uniqueLayerName(state.layers, fileBaseName(fileName));
+      const layer: LayerEditorState = {
+        id,
+        name,
+        visible: true,
+        placement: { x: 0, y: 0, scale: 1 },
+        phase: 'loading',
+        errorMessage: null,
+        artwork: null,
+        rig: null,
+        importWarnings: [],
+      };
       setState(
         withHistory({
           ...state,
-          phase: 'loading',
+          layers: [...state.layers, layer],
+          activeLayerId: id,
           statusMessage: `Importing ${fileName}…`,
           errorMessage: null,
-          artwork: null,
-          rig: null,
-          warnings: [],
-          dirty: false,
-          busy: null,
-          rigFile: null,
-          pendingLoad: null,
         }),
       );
+      return id;
     },
-    completeImport(artwork, warnings) {
-      cancelScheduledPreview();
-      transaction = null;
-      pendingLoadInput = null;
-      undoStack = [];
-      redoStack = [];
-      importWarnings = warnings;
-      operationWarnings = [];
-      dismissedWarningKeys.clear();
+    completeLayerImport(layerId, artwork, warnings) {
+      const target = state.layers.find((layer) => layer.id === layerId);
+      if (target === undefined) return;
 
       let rig: RigEditorState;
       try {
@@ -930,86 +1348,256 @@ export function createEditorStore(
           mesh: artwork.mesh,
           meshSource: artwork.meshSource,
         });
-        rig = {
-          session,
-          parsed: artwork.parsed,
-          pathRecords: artwork.parsed.paths,
-          pathOrdinals: artwork.pathOrdinals,
-          field: null,
-          selectedPinId: null,
-          selectedPinIds: [],
-          previewPaths: artwork.parsed.paths.map(() => null),
-          solveMs: null,
-          previewMs: null,
-          posed: false,
-          warnings: [...session.warnings],
-          meshBuildMs: artwork.timings.meshMs,
-          revision: 0,
-        };
+        rig = buildRigEditorState(artwork, session, artwork.timings.meshMs);
       } catch (error) {
+        const message = errorMessage(error);
+        const layers = state.layers.map((layer) =>
+          layer.id === layerId
+            ? { ...layer, phase: 'error' as const, errorMessage: message }
+            : layer,
+        );
         setState(
           withHistory({
             ...state,
-            phase: 'error',
+            layers,
             statusMessage: 'Import failed',
-            errorMessage: errorMessage(error),
-            artwork: null,
-            rig: null,
-            warnings: allWarnings(null),
-            dirty: false,
+            errorMessage: message,
+            warnings: allWarnings(layers),
             busy: null,
-            rigFile: null,
-            pendingLoad: null,
           }),
         );
         return;
       }
 
-      const viewBox = artwork.workingViewBox;
-      const viewport: ViewportState = {
-        zoom: 1,
-        centerX: viewBox.x + viewBox.width / 2,
-        centerY: viewBox.y + viewBox.height / 2,
-        fitted: true,
+      const firstRig = !state.layers.some(
+        (layer) => layer.id !== layerId && layer.rig !== null,
+      );
+      const artboard = firstRig ? artwork.workingViewBox : state.artboard;
+      const placement: Placement = firstRig
+        ? { x: 0, y: 0, scale: 1 }
+        : fitPlacement(state.artboard, artwork.workingViewBox);
+      const viewport: ViewportState = firstRig
+        ? {
+            zoom: 1,
+            centerX: artboard.x + artboard.width / 2,
+            centerY: artboard.y + artboard.height / 2,
+            fitted: true,
+          }
+        : state.viewport;
+      const updated: LayerEditorState = {
+        ...target,
+        phase: 'ready',
+        errorMessage: null,
+        artwork,
+        rig,
+        placement,
+        importWarnings: [...warnings],
       };
+      const layers = state.layers.map((layer) =>
+        layer.id === layerId ? updated : layer,
+      );
+      clearStructuralHistory();
       setState(
         withHistory({
           ...state,
-          phase: 'ready',
-          statusMessage: `Imported ${artwork.fileName}`,
-          errorMessage: null,
-          artwork,
-          rig,
-          warnings: allWarnings(rig),
+          artboard,
+          layers,
+          activeLayerId: layerId,
+          projectFileName: state.projectFileName ?? rigFileNameFor(artwork.fileName),
           viewport,
-          dirty: false,
+          dirty: true,
           busy: null,
           rigFile: null,
-          pendingLoad: null,
+          errorMessage: null,
+          statusMessage: `Imported ${updated.name}.`,
+          warnings: allWarnings(layers),
         }),
       );
     },
-    failImport(message, warnings = []) {
-      cancelScheduledPreview();
-      transaction = null;
-      pendingLoadInput = null;
-      undoStack = [];
-      redoStack = [];
-      importWarnings = warnings;
-      operationWarnings = [];
+    failLayerImport(layerId, message) {
+      const target = state.layers.find((layer) => layer.id === layerId);
+      if (target === undefined) return;
+      const layers = state.layers.map((layer) =>
+        layer.id === layerId
+          ? { ...layer, phase: 'error' as const, errorMessage: message }
+          : layer,
+      );
       setState(
         withHistory({
           ...state,
-          phase: 'error',
+          layers,
           statusMessage: 'Import failed',
           errorMessage: message,
-          artwork: null,
-          rig: null,
-          warnings: allWarnings(null),
-          dirty: false,
+          warnings: allWarnings(layers),
           busy: null,
-          rigFile: null,
-          pendingLoad: null,
+        }),
+      );
+    },
+    selectLayer(id) {
+      if (id === state.activeLayerId) return;
+      const exists = state.layers.some((layer) => layer.id === id);
+      if (!exists) return;
+
+      if (transaction !== null) {
+        const pending = transaction;
+        transaction = null;
+        const rig = activeRig(state);
+        if (rig !== null) {
+          cancelScheduledPreview();
+          rig.session.restore(pending.entry.snapshot);
+          const selection = restoredSelection(rig, pending.entry);
+          const rendered = renderPose(rig);
+          if (rendered.error !== null) {
+            appendOperationWarning('solver-failed', `Solve failed: ${rendered.error}`);
+          }
+          commitRig(
+            { ...applyRenderedPose(rig, rendered), ...selection },
+            undefined,
+            false,
+          );
+        }
+      }
+
+      setState(withHistory({ ...state, activeLayerId: id }));
+    },
+    renameLayer(id, name) {
+      const layer = state.layers.find((candidate) => candidate.id === id);
+      if (layer === undefined) {
+        return { status: 'invalid', message: 'Layer does not exist.' };
+      }
+      const trimmed = name.trim();
+      if (trimmed === '') {
+        return { status: 'invalid', message: 'A layer name cannot be empty.' };
+      }
+      if (trimmed === layer.name) return { status: 'ok' };
+      if (
+        state.layers.some(
+          (candidate) => candidate.id !== id && candidate.name.trim() === trimmed,
+        )
+      ) {
+        return {
+          status: 'conflict',
+          message: `A layer named “${trimmed}” already exists.`,
+        };
+      }
+      clearStructuralHistory();
+      const layers = state.layers.map((candidate) =>
+        candidate.id === id ? { ...candidate, name: trimmed } : candidate,
+      );
+      setState(
+        withHistory({
+          ...state,
+          layers,
+          dirty: true,
+          statusMessage: `Renamed layer “${layer.name}” to “${trimmed}”.`,
+          warnings: allWarnings(layers),
+        }),
+      );
+      return { status: 'ok' };
+    },
+    setLayerVisible(id, visible) {
+      const layer = state.layers.find((candidate) => candidate.id === id);
+      if (layer === undefined || layer.visible === visible) return;
+      clearStructuralHistory();
+      const layers = state.layers.map((candidate) =>
+        candidate.id === id ? { ...candidate, visible } : candidate,
+      );
+      let activeLayerId = state.activeLayerId;
+      if (!visible && state.activeLayerId === id) {
+        const index = state.layers.findIndex((candidate) => candidate.id === id);
+        let neighbour;
+        for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+          if (state.layers[cursor]?.visible === true) {
+            neighbour = state.layers[cursor];
+            break;
+          }
+        }
+        if (neighbour === undefined) {
+          for (let cursor = index + 1; cursor < state.layers.length; cursor += 1) {
+            if (state.layers[cursor]?.visible === true) {
+              neighbour = state.layers[cursor];
+              break;
+            }
+          }
+        }
+        if (neighbour !== undefined) activeLayerId = neighbour.id;
+      }
+      setState(
+        withHistory({
+          ...state,
+          layers,
+          activeLayerId,
+          dirty: true,
+          statusMessage: `${visible ? 'Showing' : 'Hiding'} layer “${layer.name}”.`,
+          warnings: allWarnings(layers),
+        }),
+      );
+    },
+    setLayerPlacement(id, patch) {
+      const layer = state.layers.find((candidate) => candidate.id === id);
+      if (layer === undefined) return;
+      const next: Placement = {
+        x: patch.x ?? layer.placement.x,
+        y: patch.y ?? layer.placement.y,
+        scale: patch.scale ?? layer.placement.scale,
+      };
+      if (!placementIsValid(next)) return;
+      if (
+        next.x === layer.placement.x &&
+        next.y === layer.placement.y &&
+        next.scale === layer.placement.scale
+      ) {
+        return;
+      }
+      clearStructuralHistory();
+      const layers = state.layers.map((candidate) =>
+        candidate.id === id ? { ...candidate, placement: next } : candidate,
+      );
+      setState(
+        withHistory({
+          ...state,
+          layers,
+          dirty: true,
+          statusMessage: `Updated placement for “${layer.name}”.`,
+          warnings: allWarnings(layers),
+        }),
+      );
+    },
+    moveLayer(id, direction) {
+      const index = state.layers.findIndex((layer) => layer.id === id);
+      if (index < 0) return;
+      const targetIndex = direction === 'up' ? index + 1 : index - 1;
+      if (targetIndex < 0 || targetIndex >= state.layers.length) return;
+      clearStructuralHistory();
+      const layers = [...state.layers];
+      const [moved] = layers.splice(index, 1);
+      if (moved === undefined) return;
+      layers.splice(targetIndex, 0, moved);
+      setState(
+        withHistory({
+          ...state,
+          layers,
+          dirty: true,
+          statusMessage: `Moved layer “${moved.name}” ${direction}.`,
+          warnings: allWarnings(layers),
+        }),
+      );
+    },
+    removeLayer(id) {
+      const index = state.layers.findIndex((layer) => layer.id === id);
+      if (index < 0) return;
+      const removed = state.layers[index]!;
+      clearStructuralHistory();
+      const layers = state.layers.filter((layer) => layer.id !== id);
+      const neighbour = layers[index - 1] ?? layers[index] ?? null;
+      setState(
+        withHistory({
+          ...state,
+          layers,
+          activeLayerId: neighbour?.id ?? null,
+          dirty: true,
+          statusMessage: `Removed layer “${removed.name}”.`,
+          warnings: allWarnings(layers),
         }),
       );
     },
@@ -1020,8 +1608,7 @@ export function createEditorStore(
           ...state,
           statusMessage: message,
           errorMessage: message,
-          pendingLoad: null,
-          warnings: allWarnings(state.rig),
+          warnings: allWarnings(),
         }),
       );
     },
@@ -1045,59 +1632,44 @@ export function createEditorStore(
       if (viewportEquals(state.viewport, viewport)) return;
       setState({ ...state, viewport });
     },
-    setEmbedSource(embed) {
-      if (state.embedSource === embed) return;
-      setState({ ...state, embedSource: embed });
-    },
 
-    async saveRig() {
-      const rig = state.rig;
-      const artwork = state.artwork;
-      if (rig === null || artwork === null) {
-        const message = 'Save failed: import an SVG before saving a rig.';
-        appendOperationWarning('rig-save-failed', message, 'error');
+    async saveProject() {
+      const notReady = notReadyMessage('Save');
+      if (notReady !== null) {
+        appendOperationWarning('rig-save-failed', notReady, 'error');
         setState(
           withHistory({
             ...state,
-            statusMessage: message,
-            errorMessage: message,
-            warnings: allWarnings(state.rig),
+            statusMessage: notReady,
+            errorMessage: notReady,
+            warnings: allWarnings(),
           }),
         );
         return false;
       }
 
-      const embedSource = state.embedSource;
-      const fileName = rigFileNameFor(artwork.fileName);
-      const viewBox = artwork.workingViewBox;
+      const layersSnapshot = state.layers;
+      const fileName = defaultProjectFileName(state);
 
       try {
-        const document = await rig.session.serializeRig({
-          embedSource,
-          fileName: artwork.fileName,
-          viewBox: [viewBox.x, viewBox.y, viewBox.width, viewBox.height],
-        });
+        const project = projectFromState(state);
+        const document = await serializeProject(project);
         const json = `${JSON.stringify(document, null, 2)}\n`;
-        const bytes = downloadRigText(fileName, json);
+        const bytes = downloadProjectText(fileName, json);
 
-        // A concurrent import/load replaced the document while hashing; do not
-        // clear the new document's dirty flag with a stale save result.
-        if (state.rig !== rig) return false;
+        // A concurrent import/load replaced the project while hashing; do not
+        // clear the new project's dirty flag with a stale save result.
+        if (state.layers !== layersSnapshot) return false;
 
         setState(
           withHistory({
             ...state,
-            statusMessage: `Saved ${fileName} (${formatBytes(bytes)}, ${
-              embedSource ? 'embedded source' : 'paired source'
-            }).`,
+            statusMessage: `Saved ${fileName} (${formatBytes(bytes)}).`,
             errorMessage: null,
             dirty: false,
-            warnings: allWarnings(state.rig),
-            rigFile: {
-              fileName,
-              mode: embedSource ? 'embedded' : 'paired',
-              hashStatus: 'match',
-            },
+            warnings: allWarnings(),
+            rigFile: { fileName, hashStatus: 'match' },
+            projectFileName: fileName,
           }),
         );
         return true;
@@ -1109,90 +1681,65 @@ export function createEditorStore(
             ...state,
             statusMessage: message,
             errorMessage: message,
-            warnings: allWarnings(state.rig),
+            warnings: allWarnings(),
           }),
         );
         return false;
       }
     },
 
-    async loadRig(input) {
-      // Paired input is preflighted with `allowSourceMismatch: false` so a
-      // mismatch needs explicit confirmation. An embedded-only rig has no
-      // separate file to compare against, so it loads with a warning instead.
-      const allowSourceMismatch = input.svg === undefined;
+    async loadProject(input) {
       try {
-        const prepared = await prepareRigLoad(input, allowSourceMismatch);
-        applyPreparedLoad(prepared);
-        return 'loaded';
-      } catch (error) {
-        if (error instanceof RigSourceMismatchError) {
-          pendingLoadInput = input;
-          setState(
-            withHistory({
-              ...state,
-              statusMessage:
-                'Source SVG does not match this rig. Confirm to load anyway, or cancel to keep the current document.',
-              errorMessage: null,
-              warnings: allWarnings(state.rig),
-              pendingLoad: {
-                rigFileName: input.rig.fileName,
-                sourceFileName: input.svg?.fileName ?? '',
-                expectedHash: error.expected,
-                actualHash: error.actual,
-                message: error.message,
-              },
-            }),
-          );
-          return 'mismatch';
-        }
-        reportLoadFailure(error);
-        return 'failed';
-      }
-    },
-
-    async confirmLoad() {
-      const input = pendingLoadInput;
-      if (input === null) return 'failed';
-      pendingLoadInput = null;
-      try {
-        const prepared = await prepareRigLoad(input, true);
-        applyPreparedLoad(prepared);
+        const project = await loadCoreProject({ rig: input.text });
+        clearStructuralHistory();
+        operationWarnings = [];
+        dismissedWarningKeys.clear();
+        const layers = project.layers.map(buildLoadedLayer);
+        const artboard = { ...project.artboard };
+        const viewport: ViewportState = {
+          zoom: 1,
+          centerX: artboard.x + artboard.width / 2,
+          centerY: artboard.y + artboard.height / 2,
+          fitted: true,
+        };
+        setState(
+          withHistory({
+            ...state,
+            artboard,
+            layers,
+            activeLayerId: layers[0]?.id ?? null,
+            projectFileName: input.fileName,
+            rigFile: { fileName: input.fileName, hashStatus: 'match' },
+            viewport,
+            dirty: false,
+            busy: null,
+            errorMessage: null,
+            statusMessage: `Loaded ${input.fileName}.`,
+            warnings: allWarnings(layers),
+          }),
+        );
         return 'loaded';
       } catch (error) {
         reportLoadFailure(error);
         return 'failed';
       }
-    },
-
-    cancelLoad() {
-      if (pendingLoadInput === null && state.pendingLoad === null) return;
-      pendingLoadInput = null;
-      setState(
-        withHistory({
-          ...state,
-          statusMessage: 'Load cancelled. The current document is unchanged.',
-          pendingLoad: null,
-          warnings: allWarnings(state.rig),
-        }),
-      );
     },
 
     selectPin(id) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       if (id !== null && !rig.session.pins.some((pin) => pin.id === id)) return;
       applySelection(rig, id === null ? [] : [id]);
     },
 
     selectPins(ids) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       applySelection(rig, ids);
     },
 
     togglePinSelection(id) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       if (!rig.session.pins.some((pin) => pin.id === id)) return;
       const current = rig.selectedPinIds;
@@ -1207,7 +1754,7 @@ export function createEditorStore(
     beginPinDrag(id) {
       // The pointer-down path already applied the intended selection (single
       // or group); a drag must not collapse an existing multi-selection.
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       if (!rig.session.pins.some((pin) => pin.id === id)) return;
       // Pointer-down already set the selection. Capture the current primary so
@@ -1219,7 +1766,7 @@ export function createEditorStore(
       endTransaction();
       // Pointer-up must publish the export tolerance, even if a looser
       // drag-time frame is still pending.
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig !== null && pinPoseChanged(rig.session.pins)) flushPreviewNow();
     },
 
@@ -1227,7 +1774,7 @@ export function createEditorStore(
       const pending = transaction;
       if (pending === null) return;
       transaction = null;
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       cancelScheduledPreview();
       rig.session.restore(pending.entry.snapshot);
@@ -1253,14 +1800,14 @@ export function createEditorStore(
 
     endPinStrengthEdit() {
       endTransaction();
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig !== null && pinPoseChanged(rig.session.pins)) {
         flushPreviewNow(undefined, false, true);
       }
     },
 
     addPinAt(x, y) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return null;
 
       const entry = captureBeforeEdit();
@@ -1325,7 +1872,7 @@ export function createEditorStore(
     },
 
     movePin(id, x, y) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return false;
       const pin = rig.session.pins.find((candidate) => candidate.id === id);
       if (pin === undefined) return false;
@@ -1361,7 +1908,7 @@ export function createEditorStore(
     },
 
     movePins(positions) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       const movable = Object.fromEntries(
         Object.entries(positions).filter(([id]) =>
@@ -1377,7 +1924,7 @@ export function createEditorStore(
     },
 
     setPinFixed(id, fixed) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       const pin = rig.session.pins.find((candidate) => candidate.id === id);
       if (pin === undefined || pin.fixed === fixed) return;
@@ -1406,7 +1953,7 @@ export function createEditorStore(
     },
 
     deletePin(id) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return null;
       const pin = rig.session.pins.find((candidate) => candidate.id === id);
       if (pin === undefined) return null;
@@ -1429,19 +1976,19 @@ export function createEditorStore(
       publishPinEdit(rig, selectedPinId, 'Pin deleted.', true, remaining);
       if (posed) flushPreviewNow();
 
-      const revision = state.rig?.revision;
+      const revision = activeRig(state)?.revision;
       if (revision === undefined) return null;
       return { id, name, revision };
     },
 
     deleteSelectedPin() {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null || rig.selectedPinId === null) return null;
       return store.deletePin(rig.selectedPinId);
     },
 
     createGroup(name) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null || rig.selectedPinIds.length === 0 || state.busy !== null) {
         return null;
       }
@@ -1477,7 +2024,7 @@ export function createEditorStore(
           message: 'Cannot rename a group while a mesh operation is running.',
         };
       }
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null || rig.session.getGroup(name) === undefined) {
         return { status: 'invalid', message: 'Group does not exist.' };
       }
@@ -1516,7 +2063,7 @@ export function createEditorStore(
 
     addSelectedToGroup(name) {
       if (state.busy !== null) return;
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       const group = rig.session.getGroup(name);
       if (group === undefined) return;
@@ -1548,7 +2095,7 @@ export function createEditorStore(
 
     removeSelectedFromGroup(name) {
       if (state.busy !== null) return;
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       const group = rig.session.getGroup(name);
       if (group === undefined) return;
@@ -1580,7 +2127,7 @@ export function createEditorStore(
 
     deleteGroup(name, deletePins) {
       if (state.busy !== null) return null;
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return null;
       const group = rig.session.getGroup(name);
       if (group === undefined) return null;
@@ -1623,7 +2170,7 @@ export function createEditorStore(
         if (posed) flushPreviewNow();
       }
 
-      const revision = state.rig?.revision;
+      const revision = activeRig(state)?.revision;
       if (revision === undefined) return null;
       return { name, memberCount, deletedPins: deletePins, revision };
     },
@@ -1635,7 +2182,7 @@ export function createEditorStore(
           message: 'Cannot rename a pin while a mesh operation is running.',
         };
       }
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) {
         return { status: 'invalid', message: 'Pin does not exist.' };
       }
@@ -1674,7 +2221,7 @@ export function createEditorStore(
     },
 
     setPinStrength(id, strength) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       const pin = rig.session.pins.find((candidate) => candidate.id === id);
       if (pin === undefined) return;
@@ -1697,7 +2244,7 @@ export function createEditorStore(
     },
 
     nudgeSelectedPin(dx, dy) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       const positions: Record<string, [number, number]> = {};
       for (const pin of rig.session.pins) {
@@ -1709,7 +2256,7 @@ export function createEditorStore(
     },
 
     resetPose() {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       if (!pinPoseChanged(rig.session.pins)) {
         commitRig(
@@ -1739,7 +2286,7 @@ export function createEditorStore(
     },
 
     async updateMeshOptions(patch) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null || state.busy !== null) return;
       const currentOptions = rig.session.mesh.generator.options;
       const unchanged = Object.entries(patch).every(
@@ -1758,7 +2305,7 @@ export function createEditorStore(
       );
       // Let the busy state paint before the synchronous mesh pipeline runs.
       await nextPaint();
-      if (state.rig !== rig) return;
+      if (activeRig(state) !== rig) return;
 
       const meshStart = now();
       try {
@@ -1795,7 +2342,7 @@ export function createEditorStore(
     },
 
     updateSolverOptions(patch) {
-      const rig = state.rig;
+      const rig = activeRig(state);
       if (rig === null) return;
       const current = rig.session.solver;
       const next = { ...current, ...patch };
@@ -1860,28 +2407,25 @@ export function createEditorStore(
     },
 
     exportSvg() {
-      const rig = state.rig;
-      if (rig === null || state.artwork === null) {
-        const message = 'Export failed: import an SVG before exporting.';
-        appendOperationWarning('export-failed', message, 'error');
+      const notReady = notReadyMessage('Export');
+      if (notReady !== null) {
+        appendOperationWarning('export-failed', notReady, 'error');
         setState(
           withHistory({
             ...state,
-            statusMessage: message,
-            errorMessage: message,
-            warnings: allWarnings(state.rig),
+            statusMessage: notReady,
+            errorMessage: notReady,
+            warnings: allWarnings(),
           }),
         );
         return;
       }
 
       try {
-        // WYSIWYG export: serialize exactly the pose that is on screen. A
-        // caller that wants a refined pose asks the solver explicitly first;
-        // exporting never replaces the visible field behind the user's back.
-        const field = rig.session.getDeformationField();
-        const result = exportSvgDocument(rig.parsed, field);
-        const fileName = exportedSvgFileName(state.artwork.fileName);
+        // WYSIWYG: export exactly the current pose of every visible layer.
+        const project = projectFromState(state);
+        const result = exportProjectSVG(project);
+        const fileName = exportedSvgFileName(state);
         const bytes = downloadSvgText(fileName, result.svg);
 
         if (result.warnings.length > 0) {
@@ -1897,7 +2441,7 @@ export function createEditorStore(
             ...state,
             statusMessage: `Exported ${fileName} (${size}).`,
             errorMessage: null,
-            warnings: allWarnings(state.rig),
+            warnings: allWarnings(),
           }),
         );
       } catch (error) {
@@ -1908,7 +2452,7 @@ export function createEditorStore(
             ...state,
             statusMessage: message,
             errorMessage: message,
-            warnings: allWarnings(state.rig),
+            warnings: allWarnings(),
           }),
         );
       }

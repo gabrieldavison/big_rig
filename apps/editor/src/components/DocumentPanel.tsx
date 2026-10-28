@@ -65,7 +65,7 @@ export interface DocumentPanelProps {
   active: boolean;
   artwork: ImportedArtwork | null;
   rig: RigEditorState | null;
-  warnings: EditorWarning[];
+  warnings: readonly EditorWarning[];
   disabled: boolean;
   /** Monotonic badge-activation token; a new value focuses the warnings list. */
   warningsFocusRequest: number;

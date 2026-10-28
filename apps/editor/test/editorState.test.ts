@@ -2,29 +2,20 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import {
-  createSessionFromParsed,
-  generateMesh,
-  loadRig,
-  meshBounds,
-  parseSvg,
-  serializeRig,
-  type MeshData,
-  type MeshOptions,
-  type Vec2,
-} from '@big-rig/core';
+import { serializeProject, type MeshOptions } from '@big-rig/core';
 
-import { resolveWorkingViewBox } from '../src/import/viewBox';
 import {
+  activeRig,
   createEditorStore,
+  projectFromState,
   type EditorStore,
-  type ImportedArtwork,
   type RigEditorState,
 } from '../src/state/editorState';
+import { artworkFor, fanArtwork, importLayer } from './projectHelpers';
 
-// Editor store tests run in Node. The rig-load path normally applies the
-// browser-only DOMPurify boundary; stub that one step so `store.loadRig` can be
-// exercised against the committed fixture without a DOM.
+// Editor store tests run in Node. The project-load path normally applies the
+// browser-only DOMPurify boundary; stub that one step so `store.loadProject` can
+// be exercised against committed fixtures without a DOM.
 vi.mock('../src/import/importSvg', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/import/importSvg')>();
   return {
@@ -41,67 +32,15 @@ const SQUARE_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
   '<path d="M1 1 H9 V9 H1 Z" fill="#000"/></svg>';
 
-/** Minimal imported artwork for the store's `completeImport` path. */
-function artworkFor(svg: string): ImportedArtwork {
-  const parsed = parseSvg(svg);
-  const decision = resolveWorkingViewBox(parsed);
-  const meshSource = { ...parsed, viewBox: decision.workingViewBox };
-  return {
-    fileName: 'square.svg',
-    canonicalSource: parsed.svgText,
-    sourceHash: null,
-    domSafeSource: parsed.svgText,
-    parsed,
-    pathOrdinals: parsed.paths.map((_, index) => index),
-    workingViewBox: decision.workingViewBox,
-    preserveAspectRatio: 'xMidYMid meet',
-    viewBoxDecision: decision,
-    pathCount: parsed.paths.length,
-    mesh: generateMesh(meshSource),
-    meshSource,
-    timings: { sanitizeMs: 0, parseMs: 0, meshMs: 0, purifyMs: 0, totalMs: 0 },
-  };
-}
-
-/**
- * A fan mesh whose hub touches every leaf makes reverse Cuthill–McKee order the
- * reduced ARAP system badly enough to exceed the solver's band-memory budget.
- */
-function fanArtwork(leafCount: number): ImportedArtwork {
-  const artwork = artworkFor(SQUARE_SVG);
-  const vertices: Vec2[] = [{ x: 5, y: 5 }];
-  for (let leaf = 1; leaf <= leafCount; leaf += 1) {
-    const angle = (leaf / leafCount) * Math.PI * 2;
-    vertices.push({ x: 5 + 4 * Math.cos(angle), y: 5 + 4 * Math.sin(angle) });
-  }
-  const triangles: [number, number, number][] = [];
-  for (let leaf = 1; leaf < leafCount; leaf += 1) {
-    triangles.push([0, leaf, leaf + 1]);
-  }
-  const mesh: MeshData = {
-    ...artwork.mesh,
-    vertices,
-    triangles,
-    stats: {
-      vertexCount: vertices.length,
-      triangleCount: triangles.length,
-      bbox: meshBounds(vertices),
-      components: 1,
-    },
-    warnings: [],
-  };
-  return { ...artwork, mesh };
-}
-
 function importedStore(): EditorStore {
   const store = createEditorStore();
-  store.completeImport(artworkFor(SQUARE_SVG), []);
+  importLayer(store, artworkFor(SQUARE_SVG));
   return store;
 }
 
 function rigOf(store: EditorStore): RigEditorState {
-  const rig = store.getState().rig;
-  if (rig === null) throw new Error('Expected an imported document.');
+  const rig = activeRig(store.getState());
+  if (rig === null) throw new Error('Expected an imported layer.');
   return rig;
 }
 
@@ -238,7 +177,7 @@ describe('editor preview path policy', () => {
 
   it('leaves definition paths at rest and only deforms rendered artwork', () => {
     const store = createEditorStore();
-    store.completeImport(artworkFor(DEFINITION_PATHS_SVG), []);
+    importLayer(store, artworkFor(DEFINITION_PATHS_SVG));
     const imported = rigOf(store);
     expect(imported.pathRecords).toHaveLength(2);
     expect(imported.pathRecords[0]?.originalPathData).toBe('M2 2 H4 V4 H2 Z');
@@ -321,43 +260,57 @@ describe('editor cage control', () => {
 });
 
 /**
- * The editor neither writes nor migrates rigs itself: it imports with the core
- * defaults and saves `session.serializeRig()`. These assertions cover the cage
- * provenance the editor therefore stores and the old-rig defaulting it inherits.
+ * The editor imports with core defaults and saves the whole project. These
+ * assertions cover cage provenance through project load and project serialize.
  */
 describe('rig cage provenance', () => {
-  it('loads the committed v2 rig as the ink cage and saves a new rig as outer', async () => {
-    const svgText = readFileSync(FIXTURE_SVG, 'utf8');
+  it('loads the committed v3 project as the ink cage and saves an imported default as outer', async () => {
     const rigText = readFileSync(FIXTURE_RIG, 'utf8');
 
-    const loaded = await loadRig({ svg: svgText, rig: rigText });
-    expect(loaded.mesh.generator.options.cage).toBe('ink');
-    expect(loaded.mesh.generator.options.targetEdgeLength).toBe(1);
+    const loadedStore = createEditorStore();
+    expect(
+      await loadedStore.loadProject({
+        fileName: 'ink-gesture.rig.json',
+        text: rigText,
+      }),
+    ).toBe('loaded');
+    const loaded = rigOf(loadedStore);
+    expect(loaded.session.mesh.generator.options.cage).toBe('ink');
+    expect(loaded.session.mesh.generator.options.targetEdgeLength).toBe(1);
 
-    // A default import (generateMesh with no options) records the outer cage and
-    // ARAP, and that is exactly what Save Rig writes out.
-    const parsed = parseSvg(svgText);
-    const imported = createSessionFromParsed(parsed, { mesh: generateMesh(parsed) });
-    expect(imported.mesh.generator.options.cage).toBe('outer');
+    // A default import records the outer cage; project serialization preserves it.
+    const freshStore = createEditorStore();
+    importLayer(
+      freshStore,
+      artworkFor(readFileSync(FIXTURE_SVG, 'utf8'), 'ink-gesture.svg'),
+    );
+    const imported = rigOf(freshStore);
+    expect(imported.session.mesh.generator.options.cage).toBe('outer');
 
-    const saved = await serializeRig(imported, { fileName: 'ink-gesture.svg' });
-    expect(saved.mesh.generator.options.cage).toBe('outer');
-    expect(saved.version).toBe(2);
+    const saved = await serializeProject(projectFromState(freshStore.getState()), {
+      createdAt: '2026-10-20T00:00:00.000Z',
+    });
+    expect(saved.version).toBe(3);
+    expect(saved.layers[0]!.mesh.generator.options.cage).toBe('outer');
 
-    // A stored rig without a `cage` field (an old rig) resolves to ink on load.
+    // A stored project without a `cage` field resolves to ink on load.
     const legacy = JSON.parse(rigText) as {
-      mesh: { generator: { options: Record<string, unknown> } };
+      layers: { mesh: { generator: { options: Record<string, unknown> } } }[];
     };
-    delete legacy.mesh.generator.options['cage'];
-    const reloaded = await loadRig({ svg: svgText, rig: legacy });
-    expect(reloaded.mesh.generator.options.cage).toBe('ink');
+    delete legacy.layers[0]!.mesh.generator.options['cage'];
+    const legacyStore = createEditorStore();
+    await legacyStore.loadProject({
+      fileName: 'legacy.rig.json',
+      text: JSON.stringify(legacy),
+    });
+    expect(rigOf(legacyStore).session.mesh.generator.options.cage).toBe('ink');
   });
 });
 
 describe('solver failure surfacing', () => {
   it('reports a too-dense mesh as solver-failed and keeps the editor usable', () => {
     const store = createEditorStore();
-    store.completeImport(fanArtwork(1500), []);
+    importLayer(store, fanArtwork(1500));
     // Pin a leaf, not the hub: eliminating the hub would turn the reduced graph
     // into a path with a tiny bandwidth and hide the over-budget case.
     const leaf = rigOf(store).session.mesh.vertices[1]!;
@@ -372,7 +325,7 @@ describe('solver failure surfacing', () => {
     }).not.toThrow();
 
     const state = store.getState();
-    expect(state.rig).not.toBeNull();
+    expect(activeRig(state)).not.toBeNull();
     const failure = state.warnings.find((warning) => warning.code === 'solver-failed');
     expect(failure).toBeDefined();
     expect(failure?.message).toMatch(/memory budget/i);
@@ -385,7 +338,7 @@ describe('solver failure surfacing', () => {
       store.flushPreview();
       store.endPinDrag();
     }).not.toThrow();
-    expect(store.getState().rig).not.toBeNull();
+    expect(activeRig(store.getState())).not.toBeNull();
   });
 });
 
@@ -419,9 +372,10 @@ describe('group commands', () => {
 
   it('returns null with an empty selection and leaves history and dirty unchanged', () => {
     const store = importedStore();
+    const dirtyBefore = store.getState().dirty;
     expect(store.createGroup('Hands')).toBeNull();
     expect(store.getState().canUndo).toBe(false);
-    expect(store.getState().dirty).toBe(false);
+    expect(store.getState().dirty).toBe(dirtyBefore);
   });
 
   it('rejects a duplicate group name without pushing history', () => {
@@ -444,15 +398,9 @@ describe('group commands', () => {
 
   it('loads the task-05 fixture groups and keeps group selection clean', async () => {
     const store = createEditorStore();
-    const outcome = await store.loadRig({
-      rig: {
-        fileName: 'ink-gesture.rig.json',
-        text: readFileSync(FIXTURE_RIG, 'utf8'),
-      },
-      svg: {
-        fileName: 'ink-gesture.svg',
-        text: readFileSync(FIXTURE_SVG, 'utf8'),
-      },
+    const outcome = await store.loadProject({
+      fileName: 'ink-gesture.rig.json',
+      text: readFileSync(FIXTURE_RIG, 'utf8'),
     });
 
     expect(outcome).toBe('loaded');

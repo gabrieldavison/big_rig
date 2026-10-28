@@ -5,17 +5,21 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import {
-  loadRig,
-  migrateRig,
+  loadProject,
+  normalizeRigLayerNames,
   normalizeRigNames,
-  parseRigDocument,
-  serializeRig,
+  serializeProject,
   type RigDocument,
 } from '../../src/index';
-import { FIXED_TIME, syntheticSession } from './helpers';
+import {
+  FIXED_TIME,
+  sampleLayerDocument,
+  singleLayerProject,
+  syntheticSession,
+} from './helpers';
 
 function namesOf(document: unknown): string[] {
-  const record = document as { pins?: { name?: string }[]; groups?: { name?: string }[] };
+  const record = document as { pins?: { name?: string }[] };
   return (record.pins ?? []).map((pin) => pin.name ?? '');
 }
 
@@ -24,10 +28,30 @@ function groupNamesOf(document: unknown): string[] {
   return (record.groups ?? []).map((group) => group.name ?? '');
 }
 
+function layerOfNames(document: unknown): {
+  pins: string[];
+  groups: string[];
+  id: string;
+  name: string;
+} {
+  const layer = document as {
+    id: string;
+    name: string;
+    pins?: { name?: string }[];
+    groups?: { name?: string }[];
+  };
+  return {
+    id: layer.id,
+    name: layer.name,
+    pins: (layer.pins ?? []).map((pin) => pin.name ?? ''),
+    groups: (layer.groups ?? []).map((group) => group.name ?? ''),
+  };
+}
+
 async function currentDocument(): Promise<RigDocument> {
   const session = syntheticSession();
   session.addPin({ x: 7, y: 3, name: 'Hand' });
-  return serializeRig(session, { createdAt: FIXED_TIME });
+  return serializeProject(singleLayerProject(session), { createdAt: FIXED_TIME });
 }
 
 describe('normalizeRigNames', () => {
@@ -110,73 +134,168 @@ describe('normalizeRigNames', () => {
   });
 });
 
-describe('name normalization through migration and loading', () => {
-  it('makes a duplicate/blank-name document schema-valid through migrateRig', async () => {
-    const document = await currentDocument();
-    const pin = document.pins[0]!;
-
-    const migrated = migrateRig({
-      ...document,
+describe('normalizeRigLayerNames', () => {
+  it('normalizes pins and groups inside one layer only', () => {
+    const layer = {
+      ...sampleLayerDocument(),
       pins: [
-        { ...pin, name: '' },
-        { ...pin, id: 'pin-2', name: '  ' },
-        { ...pin, id: 'pin-3', name: 'Hand' },
+        { ...sampleLayerDocument().pins[0]!, name: 'Arm' },
+        { ...sampleLayerDocument().pins[0]!, id: 'pin-2', name: 'Arm' },
+        { ...sampleLayerDocument().pins[0]!, id: 'pin-3', name: '  ' },
       ],
-    });
+      groups: [
+        { id: 'group-1', name: '', pinIds: ['pin-1'] },
+        { id: 'group-2', name: 'Arm', pinIds: ['pin-2'] },
+      ],
+    };
 
-    expect(migrated.pins.map((entry) => entry.name)).toEqual(['Pin 1', 'Pin 2', 'Hand']);
-    expect(() => parseRigDocument(migrated)).not.toThrow();
+    const result = normalizeRigLayerNames(layer);
+    const normalized = layerOfNames(result.layer);
+
+    expect(normalized.id).toBe('layer-1');
+    expect(normalized.name).toBe('body');
+    expect(normalized.pins).toEqual(['Arm', 'Arm 2', 'Pin 3']);
+    expect(normalized.groups).toEqual(['Group 1', 'Arm']);
+    expect(result.changes.map((change) => change.kind)).toEqual([
+      'pin',
+      'pin',
+      'group',
+    ]);
+    expect(layer.pins.map((pin) => pin.name)).toEqual(['Arm', 'Arm', '  ']);
   });
 
-  it('warns once on load and re-serializes a clean, reloadable document', async () => {
+  it('is idempotent and leaves clean layers as the same reference', () => {
+    const layer = { ...sampleLayerDocument(), pins: [], groups: [] };
+    const clean = normalizeRigLayerNames(layer);
+    expect(clean.changes).toEqual([]);
+    expect(clean.layer).toBe(layer);
+
+    const dirty = {
+      ...layer,
+      pins: [
+        { ...sampleLayerDocument().pins[0]!, name: 'A' },
+        { ...sampleLayerDocument().pins[0]!, id: 'pin-2', name: 'A' },
+      ],
+    };
+    const first = normalizeRigLayerNames(dirty);
+    const second = normalizeRigLayerNames(first.layer);
+    expect(second.changes).toEqual([]);
+    expect(second.layer).toEqual(first.layer);
+  });
+
+  it('returns malformed layers unchanged', () => {
+    expect(normalizeRigLayerNames(42)).toEqual({ layer: 42, changes: [] });
+    const malformed = { pins: 'junk', groups: [{ name: 7 }] };
+    expect(normalizeRigLayerNames(malformed).changes).toEqual([]);
+  });
+});
+
+describe('name normalization during project loading', () => {
+  it('repairs duplicate and blank pin/group names before schema validation', async () => {
     const session = syntheticSession();
     session.addPin({ x: 7, y: 3, name: 'Hand' });
-    const document = await serializeRig(session, {
+    const document = await serializeProject(singleLayerProject(session), {
       createdAt: FIXED_TIME,
-      embedSource: true,
     });
-    const pin = document.pins[0]!;
+    const layer = document.layers[0]!;
+    const pin = layer.pins[0]!;
 
-    const loaded = await loadRig({
-      rig: {
-        ...document,
-        pins: [
-          { ...pin, name: 'Dup' },
-          { ...pin, id: 'pin-2', name: 'Dup' },
-          { ...pin, id: 'pin-3', name: '   ' },
-        ],
-      },
-    });
+    const tampered: RigDocument = {
+      ...document,
+      layers: [
+        {
+          ...layer,
+          pins: [
+            { ...pin, name: 'Dup' },
+            { ...pin, id: 'pin-2', name: 'Dup' },
+            { ...pin, id: 'pin-3', name: '   ' },
+          ],
+          groups: [
+            { id: 'group-1', name: '', pinIds: ['pin-1'] },
+            { id: 'group-2', name: 'Dup', pinIds: ['pin-2'] },
+          ],
+        },
+      ],
+    };
 
-    const nameWarnings = loaded.warnings.filter(
+    const loaded = await loadProject({ rig: tampered });
+    const loadedLayer = loaded.layers[0]!;
+    const nameWarnings = loadedLayer.session.warnings.filter(
       (warning) => warning.code === 'rig-names-disambiguated',
     );
     expect(nameWarnings).toHaveLength(1);
-    expect(loaded.pins.map((entry) => entry.name)).toEqual(['Dup', 'Dup 2', 'Pin 3']);
+    expect(nameWarnings[0]!.message).toMatch(/layer "body"/);
+    expect(loadedLayer.session.pins.map((entry) => entry.name)).toEqual([
+      'Dup',
+      'Dup 2',
+      'Pin 3',
+    ]);
+    expect(loadedLayer.session.groups.map((group) => group.name)).toEqual([
+      'Group 1',
+      'Dup',
+    ]);
 
-    const reserialized = await serializeRig(loaded, {
-      createdAt: FIXED_TIME,
-      embedSource: true,
-    });
-    const reloaded = await loadRig({ rig: reserialized });
+    const reserialized = await serializeProject(loaded, { createdAt: FIXED_TIME });
+    const reloaded = await loadProject({ rig: reserialized });
     expect(
-      reloaded.warnings.some((warning) => warning.code === 'rig-names-disambiguated'),
+      reloaded.layers[0]!.session.warnings.some(
+        (warning) => warning.code === 'rig-names-disambiguated',
+      ),
+    ).toBe(false);
+  });
+
+  it('repairs names independently per layer', async () => {
+    const document = await currentDocument();
+    const base = document.layers[0]!;
+    const pin = base.pins[0]!;
+    const twoLayers: RigDocument = {
+      ...document,
+      layers: [
+        {
+          ...base,
+          pins: [
+            { ...pin, name: 'Arm' },
+            { ...pin, id: 'pin-2', name: 'Arm' },
+          ],
+        },
+        {
+          ...base,
+          id: 'layer-2',
+          name: 'face',
+          pins: [{ ...pin, id: 'pin-3', name: 'Arm' }],
+        },
+      ],
+    };
+
+    const loaded = await loadProject({ rig: twoLayers });
+    expect(loaded.layers[0]!.session.pins.map((entry) => entry.name)).toEqual([
+      'Arm',
+      'Arm 2',
+    ]);
+    expect(loaded.layers[1]!.session.pins.map((entry) => entry.name)).toEqual(['Arm']);
+    expect(
+      loaded.layers[0]!.session.warnings.some(
+        (warning) => warning.code === 'rig-names-disambiguated',
+      ),
+    ).toBe(true);
+    expect(
+      loaded.layers[1]!.session.warnings.some(
+        (warning) => warning.code === 'rig-names-disambiguated',
+      ),
     ).toBe(false);
   });
 
   it('adds no name warning for the unmodified fixture', async () => {
-    const svg = readFileSync(
-      new URL('../../../../fixtures/ink-gesture.svg', import.meta.url),
-      'utf8',
-    );
     const rig = readFileSync(
       new URL('../../../../fixtures/ink-gesture.rig.json', import.meta.url),
       'utf8',
     );
 
-    const session = await loadRig({ rig, svg });
+    const project = await loadProject({ rig });
     expect(
-      session.warnings.some((warning) => warning.code === 'rig-names-disambiguated'),
+      project.layers[0]!.session.warnings.some(
+        (warning) => warning.code === 'rig-names-disambiguated',
+      ),
     ).toBe(false);
   });
 });

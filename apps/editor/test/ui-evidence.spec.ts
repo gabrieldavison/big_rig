@@ -11,7 +11,6 @@ import {
   importFixture,
   meshCenters,
   openDetails,
-  openSaveOptions,
   showInspectorTab,
 } from './editorHelpers';
 
@@ -41,7 +40,7 @@ test('1440×900 desktop review states', async ({ page }) => {
   mkdirSync(ASSETS_DIR, { recursive: true });
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await capture(page, 'empty-1440');
 
   await importFixture(page);
@@ -54,11 +53,6 @@ test('1440×900 desktop review states', async ({ page }) => {
   await capture(page, 'details-1440');
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('details-popover')).toHaveCount(0);
-
-  await openSaveOptions(page);
-  await capture(page, 'save-options-1440');
-  await page.keyboard.press('Escape');
-  await expect(page.getByTestId('save-options-popover')).toHaveCount(0);
 
   await page.getByTestId('help-button').click();
   await expect(page.getByTestId('shortcut-help-dialog')).toBeVisible();
@@ -73,7 +67,7 @@ test('1440×900 desktop review states', async ({ page }) => {
   await expect(page.getByTestId('delete-toast')).toHaveCount(0);
 
   // Warnings state uses the unsupported-content fixture and a fresh document.
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, fixturePath('unsupported-content.svg'));
   await expectImported(page);
   await showInspectorTab(page, 'document');

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
 import {
+  activeArtworkRoot,
   INK_GESTURE,
   INK_GESTURE_POSED,
   INK_GESTURE_RIG,
@@ -11,7 +12,7 @@ import {
   detailsNumber,
   detailsText,
   filePayload,
-  loadRigFiles,
+  loadProjectPayload,
   maxTokenDelta,
   showInspectorTab,
 } from './editorHelpers';
@@ -74,16 +75,16 @@ function filePayloadFromPath(name: string, mimeType: string, path: string) {
 }
 
 async function loadExampleRig(page: Page): Promise<void> {
-  await page.goto('/');
-  await loadRigFiles(page, [
+  await page.goto('/?bridge=off');
+  await loadProjectPayload(page, [
     filePayloadFromPath('ink-gesture.rig.json', 'application/json', INK_GESTURE_RIG),
     filePayloadFromPath('ink-gesture.svg', 'image/svg+xml', INK_GESTURE),
   ]);
   await expect(page.getByTestId('status-message')).toContainText(
     /Loaded ink-gesture\.rig\.json/,
   );
-  await expect(page.getByTestId('artwork-root')).toBeVisible();
-  expect(await detailsText(page, 'status-rig-file')).toContain('paired · hash match');
+  await expect(activeArtworkRoot(page)).toBeVisible();
+  expect(await detailsText(page, 'status-rig-file')).toContain('hash match');
 }
 
 function committedPathData(): string[] {
@@ -129,7 +130,7 @@ test('the editor loads the committed example rig and reproduces its pose', async
   expect(await detailsNumber(page, 'status-vertices')).toBe(1377);
   expect(await detailsNumber(page, 'status-triangles')).toBe(2154);
 
-  // The committed v2 rig stores its original provenance: the ink cage at 1.0-unit
+  // The committed v3 project stores its original provenance: the ink cage at 1.0-unit
   // density, and loading it reuses the stored mesh (no rebuild).
   await showInspectorTab(page, 'document');
   await expect(page.getByTestId('mesh-cage')).toHaveText('Ink with holes');
@@ -164,7 +165,7 @@ test('the editor loads the committed example rig and reproduces its pose', async
   const downloadPromise = page.waitForEvent('download');
   await page.getByTestId('export-svg').click();
   const download = await downloadPromise;
-  expect(download.suggestedFilename()).toBe('ink-gesture-deformed.svg');
+  expect(download.suggestedFilename()).toBe('ink-gesture-posed.svg');
   const downloadPath = await download.path();
   expect(downloadPath).not.toBeNull();
   if (downloadPath !== null) {

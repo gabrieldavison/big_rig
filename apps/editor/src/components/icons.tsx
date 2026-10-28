@@ -107,10 +107,12 @@ export function DetailsIcon(props: IconProps) {
   );
 }
 
-export function SaveCaretIcon(props: IconProps) {
+export function HideUiIcon(props: IconProps) {
   return (
     <IconBase {...props}>
-      <path d="m6 8 4 4 4-4" />
+      <rect x="3" y="4" width="14" height="12" rx="2" />
+      <path d="m4 14 4-4 3 3 2-2 3 3" />
+      <circle cx="13" cy="7.5" r="1" />
     </IconBase>
   );
 }
@@ -155,10 +157,10 @@ export {
   DetailsIcon as Details,
   FitIcon as Fit,
   HelpIcon as Help,
+  HideUiIcon as HideUi,
   MeshIcon as Mesh,
   RedoIcon as Redo,
   ResetIcon as Reset,
-  SaveCaretIcon as SaveCaret,
   UndoIcon as Undo,
   WarningIcon as Warning,
   Zoom100Icon as Zoom100,

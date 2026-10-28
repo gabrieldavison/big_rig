@@ -14,7 +14,7 @@ test('inspector defaults to Pins with semantic, keyboard-operable tabs and both 
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
-  await page.goto('/');
+  await page.goto('/?bridge=off');
 
   const inspector = page.getByRole('complementary', { name: 'Inspector' });
   await expect(inspector).toBeVisible();
@@ -23,6 +23,7 @@ test('inspector defaults to Pins with semantic, keyboard-operable tabs and both 
   const tabList = page.getByRole('tablist', { name: 'Inspector sections' });
   await expect(tabList).toBeVisible();
   const pinsTab = page.getByTestId('pins-tab');
+  const layersTab = page.getByTestId('layers-tab');
   const documentTab = page.getByTestId('document-tab');
 
   // Stable IDs, ARIA wiring, and both panels stay mounted.
@@ -32,16 +33,24 @@ test('inspector defaults to Pins with semantic, keyboard-operable tabs and both 
   await expect(documentTab).toHaveAttribute('role', 'tab');
   await expect(documentTab).toHaveAttribute('aria-selected', 'false');
   await expect(documentTab).toHaveAttribute('aria-controls', 'document-panel');
+  await expect(layersTab).toHaveAttribute('role', 'tab');
+  await expect(layersTab).toHaveAttribute('aria-selected', 'false');
+  await expect(layersTab).toHaveAttribute('aria-controls', 'layers-panel');
 
   const pinsPanel = page.getByTestId('pins-panel');
+  const layersPanel = page.getByTestId('layers-panel');
   const documentPanel = page.getByTestId('document-panel');
   await expect(pinsPanel).toHaveCount(1);
+  await expect(layersPanel).toHaveCount(1);
   await expect(documentPanel).toHaveCount(1);
   await expect(pinsPanel).toHaveAttribute('role', 'tabpanel');
   await expect(pinsPanel).toHaveAttribute('aria-labelledby', 'pins-tab');
   await expect(documentPanel).toHaveAttribute('role', 'tabpanel');
   await expect(documentPanel).toHaveAttribute('aria-labelledby', 'document-tab');
+  await expect(layersPanel).toHaveAttribute('role', 'tabpanel');
+  await expect(layersPanel).toHaveAttribute('aria-labelledby', 'layers-tab');
   await expect(pinsPanel).toBeVisible();
+  await expect(layersPanel).toBeHidden();
   await expect(documentPanel).toBeHidden();
 
   // Empty states are accurate and actionable.
@@ -54,10 +63,14 @@ test('inspector defaults to Pins with semantic, keyboard-operable tabs and both 
   );
 
   // Mouse switching.
-  await documentTab.click();
-  await expect(documentTab).toHaveAttribute('aria-selected', 'true');
+  await layersTab.click();
+  await expect(layersTab).toHaveAttribute('aria-selected', 'true');
   await expect(pinsTab).toHaveAttribute('aria-selected', 'false');
   await expect(pinsPanel).toBeHidden();
+  await expect(layersPanel).toBeVisible();
+  await documentTab.click();
+  await expect(documentTab).toHaveAttribute('aria-selected', 'true');
+  await expect(layersPanel).toBeHidden();
   await expect(documentPanel).toBeVisible();
   await pinsTab.click();
   await expect(pinsTab).toHaveAttribute('aria-selected', 'true');
@@ -65,6 +78,9 @@ test('inspector defaults to Pins with semantic, keyboard-operable tabs and both 
 
   // Arrow/Home/End navigation activates and focuses tabs (wrapping included).
   await pinsTab.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(layersTab).toBeFocused();
+  await expect(layersTab).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('ArrowRight');
   await expect(documentTab).toBeFocused();
   await expect(documentTab).toHaveAttribute('aria-selected', 'true');

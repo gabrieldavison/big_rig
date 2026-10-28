@@ -1,20 +1,23 @@
-import type { MeshOptions, Pin, PinGroup, SolverOptions } from '@big-rig/core';
+import type { MeshOptions, Pin, PinGroup, Placement, SolverOptions } from '@big-rig/core';
 
 import type {
   EditorWarning,
   ImportedArtwork,
+  LayerEditorState,
   NameMutationResult,
   RigEditorState,
 } from '../state/editorState';
 import { DocumentPanel } from './DocumentPanel';
 import { CollapseIcon } from './icons';
+import { LayersPanel } from './LayersPanel';
 import { PinsPanel } from './PinsPanel';
 import { TabBar } from './TabBar';
 
-export type InspectorTabId = 'pins' | 'document';
+export type InspectorTabId = 'pins' | 'layers' | 'document';
 
 const INSPECTOR_TABS = [
   { id: 'pins', label: 'Pins' },
+  { id: 'layers', label: 'Layers' },
   { id: 'document', label: 'Document' },
 ] as const;
 
@@ -23,7 +26,7 @@ interface InspectorProps {
   rig: RigEditorState | null;
   selectedPin: Pin | null;
   selectedPinCount: number;
-  warnings: EditorWarning[];
+  warnings: readonly EditorWarning[];
   busy: string | null;
   activeTab: InspectorTabId;
   collapsed: boolean;
@@ -32,6 +35,10 @@ interface InspectorProps {
   editingGroupId: string | null;
   groupRenameRequest: number;
   warningsFocusRequest: number;
+  layers: readonly LayerEditorState[];
+  activeLayerId: string | null;
+  editingLayerId: string | null;
+  layerRenameRequest: number;
   onTabChange: (tab: InspectorTabId) => void;
   onCollapse: () => void;
   onBeginPinRename: (id: string) => void;
@@ -56,11 +63,20 @@ interface InspectorProps {
   onDeletePin: (id: string) => void;
   onMeshOptionChange: (patch: MeshOptions) => void;
   onSolverChange: (patch: Partial<SolverOptions>) => void;
+  onSelectLayer: (id: string) => void;
+  onBeginLayerRename: (id: string) => void;
+  onEndLayerRename: () => void;
+  onRenameLayer: (id: string, name: string) => NameMutationResult;
+  onSetLayerVisible: (id: string, visible: boolean) => void;
+  onSetLayerPlacement: (id: string, patch: Partial<Placement>) => void;
+  onMoveLayer: (id: string, direction: 'up' | 'down') => void;
+  onRequestDeleteLayer: (id: string) => void;
+  onAddLayer: () => void;
 }
 
 /**
- * Inspector landmark: heading, busy notice, `Pins` / `Document` tabs, and both
- * tab panels. Both panels stay mounted (decision D13); the inactive one is
+ * Inspector landmark: heading, busy notice, `Pins` / `Layers` / `Document` tabs,
+ * and all three tab panels. Panels stay mounted (decision D13); inactive ones are
  * `hidden`, so inline drafts survive a tab switch and warnings focus stays
  * deterministic.
  */
@@ -78,6 +94,10 @@ export function Inspector({
   editingGroupId,
   groupRenameRequest,
   warningsFocusRequest,
+  layers,
+  activeLayerId,
+  editingLayerId,
+  layerRenameRequest,
   onTabChange,
   onCollapse,
   onBeginPinRename,
@@ -102,6 +122,15 @@ export function Inspector({
   onDeletePin,
   onMeshOptionChange,
   onSolverChange,
+  onSelectLayer,
+  onBeginLayerRename,
+  onEndLayerRename,
+  onRenameLayer,
+  onSetLayerVisible,
+  onSetLayerPlacement,
+  onMoveLayer,
+  onRequestDeleteLayer,
+  onAddLayer,
 }: InspectorProps) {
   const pins = rig?.session.pins ?? [];
   const groups = rig?.session.groups ?? [];
@@ -140,7 +169,9 @@ export function Inspector({
         <TabBar
           items={INSPECTOR_TABS}
           activeId={activeTab}
-          onChange={(id) => onTabChange(id === 'document' ? 'document' : 'pins')}
+          onChange={(id) => {
+            if (id === 'pins' || id === 'layers' || id === 'document') onTabChange(id);
+          }}
           ariaLabel="Inspector sections"
           testIdPrefix="inspector"
           getIds={(id) => ({ tab: `${id}-tab`, panel: `${id}-panel` })}
@@ -178,6 +209,24 @@ export function Inspector({
         onAddSelectedToGroup={onAddSelectedToGroup}
         onRemoveSelectedFromGroup={onRemoveSelectedFromGroup}
         onRequestDeleteGroup={onRequestDeleteGroup}
+      />
+
+      <LayersPanel
+        active={activeTab === 'layers'}
+        layers={layers}
+        activeLayerId={activeLayerId}
+        busy={busy}
+        editingLayerId={editingLayerId}
+        renameRequest={layerRenameRequest}
+        onSelectLayer={onSelectLayer}
+        onBeginRename={onBeginLayerRename}
+        onEndRename={onEndLayerRename}
+        onRenameLayer={onRenameLayer}
+        onSetLayerVisible={onSetLayerVisible}
+        onSetLayerPlacement={onSetLayerPlacement}
+        onMoveLayer={onMoveLayer}
+        onRequestDeleteLayer={onRequestDeleteLayer}
+        onAddLayer={onAddLayer}
       />
 
       <DocumentPanel

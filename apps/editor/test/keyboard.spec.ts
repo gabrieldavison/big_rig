@@ -10,7 +10,7 @@ import {
   captureConsoleErrors,
   filePayload,
   importFixture,
-  loadRigFiles,
+  loadProjectPayload,
   meshCenters,
   showInspectorTab,
   waitForRest,
@@ -158,8 +158,8 @@ test('focused pins can be selected and toggled from the keyboard', async ({ page
 
 test('tab arrow navigation switches tabs without nudging the selected pin', async ({ page }) => {
   const consoleCapture = captureConsoleErrors(page);
-  await page.goto('/');
-  await loadRigFiles(page, [
+  await page.goto('/?bridge=off');
+  await loadProjectPayload(page, [
     filePayload(
       'ink-gesture.rig.json',
       'application/json',
@@ -186,8 +186,8 @@ test('tab arrow navigation switches tabs without nudging the selected pin', asyn
 
   await page.getByTestId('pins-tab').focus();
   await page.keyboard.press('ArrowRight');
-  await expect(page.getByTestId('document-tab')).toBeFocused();
-  await expect(page.getByTestId('document-tab')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('layers-tab')).toBeFocused();
+  await expect(page.getByTestId('layers-tab')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('pins-panel')).toBeHidden();
 
   await page.keyboard.press('Shift+ArrowLeft');

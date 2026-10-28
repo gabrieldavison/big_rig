@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -8,15 +7,14 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 
-import type { Pin, Vec2 } from '@big-rig/core';
+import type { Pin, Placement, Vec2, ViewBox } from '@big-rig/core';
 
-import { meshWireframePath } from '../artboard/meshPath';
-import { clearArtwork, mountArtwork } from '../import/mountArtwork';
 import type {
   ImportPhase,
   ImportedArtwork,
   RigEditorState,
 } from '../state/editorState';
+import { pointToLayer } from '../state/placement';
 import {
   cameraRect,
   fitViewport,
@@ -24,17 +22,29 @@ import {
   zoomAtPoint,
   type ViewportState,
 } from '../state/viewport';
-import { PinLayer } from './PinLayer';
+import { LayerCanvas } from './LayerCanvas';
+
+/** One project layer as the artboard needs to render it. */
+export interface ArtboardLayer {
+  readonly id: string;
+  readonly name: string;
+  readonly visible: boolean;
+  readonly placement: Placement;
+  readonly phase: ImportPhase;
+  readonly errorMessage: string | null;
+  readonly artwork: ImportedArtwork | null;
+  readonly rig: RigEditorState | null;
+}
 
 export interface ArtboardProps {
-  artwork: ImportedArtwork | null;
-  phase: ImportPhase;
-  errorMessage: string | null;
+  artboard: ViewBox;
+  layers: readonly ArtboardLayer[];
+  activeLayerId: string | null;
   meshVisible: boolean;
+  uiHidden: boolean;
   viewport: ViewportState;
-  rig: RigEditorState | null;
   onViewportChange: (viewport: ViewportState) => void;
-  onMountError: (message: string) => void;
+  onMountError: (layerId: string, message: string) => void;
   onOpenSvg: () => void;
   onLoadRig: () => void;
   onDragReadout: (point: Vec2 | null) => void;
@@ -43,7 +53,6 @@ export interface ArtboardProps {
   onTogglePinSelection: (id: string) => void;
   onAddPin: (x: number, y: number) => void;
   onBeginPinDrag: (id: string) => void;
-  /** Move every selected movable pin by the same root-coordinate pose. */
   onMovePins: (positions: Readonly<Record<string, readonly [number, number]>>) => void;
   onEndPinDrag: () => void;
   onCancelPinDrag: () => void;
@@ -117,12 +126,12 @@ function isTextEntryTarget(target: EventTarget | null): boolean {
 }
 
 export function Artboard({
-  artwork,
-  phase,
-  errorMessage,
+  artboard,
+  layers,
+  activeLayerId,
   meshVisible,
+  uiHidden,
   viewport,
-  rig,
   onViewportChange,
   onMountError,
   onOpenSvg,
@@ -140,8 +149,7 @@ export function Artboard({
   const mainRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<SVGSVGElement>(null);
-  const artworkHostRef = useRef<SVGGElement>(null);
-  const mountedPathsRef = useRef<SVGPathElement[]>([]);
+  const layerGroupRefs = useRef(new Map<string, SVGGElement>());
   const dragRef = useRef<PanDrag | null>(null);
   const pinDragRef = useRef<PinDrag | null>(null);
   const marqueeRef = useRef<MarqueeDrag | null>(null);
@@ -200,12 +208,21 @@ export function Artboard({
     };
   }, []);
 
+  const activeLayer =
+    activeLayerId === null
+      ? null
+      : (layers.find((layer) => layer.id === activeLayerId) ?? null);
+  const activeRig = activeLayer?.rig ?? null;
+  const activeArtwork = activeLayer?.artwork ?? null;
+  const activePhase = activeLayer?.phase ?? 'empty';
+  const activePlacement = activeLayer?.placement ?? { x: 0, y: 0, scale: 1 };
+  const hasSurface = layers.length > 0;
+
   const availableWidth = size.width > 0 ? size.width : 800;
   const availableHeight = size.height > 0 ? size.height : 600;
-  const effectiveViewport =
-    artwork !== null && viewport.fitted
-      ? fitViewport(artwork.workingViewBox, availableWidth, availableHeight)
-      : viewport;
+  const effectiveViewport = viewport.fitted
+    ? fitViewport(artboard, availableWidth, availableHeight)
+    : viewport;
   const camera = cameraRect(effectiveViewport, availableWidth, availableHeight);
 
   // Keep the latest camera and callback reachable from the native wheel
@@ -216,7 +233,7 @@ export function Artboard({
 
   useEffect(() => {
     const surface = surfaceRef.current;
-    if (artwork === null || surface === null) return;
+    if (!hasSurface || surface === null) return;
 
     const onWheel = (event: WheelEvent): void => {
       const state = wheelStateRef.current;
@@ -267,51 +284,12 @@ export function Artboard({
     // there. A native non-passive listener keeps page scroll/browser zoom off.
     surface.addEventListener('wheel', onWheel, { passive: false });
     return () => surface.removeEventListener('wheel', onWheel);
-  }, [artwork]);
+  }, [hasSurface]);
 
   useEffect(() => {
-    if (artwork === null || !viewport.fitted || size.width <= 0 || size.height <= 0) return;
-    onViewportChange(fitViewport(artwork.workingViewBox, size.width, size.height));
-  }, [artwork, onViewportChange, size.height, size.width, viewport.fitted]);
-
-  useEffect(() => {
-    const host = artworkHostRef.current;
-    if (artwork === null || host === null) return;
-
-    try {
-      const mounted = mountArtwork(host, artwork);
-      mountedPathsRef.current = Array.from(
-        mounted.querySelectorAll<SVGPathElement>('path'),
-      );
-    } catch (error) {
-      mountedPathsRef.current = [];
-      onMountError(error instanceof Error ? error.message : String(error));
-      return;
-    }
-
-    return () => {
-      mountedPathsRef.current = [];
-      clearArtwork(host);
-    };
-  }, [artwork, onMountError]);
-
-  // Preview `d` is written onto the already-mounted DOM paths (not through React)
-  // because the imported artwork is a nested SVG tree. A `null` entry restores
-  // the parsed original `d` byte-for-byte, which is the reset contract.
-  useEffect(() => {
-    const records = artwork?.parsed.paths;
-    const paths = mountedPathsRef.current;
-    if (artwork === null || records === undefined || paths.length === 0) return;
-
-    records.forEach((record, index) => {
-      const ordinal = artwork.pathOrdinals[index];
-      if (ordinal === undefined || ordinal < 0) return;
-      const element = paths[ordinal];
-      if (element === undefined) return;
-      const next = rig?.previewPaths[index] ?? record.originalPathData;
-      if (element.getAttribute('d') !== next) element.setAttribute('d', next);
-    });
-  }, [artwork, rig?.previewPaths]);
+    if (!hasSurface || !viewport.fitted || size.width <= 0 || size.height <= 0) return;
+    onViewportChange(fitViewport(artboard, size.width, size.height));
+  }, [artboard, hasSurface, onViewportChange, size.height, size.width, viewport.fitted]);
 
   // Escape cancels a pin drag by restoring the drag-start position, and cancels
   // an in-progress selection marquee. Capture on window so this runs before the
@@ -341,12 +319,6 @@ export function Artboard({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [onCancelPinDrag, onDragReadout]);
 
-  const displayMesh = rig?.session.mesh ?? artwork?.mesh ?? null;
-  const wireframePath = useMemo(
-    () => (displayMesh === null ? '' : meshWireframePath(displayMesh)),
-    [displayMesh],
-  );
-
   /** Convert client/CSS pixels to root viewBox user coordinates. */
   const screenToRoot = (clientX: number, clientY: number): Vec2 | null => {
     const svg = canvasRef.current;
@@ -373,10 +345,40 @@ export function Artboard({
     };
   };
 
+  /**
+   * Convert client CSS pixels to one layer's local coordinates through its
+   * placement group CTM. Falls back to root coordinates plus inverse placement.
+   */
+  const screenToLayer = (
+    layerId: string,
+    clientX: number,
+    clientY: number,
+  ): Vec2 | null => {
+    const group = layerGroupRefs.current.get(layerId);
+    const svg = canvasRef.current;
+    if (group !== undefined && svg !== null) {
+      const matrix = group.getScreenCTM();
+      if (matrix !== null) {
+        const point = svg.createSVGPoint();
+        point.x = clientX;
+        point.y = clientY;
+        const local = point.matrixTransform(matrix.inverse());
+        if (Number.isFinite(local.x) && Number.isFinite(local.y)) {
+          return { x: local.x, y: local.y };
+        }
+      }
+    }
+    const root = screenToRoot(clientX, clientY);
+    const layer = layers.find((candidate) => candidate.id === layerId);
+    if (root === null || layer === undefined) return root;
+    return pointToLayer(layer.placement, root);
+  };
+
   const onPinKeyDown = (
     event: ReactKeyboardEvent<SVGGElement>,
     pin: Pin,
   ): void => {
+    if (uiHidden) return;
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
     event.stopPropagation();
@@ -393,11 +395,11 @@ export function Artboard({
   ): void => {
     // Temporary pan: let the event bubble to the surface so the gesture pans
     // the artboard instead of grabbing the pin.
-    if (event.button !== 0 || spacePan) return;
+    if (event.button !== 0 || spacePan || uiHidden) return;
     event.preventDefault();
     event.stopPropagation();
 
-    const selectedIds = rig?.selectedPinIds ?? [];
+    const selectedIds = activeRig?.selectedPinIds ?? [];
     // Shift+click toggles the pin in/out of the selection; it never starts a
     // drag.
     if (event.shiftKey) {
@@ -415,12 +417,15 @@ export function Artboard({
     // pointer-down on an already-selected pin keeps the group for a group drag.
     if (!alreadySelected) onSelectPin(pin.id);
 
-    const startPoint = screenToRoot(event.clientX, event.clientY);
+    const startPoint =
+      activeLayer === null
+        ? null
+        : screenToLayer(activeLayer.id, event.clientX, event.clientY);
     if (startPoint === null) return;
 
     const groupIds = alreadySelected ? selectedIds : [pin.id];
     const startPositions = new Map<string, Vec2>();
-    for (const candidate of rig?.session.pins ?? []) {
+    for (const candidate of activeRig?.session.pins ?? []) {
       if (candidate.fixed || !groupIds.includes(candidate.id)) continue;
       startPositions.set(candidate.id, {
         x: candidate.position.x,
@@ -451,7 +456,10 @@ export function Artboard({
   ): void => {
     const drag = pinDragRef.current;
     if (drag === null || drag.pointerId !== event.pointerId || drag.pinId !== pin.id) return;
-    const point = screenToRoot(event.clientX, event.clientY);
+    const point =
+      activeLayer === null
+        ? null
+        : screenToLayer(activeLayer.id, event.clientX, event.clientY);
     if (point === null) return;
     const dx = point.x - drag.startPoint.x;
     const dy = point.y - drag.startPoint.y;
@@ -536,6 +544,7 @@ export function Artboard({
   const marqueeViewportKey = `${camera.x}|${camera.y}|${camera.width}|${camera.height}|${effectiveViewport.zoom}`;
 
   const beginMarquee = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (uiHidden || activeLayer === null || !activeLayer.visible) return;
     const point = screenToRoot(event.clientX, event.clientY);
     if (point === null) return;
     event.preventDefault();
@@ -587,9 +596,11 @@ export function Artboard({
 
   /** Add every pin whose centre falls inside the marquee to the selection. */
   const finishMarquee = (drag: MarqueeDrag): void => {
-    if (rig === null) return;
-    const { x, y, width, height } = marqueeRect(drag.start, drag.current);
-    const inside = rig.session.pins
+    if (activeRig === null || activeLayer === null) return;
+    const start = pointToLayer(activeLayer.placement, drag.start);
+    const current = pointToLayer(activeLayer.placement, drag.current);
+    const { x, y, width, height } = marqueeRect(start, current);
+    const inside = activeRig.session.pins
       .filter(
         (pin) =>
           pin.position.x >= x &&
@@ -599,7 +610,7 @@ export function Artboard({
       )
       .map((pin) => pin.id);
     if (inside.length === 0) return;
-    const next = [...rig.selectedPinIds];
+    const next = [...activeRig.selectedPinIds];
     for (const id of inside) {
       if (!next.includes(id)) next.push(id);
     }
@@ -644,7 +655,7 @@ export function Artboard({
     event.button === 1 || event.button === 2 || (event.button === 0 && spacePan);
 
   const beginPan = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (artwork === null || !wantsPanGesture(event)) return;
+    if (!hasSurface || !wantsPanGesture(event)) return;
 
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -669,17 +680,19 @@ export function Artboard({
       beginPan(event);
       return;
     }
-    if (event.button !== 0 || artwork === null) return;
+    if (uiHidden) return;
+    if (event.button !== 0 || !hasSurface) return;
     // A second button pressed during an active pan must not deselect or start a
     // marquee (`buttons` counts every button still held, not just this one).
     if (event.buttons !== 1) return;
 
-    // Shift+drag on empty canvas draws a marquee that adds to the selection.
+    // Shift+drag on empty canvas draws a marquee that adds to the active layer's
+    // selection.
     if (event.shiftKey) {
-      beginMarquee(event);
+      if (activeLayer !== null) beginMarquee(event);
       return;
     }
-    onSelectPin(null);
+    if (activeLayer !== null) onSelectPin(null);
   };
 
   /**
@@ -689,7 +702,15 @@ export function Artboard({
    * artwork, or during any drag is ignored.
    */
   const onSurfaceDoubleClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
-    if (artwork === null || spacePan) return;
+    if (
+      activeArtwork === null ||
+      activeLayer === null ||
+      !activeLayer.visible ||
+      spacePan ||
+      uiHidden
+    ) {
+      return;
+    }
     if (event.altKey || event.shiftKey) return;
     if (
       event.target instanceof Element &&
@@ -704,7 +725,7 @@ export function Artboard({
     ) {
       return;
     }
-    const point = screenToRoot(event.clientX, event.clientY);
+    const point = screenToLayer(activeLayer.id, event.clientX, event.clientY);
     if (point === null) return;
     onAddPin(point.x, point.y);
   };
@@ -776,65 +797,45 @@ export function Artboard({
     .filter(Boolean)
     .join(' ');
 
+  const activeRenderable = activeArtwork !== null && activePhase === 'ready';
+  const pinZoom = effectiveViewport.zoom * activePlacement.scale;
+
   return (
     <div className="artboard-host" ref={mainRef}>
-      {artwork === null ? (
-        <div className="artboard-empty" data-testid="artboard-empty">
-          {phase === 'loading' ? (
-            <div className="artboard-loading" data-testid="import-loading" role="status">
-              <span className="artboard-loading__mark" aria-hidden="true" />
-              <p>Importing and meshing…</p>
-              <p className="panel__hint">Sanitizing, parsing, then generating the shape-following mesh.</p>
-            </div>
-          ) : phase === 'error' ? (
-            <div className="artboard-error" data-testid="import-error" role="alert">
-              <h2>Import failed</h2>
-              <p>{errorMessage ?? 'The SVG could not be imported.'}</p>
-              <p className="panel__hint">Fix the file and import again, or choose another SVG.</p>
-              <div className="artboard-error__actions">
-                <button
-                  type="button"
-                  className="ui-button ui-button--primary"
-                  onClick={onOpenSvg}
-                  data-testid="error-open-svg"
-                >
-                  Choose another SVG…
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="artboard-intro">
-              <h2>No artwork loaded</h2>
-              <div
-                className="artboard-intro__actions"
-                role="group"
-                aria-label="Start a document"
+      {!hasSurface ? (
+        <div className="artboard-empty" data-testid="artboard-empty" tabIndex={-1}>
+          <div className="artboard-intro">
+            <h2>No artwork loaded</h2>
+            <div
+              className="artboard-intro__actions"
+              role="group"
+              aria-label="Start a document"
+            >
+              <button
+                type="button"
+                className="ui-button ui-button--primary"
+                onClick={onOpenSvg}
+                data-testid="empty-open-svg"
               >
-                <button
-                  type="button"
-                  className="ui-button ui-button--primary"
-                  onClick={onOpenSvg}
-                  data-testid="empty-open-svg"
-                >
-                  Open SVG…
-                </button>
-                <button
-                  type="button"
-                  className="ui-button"
-                  onClick={onLoadRig}
-                  data-testid="empty-load-rig"
-                >
-                  Load Rig…
-                </button>
-              </div>
-              <p className="artboard-intro__hint">or drop an .svg file anywhere</p>
+                Add first layer…
+              </button>
+              <button
+                type="button"
+                className="ui-button"
+                onClick={onLoadRig}
+                data-testid="empty-load-rig"
+              >
+                Load Project…
+              </button>
             </div>
-          )}
+            <p className="artboard-intro__hint">or drop an .svg file anywhere</p>
+          </div>
         </div>
       ) : (
         <div
           className={surfaceClass}
           data-testid="artboard-surface"
+          tabIndex={-1}
           ref={surfaceRef}
           onPointerEnter={() => {
             pointerOverRef.current = true;
@@ -855,39 +856,90 @@ export function Artboard({
             viewBox={`${camera.x} ${camera.y} ${camera.width} ${camera.height}`}
             preserveAspectRatio="xMidYMid meet"
             data-testid="artboard-svg"
-            aria-label={`Artboard showing ${artwork.fileName}`}
+            aria-label="Project artboard"
             ref={canvasRef}
           >
-            <g
-              className="artwork-layer"
-              data-testid="artwork-layer"
-              aria-label="Imported artwork"
-              ref={artworkHostRef}
-            />
-            {meshVisible && (
-              <g className="mesh-overlay" data-testid="mesh-overlay" aria-hidden="true">
-                <path
-                  className="mesh-wireframe"
-                  data-testid="mesh-wireframe"
-                  d={wireframePath}
-                  vectorEffect="non-scaling-stroke"
+            <g data-testid="artwork-layers">
+              {layers.map((layer) => (
+                <LayerCanvas
+                  key={layer.id}
+                  layer={layer}
+                  isActive={layer.id === activeLayerId}
+                  meshVisible={meshVisible}
+                  uiHidden={uiHidden}
+                  pinZoom={pinZoom}
+                  interactive={!spacePan && !dragging}
+                  draggingPinId={pinDragging}
+                  registerGroup={(element) => {
+                    if (element === null) layerGroupRefs.current.delete(layer.id);
+                    else layerGroupRefs.current.set(layer.id, element);
+                  }}
+                  onMountError={onMountError}
+                  onPinPointerDown={beginPinDrag}
+                  onPinPointerMove={movePinDrag}
+                  onPinPointerEnd={endPinDrag}
+                  onPinKeyDown={onPinKeyDown}
                 />
-              </g>
-            )}
-            {rig !== null && (
-              <PinLayer
-                pins={rig.session.pins}
-                selectedPinIds={rig.selectedPinIds}
-                zoom={effectiveViewport.zoom}
-                interactive={!spacePan && !dragging}
-                draggingPinId={pinDragging}
-                onPinPointerDown={beginPinDrag}
-                onPinPointerMove={movePinDrag}
-                onPinPointerEnd={endPinDrag}
-                onPinKeyDown={onPinKeyDown}
-              />
-            )}
+              ))}
+            </g>
           </svg>
+          {!activeRenderable && (
+            <div className="artboard-empty" data-testid="artboard-empty" tabIndex={-1}>
+              {activePhase === 'loading' ? (
+                <div className="artboard-loading" data-testid="import-loading" role="status">
+                  <span className="artboard-loading__mark" aria-hidden="true" />
+                  <p>Importing and meshing…</p>
+                  <p className="panel__hint">
+                    Sanitizing, parsing, then generating the shape-following mesh.
+                  </p>
+                </div>
+              ) : activePhase === 'error' ? (
+                <div className="artboard-error" data-testid="import-error" role="alert">
+                  <h2>Import failed</h2>
+                  <p>{activeLayer?.errorMessage ?? 'The SVG could not be imported.'}</p>
+                  <p className="panel__hint">
+                    Fix the file and import again, or choose another SVG.
+                  </p>
+                  <div className="artboard-error__actions">
+                    <button
+                      type="button"
+                      className="ui-button ui-button--primary"
+                      onClick={onOpenSvg}
+                      data-testid="error-open-svg"
+                    >
+                      Choose another SVG…
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="artboard-intro">
+                  <h2>No artwork loaded</h2>
+                  <div
+                    className="artboard-intro__actions"
+                    role="group"
+                    aria-label="Start a document"
+                  >
+                    <button
+                      type="button"
+                      className="ui-button ui-button--primary"
+                      onClick={onOpenSvg}
+                      data-testid="empty-open-svg"
+                    >
+                      Add first layer…
+                    </button>
+                    <button
+                      type="button"
+                      className="ui-button"
+                      onClick={onLoadRig}
+                      data-testid="empty-load-rig"
+                    >
+                      Load Project…
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           {marqueeVisible && (
             <div
               ref={(element) => {

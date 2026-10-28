@@ -1,35 +1,39 @@
 # Example fixtures
 
 This directory contains the deliverable example assets for the supplied ink
-drawing. They are generated through the public core pipeline, not hand-authored:
+drawing and the `simple/first` and `simple/tree` examples. They are generated
+through the public core pipeline, not hand-authored:
 
 | File | Purpose | Bytes |
 | --- | --- | ---: |
 | `ink-gesture.svg` | Source artwork (unchanged, SHA-256 `68e26c4aef0382cfa66215069b18f3907c8bce9509cc8f3c129a64ae85776954`) | 12,220 |
-| `ink-gesture.rig.json` | Paired `big-rig` v2 rig (`source.embeddedSvg: null`) | 197,274 |
-| `ink-gesture.posed.svg` | Vector export of the saved pose | 39,339 |
+| `ink-gesture.rig.json` | `big-rig` v3 project, one embedded `ink-gesture` layer | 275,582 |
+| `ink-gesture.posed.svg` | Combined `exportProjectSVG` of the saved pose | 39,597 |
+| `simple/first.svg` | Source artwork for the `first` example | 507,472 |
+| `simple/first.rig.json` | `big-rig` v3 project, one embedded `first` layer | 1,972,004 |
+| `simple/tree.svg` | Source artwork for the `tree` example | 219,528 |
+| `simple/tree.rig.json` | `big-rig` v3 project, one embedded `tree` layer | 532,823 |
 
-Root viewBox: `11.969478988647461 -0.8742710113525392 55.97249526977539 81.67250747680664`.
-The rig records the same file name, SHA-256, and viewBox. Its mesh uses the legacy
-ink cage (`cage: "ink"`, generator version 2, target edge length 1.0) and has
+Each project's `artboard.viewBox` equals its single layer's working viewBox: ink
+`11.969478988647461 -0.8742710113525392 55.97249526977539 81.67250747680664`,
+first `0 0 2544 2743`, tree `0 0 2374 2698`. Every layer embeds the canonical
+sanitized SVG (`source.embeddedSvg`) and records the same file name, SHA-256, and
+viewBox. The ink layer's mesh uses the legacy ink cage (`cage: "ink"`,
+generator version 2, target edge length 1.0) and has
 1,377 vertices / 2,154 triangles. The solver block is the current default: ARAP with
 `influence: "layer"` (whole-layer reach), `influenceRadius: "auto"`, `maxIterations: 400`, and the
 relative convergence tolerance `1e-4` (a fraction of the mesh bbox diagonal).
-The fixture is deliberately not pinned to an older configuration.
 
-Under those defaults the documented pose converges in 322 passes and folds: 5 triangles invert, and the solve
-surfaces `arap-inverted-triangles`. That warning is the intended demonstration of
-the current default solver, not a regression, and the posed export visibly shows the
-fold. The earlier warning-free fixture was produced by the MLS solver, which is no
-longer available. Older rigs written with MLS keep loading: the removed
-`type`/`fallback`/`inversionPolicy` fields are ignored, the remaining options resolve
-to the ARAP defaults, and the pose re-solves as ARAP. The saved pose and pin data are
+The ink fixture is deliberately posed. Under those defaults the documented pose
+folds: 5 triangles invert, and solving surfaces `arap-inverted-triangles`. That is
+the intended demonstration of the current default solver, not a regression, and
+the posed export visibly shows the fold. The saved pose and pin data are
 unchanged from the pre-feature fixture.
 
 ## Pins and saved pose
 
-Coordinates are root-SVG viewBox user units (`y` down). Pin order defines the stable
-IDs.
+Coordinates are layer-local source-SVG viewBox user units (`y` down). Pin order
+defines the stable IDs.
 
 | ID | Name | Fixed | Rest | Saved position | Mesh vertex |
 | --- | --- | --- | --- | --- | ---: |
@@ -60,66 +64,131 @@ body anchors (`Torso` and `Chest`) are not members, so rest-relative
 
 ## How the files were produced
 
-The one-off generator is kept at `scripts/generate-example-fixtures.mjs`. It uses
-only public core entry points: `createSession` (real sanitize → parse → mesh
-pipeline with the legacy ink cage), `addPin`, `setPinPosition`, `solve`,
-`serializeRig`, and `exportSVG`. The rig is written in paired mode with two-space JSON plus a final
-newline (the editor's Save Rig format) and a fixed
-`meta.createdAt` of `2026-10-20T00:00:00.000Z`; the posed SVG is the raw
-`exportSVG()` output.
+The generator is kept at `scripts/generate-example-fixtures.mjs`. It emits all
+three v3 projects and the combined ink posed export using only public core entry
+points: `createSession` (real sanitize → parse → mesh pipeline), `addPin`,
+`setPinPosition`, `createGroup`, `createRigProject`, `serializeProject`, and
+`exportProjectSVG`. The ink layer uses the legacy ink cage and is solved before
+export; `simple/first` and `simple/tree` are generated from their recorded mesh
+options and keep their saved pin positions.
+
+The `simple/` pin names, rest/position values, fixed flags, strengths, group
+membership, solver options, and mesh generator options are an authoring-time copy
+of the former committed fixture values. The script never reads an older rig at
+runtime.
+
+Every project is written as two-space JSON plus a final newline with a fixed
+`meta.createdAt` of `2026-10-20T00:00:00.000Z`. Each `source.embeddedSvg` carries
+the canonical sanitized SVG; the posed SVG is the `exportProjectSVG` output.
 
 ```bash
 # from the repository root
-npm run build
+npm run build --workspace @big-rig/core
 node scripts/generate-example-fixtures.mjs
 ```
 
-Re-running the command is deterministic and rewrites both files byte-identically.
-Do not hand-edit the rig JSON or the path data. `packages/core/test/rig/example-fixtures.test.ts`
-regenerates both fixtures and compares them byte-for-byte, loads the committed rig
-against the fixture, restores the exact pose, and checks the exported geometry
-(8 paths / 112 subpaths, no raster or external references).
+Re-running the command is deterministic and rewrites the three rigs and the posed
+SVG byte-identically. Do not hand-edit the rig JSON, the embedded source, or the
+path data. `packages/core/test/rig/example-fixtures.test.ts` regenerates all three
+fixtures and the posed export and compares them byte-for-byte, loads them with
+`loadProject`, restores the exact ink pose, and checks the combined exported
+geometry (8 paths / 112 subpaths, no raster or external references).
 
 ## Loading
 
-In the editor, choose **Load Rig…** and select `ink-gesture.rig.json` together
-with `ink-gesture.svg` (paired mode). The pinned mesh, pins, solver settings, and
-saved pose are restored; the status bar should report `paired · hash match`,
-6 pins, 1,377 vertices, 2,154 triangles, and 1 warning
-(`arap-inverted-triangles`). Exporting from the loaded
-document reproduces `ink-gesture.posed.svg` byte-for-byte.
+In the editor, choose **Load Project…** and select `ink-gesture.rig.json`. The
+embedded source, pinned mesh, pins, groups, solver settings, and saved pin
+positions are restored; the status bar should report 6 pins,
+1,377 vertices, 2,154 triangles. Exporting the loaded project reproduces
+`ink-gesture.posed.svg` byte-for-byte.
 
 In core/runtime code:
 
 ```ts
 import { readFileSync } from 'node:fs';
-import { loadRig } from '@big-rig/core';
+import { exportProjectSVG, loadProject } from '@big-rig/core';
 
-const sourceSvg = readFileSync('fixtures/ink-gesture.svg', 'utf8');
 const rigText = readFileSync('fixtures/ink-gesture.rig.json', 'utf8');
+const project = await loadProject({ rig: rigText });
 
-const session = await loadRig({
-  svg: sourceSvg,
-  rig: rigText,
-  allowSourceMismatch: false,
-});
-
-session.exportSVG(); // identical to fixtures/ink-gesture.posed.svg
+project.layers[0].session.pins.length; // 6
+exportProjectSVG(project).svg; // identical to fixtures/ink-gesture.posed.svg
 ```
 
-The paired files contain no external references, scripts, event handlers, or
-raster fallback. `ink-gesture.posed.svg` consists solely of 8 vector `<path>`
-elements with 112 subpaths; because the ARAP folded pose extends beyond the
-source bounds, the export expands the source viewBox to fit it. The observed
-posed viewBox is
+The embedded sources contain no external references, scripts, event handlers, or
+raster fallback. `ink-gesture.posed.svg` has the artboard root and one layer
+group, `<g data-layer-id="layer-1" data-layer-name="ink-gesture"
+transform="translate(0 0) scale(1)">`, wrapping a nested `<svg>` with
+`overflow="visible"`. Inside it are 8 vector `<path>` elements with 112 subpaths;
+because the ARAP folded pose extends beyond the source bounds, the nested viewBox
+expands to fit it. The observed nested viewBox is
 `11.969478988647461 -0.8742710113525392 55.9724952697754 85.66717514785977`.
+
+## Simple fixtures
+
+`simple/first.rig.json` and `simple/tree.rig.json` are v3 projects with one
+embedded layer each. Both use generator `silhouette-cdt` version 2 with
+`rasterResolution: 2048`, `minHoleArea: 0.02`, `maxComponents: 128`, and
+`cage: "outer"`:
+
+| Fixture | Artboard viewBox | Dilation | Simplify | Target edge | Vertices / triangles | Solver max iterations |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `first` | `0 0 2544 2743` | 15 | 2 | 20 | 7,319 / 12,376 | 100 |
+| `tree` | `0 0 2374 2698` | 10 | 2 | 40 | 1,678 / 2,453 | 400 |
+
+All pins are movable (`fixed: false`) with strength 1. First's pin names are
+`Pin 1` … `Pin 18`; tree's are `Pin 1` … `Pin 8`. Their rest positions and mesh
+vertices are:
+
+| Fixture | Pin | Rest | Mesh vertex |
+| --- | --- | --- | ---: |
+| `first` | `pin-1` | `(73.07295227050781, 449.59771728515625)` | 7301 |
+| `first` | `pin-2` | `(59.44877624511719, 2452.35107421875)` | 7302 |
+| `first` | `pin-3` | `(2225.692138671875, 322.4387512207031)` | 7303 |
+| `first` | `pin-4` | `(2130.322998046875, 1121.7235107421875)` | 7304 |
+| `first` | `pin-5` | `(499.963623046875, 1176.22021484375)` | 7305 |
+| `first` | `pin-6` | `(341.01495361328125, 1907.3841552734375)` | 7306 |
+| `first` | `pin-7` | `(2520.882568359375, 1584.9454345703125)` | 7307 |
+| `first` | `pin-8` | `(2520.882568359375, 535.8841552734375)` | 7308 |
+| `first` | `pin-9` | `(1049.471923828125, 1353.33447265625)` | 7309 |
+| `first` | `pin-10` | `(1776.094482421875, 1357.8758544921875)` | 7310 |
+| `first` | `pin-11` | `(2145.2157913352185, 1439.066047769718)` | 7311 |
+| `first` | `pin-12` | `(1368.5215446913917, 1583.0108656940747)` | 7312 |
+| `first` | `pin-13` | `(1352.5153766299923, 1377.2627348924095)` | 7313 |
+| `first` | `pin-14` | `(1507.572939234713, 1419.383619145034)` | 7314 |
+| `first` | `pin-15` | `(1660.1607006933773, 1796.2640338464414)` | 7315 |
+| `first` | `pin-16` | `(1319.5563290538619, 1796.2640309116673)` | 7316 |
+| `first` | `pin-17` | `(36.741764068603516, 1416.9139404296875)` | 7317 |
+| `first` | `pin-18` | `(667.9951171875, 1180.7615966796875)` | 7318 |
+| `tree` | `pin-1` | `(3.27480411529541, 2251.311279296875)` | 1670 |
+| `tree` | `pin-2` | `(454.4304504394531, 2135.172119140625)` | 1671 |
+| `tree` | `pin-3` | `(1048.5264892578125, 2027.9669189453125)` | 1672 |
+| `tree` | `pin-4` | `(1365.675537109375, 2264.7119140625)` | 1673 |
+| `tree` | `pin-5` | `(2330.523193359375, 2394.251708984375)` | 1674 |
+| `tree` | `pin-6` | `(409.7044307845962, 1429.449527588014)` | 1675 |
+| `tree` | `pin-7` | `(1128.8663327384716, 1362.3821914210607)` | 1676 |
+| `tree` | `pin-8` | `(784.8525966696216, 361.83662899763885)` | 1677 |
+
+First's saved positions all equal rest. Tree's saved positions differ for
+`pin-5` … `pin-8`: `(2312.655517578125, 2394.251708984375)`,
+`(409.7615661621094, 1429.4039306640625)`,
+`(1128.930419921875, 1362.400634765625)`, and
+`(789.447021484375, 364.05133056640625)` respectively.
+
+| Fixture | ID | Group | Member pin IDs |
+| --- | --- | --- | --- |
+| `first` | `group-1` | `right_wall` | `pin-3`, `pin-4`, `pin-7`, `pin-8`, `pin-11` |
+| `first` | `group-2` | `left_wall` | `pin-1`, `pin-2`, `pin-17` |
+| `first` | `group-3` | `horizon_line` | `pin-18`, `pin-9`, `pin-10`, `pin-13`, `pin-14` |
+| `tree` | `group-1` | `ground` | `pin-1`, `pin-2`, `pin-3`, `pin-4`, `pin-5` |
+| `tree` | `group-2` | `treetop` | `pin-8` |
 
 ## Additional artwork
 
 `sketch.svg` is a second hand-drawn test artwork (214 independent stroke paths,
 `fill="none"`, no committed rig). It is useful for exercising dense multi-path
 meshes, whole-layer deformation, and pin placement on thin strokes; it is not
-part of the `ink-gesture` rig/pose deliverable and has no paired fixtures. Under
+part of the `ink-gesture` rig/pose deliverable and has no committed rig. Under
 the scale-aware defaults its viewBox resolves to simplify **0.081**
 (`2 × 82.967… / 2048 = 0.08102…`, i.e. just above the 0.08 floor), while
 `ink-gesture.svg` keeps the **0.08** floor.
@@ -147,10 +216,11 @@ manually to verify it end to end.
 
 ## Calibrated defaults and stored rigs
 
-The committed `fixtures/simple/*.rig.json` files store complete meshes and their
-resolved `generator.options`; they are **not** regenerated by calibration, which
-only runs when a mesh is first generated from a document. Re-running the fixture
-generator is deterministic, but there is **no byte-identity claim** across code
-changes for the meshes: hashes and vertex/triangle counts are diagnostics. The
+The committed v3 rigs store complete meshes and their resolved
+`generator.options`. The fixture generator recreates each mesh from those recorded
+options; it does not rerun the auto-calibration that applies only when a mesh is
+first generated from a document. Re-running the generator is byte-deterministic,
+but there is **no byte-identity claim** across deliberate code changes to mesh
+generation or export: hashes and vertex/triangle counts are diagnostics. The
 `sketch.svg` simplify change to `0.081` is an example of a deliberate movement.
 

@@ -12,8 +12,17 @@ view.setPin('pin-3', 58, 12);          // move one point and repaint
 const svg = view.exportSVG();          // unchanged core export
 ```
 
-`session` is a loaded `RigSession` (for example from `loadRig`), and `stage` is any
-`Element` container. `mountRig` replaces the container's children with the mounted SVG.
+`session` is a loaded `RigSession` (for example `project.layers[0].session` from
+`loadProject`), and `stage` is any `Element` container. `mountRig` replaces the
+container's children with the mounted SVG.
+
+## Multi-layer hosts
+
+The view stays **single-session**. A project host mounts one `mountRig` per visible layer inside a
+placement `<g transform="translate(x y) scale(s)">`, then sets the mounted root's `x`, `y`,
+`width`, and `height` from that layer's viewBox plus `overflow="visible"` so layer-local
+coordinates map 1:1 into artboard space. The editor's `LayerCanvas` and `apps/simple-animation`
+are the reference hosts. Do not add project or multi-layer state to this package.
 
 ## Public API
 

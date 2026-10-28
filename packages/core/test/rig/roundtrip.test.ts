@@ -1,20 +1,27 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  createRigProject,
   createSessionFromParsed,
-  loadRig,
+  loadProject,
   parseSvg,
-  serializeRig,
-  RIG_SOURCE_MISMATCH_WARNING_CODE,
+  serializeProject,
+  type RigDocument,
   type RigSession,
 } from '../../src/index';
 import {
   FIXED_TIME,
   generatedSession,
+  projectLayerFromSession,
+  singleLayerProject,
   SQUARE_SVG,
   syntheticMesh,
   syntheticSession,
 } from './helpers';
+
+function serializeSession(session: RigSession): Promise<RigDocument> {
+  return serializeProject(singleLayerProject(session), { createdAt: FIXED_TIME });
+}
 
 function posedSession(): Promise<RigSession> {
   return generatedSession().then((session) => {
@@ -40,18 +47,24 @@ function posedSession(): Promise<RigSession> {
   });
 }
 
-describe('rig serialize/load round-trip', () => {
+function layerOf(document: RigDocument) {
+  return document.layers[0]!;
+}
+
+describe('project serialize/load round-trip', () => {
   it('preserves mesh, pins, positions, solver options, and poses', async () => {
     const session = await posedSession();
-    const document = await serializeRig(session, { createdAt: FIXED_TIME });
+    const document = await serializeSession(session);
 
     expect(document.format).toBe('big-rig');
-    expect(document.version).toBe(2);
-    expect(document.source.embeddedSvg).toBeNull();
-    expect(document.pins).toHaveLength(1);
-    expect(document.poses).toHaveLength(1);
+    expect(document.version).toBe(3);
+    expect(document.layers).toHaveLength(1);
+    expect(layerOf(document).source.embeddedSvg.length).toBeGreaterThan(0);
+    expect(layerOf(document).pins).toHaveLength(1);
+    expect(layerOf(document).poses).toHaveLength(1);
 
-    const loaded = await loadRig({ svg: SQUARE_SVG, rig: document });
+    const loadedProject = await loadProject({ rig: document });
+    const loaded = loadedProject.layers[0]!.session;
 
     expect(loaded.mesh.vertices).toEqual(session.mesh.vertices);
     expect(loaded.mesh.triangles).toEqual(session.mesh.triangles);
@@ -67,134 +80,160 @@ describe('rig serialize/load round-trip', () => {
     expect(loaded.poses).toEqual(session.poses);
 
     expect(loaded.source.fileName).toBe('square.svg');
-    expect(loaded.source.viewBox).toEqual(document.source.viewBox);
-    expect(loaded.source.sha256).toBe(document.source.sha256);
-    expect(loaded.source.embeddedSvg).toBeNull();
-    // The paired source matches, so no mismatch warning is added.
+    expect(loaded.source.viewBox).toEqual(layerOf(document).source.viewBox);
+    expect(loaded.source.sha256).toBe(layerOf(document).source.sha256);
+    expect(loaded.source.embeddedSvg).toBe(layerOf(document).source.embeddedSvg);
     expect(
-      loaded.warnings.some((warning) => warning.code === RIG_SOURCE_MISMATCH_WARNING_CODE),
+      loaded.warnings.some((warning) => warning.code === 'rig-source-hash-mismatch'),
     ).toBe(false);
   });
 
-  it('loads an embedded canonical source without a separate SVG', async () => {
+  it('loads a project from JSON text', async () => {
     const session = await posedSession();
-    const document = await serializeRig(session, {
-      embedSource: true,
-      createdAt: FIXED_TIME,
+    const document = await serializeSession(session);
+
+    const loadedProject = await loadProject({ rig: JSON.stringify(document) });
+    const loaded = loadedProject.layers[0]!.session;
+
+    expect(loaded.pins).toEqual(session.pins);
+    expect(loaded.poses).toEqual(session.poses);
+    expect(loaded.mesh.vertices).toEqual(session.mesh.vertices);
+  });
+
+  it('round-trips two independent layers', async () => {
+    const body = syntheticSession();
+    const bodyPin = body.addPin({ x: 7, y: 3, name: 'Hand' });
+    body.setPinPosition(bodyPin.id, 8, 4);
+    const face = syntheticSession();
+    const facePin = face.addPin({ x: 2, y: 2, name: 'Eye' });
+
+    const project = createRigProject({
+      artboard: { x: 0, y: 0, width: 10, height: 10 },
+      layers: [
+        projectLayerFromSession(body, { id: 'layer-1', name: 'body' }),
+        projectLayerFromSession(face, {
+          id: 'layer-2',
+          name: 'face',
+          fileName: 'face.svg',
+          placement: { x: 2, y: 3, scale: 0.5 },
+        }),
+      ],
     });
+    const document = await serializeProject(project, { createdAt: FIXED_TIME });
+    const loaded = await loadProject({ rig: document });
 
-    expect(document.source.embeddedSvg).toBe(session.parsed.svgText);
+    expect(loaded.layers.map((entry) => entry.name)).toEqual(['body', 'face']);
+    expect(loaded.layers.map((entry) => entry.placement)).toEqual([
+      { x: 0, y: 0, scale: 1 },
+      { x: 2, y: 3, scale: 0.5 },
+    ]);
+    expect(loaded.layers[0]!.session.pins).toEqual(body.pins);
+    expect(loaded.layers[1]!.session.pins).toEqual(face.pins);
 
-    const loaded = await loadRig({ rig: document });
-
-    expect(loaded.mesh.vertices).toEqual(session.mesh.vertices);
-    expect(loaded.mesh.triangles).toEqual(session.mesh.triangles);
-    expect(loaded.pins).toEqual(session.pins);
-    expect(loaded.solver).toEqual(session.solver);
-    expect(loaded.poses).toEqual(session.poses);
-    expect(loaded.source.embeddedSvg).toBe(session.parsed.svgText);
+    const faceBefore = loaded.layers[1]!.session.snapshot();
+    loaded.layers[0]!.session.setPinPosition(bodyPin.id, 9, 9);
+    expect(loaded.layers[1]!.session.snapshot()).toEqual(faceBefore);
     expect(
-      loaded.warnings.some((warning) => warning.code === RIG_SOURCE_MISMATCH_WARNING_CODE),
-    ).toBe(false);
-  });
-
-  it('loads a paired source from rig JSON text plus SVG text', async () => {
-    const session = await posedSession();
-    const document = await serializeRig(session, { createdAt: FIXED_TIME });
-
-    const loaded = await loadRig({ svg: SQUARE_SVG, rig: JSON.stringify(document) });
-
-    expect(loaded.pins).toEqual(session.pins);
-    expect(loaded.poses).toEqual(session.poses);
-    expect(loaded.mesh.vertices).toEqual(session.mesh.vertices);
+      loaded.layers[0]!.session.pins.find((pin) => pin.id === bodyPin.id)!.position,
+    ).toEqual({ x: 9, y: 9 });
+    expect(facePin.id).toBe('pin-1');
   });
 
   it('defaults a missing cage to ink and round-trips an explicit outer cage', async () => {
-    const legacyDocument = await serializeRig(syntheticSession(), { createdAt: FIXED_TIME });
-    const legacyOptions = { ...legacyDocument.mesh.generator.options };
-    delete legacyOptions.cage;
-    const legacy = {
+    const legacyDocument = await serializeSession(syntheticSession());
+    const legacyLayer = layerOf(legacyDocument);
+    const legacyOptions = { ...legacyLayer.mesh.generator.options };
+    delete (legacyOptions as { cage?: 'ink' | 'outer' }).cage;
+    const legacy: RigDocument = {
       ...legacyDocument,
-      mesh: {
-        ...legacyDocument.mesh,
-        generator: { ...legacyDocument.mesh.generator, options: legacyOptions },
-      },
+      layers: [
+        {
+          ...legacyLayer,
+          mesh: {
+            ...legacyLayer.mesh,
+            generator: { ...legacyLayer.mesh.generator, options: legacyOptions },
+          },
+        },
+      ],
     };
 
-    const loadedLegacy = await loadRig({ svg: SQUARE_SVG, rig: legacy });
+    const loadedLegacy = (await loadProject({ rig: legacy })).layers[0]!.session;
     expect(loadedLegacy.mesh.generator.options.cage).toBe('ink');
 
     const outerSession = await generatedSession();
-    const outerDocument = await serializeRig(outerSession, { createdAt: FIXED_TIME });
-    expect(outerDocument.mesh.generator.options.cage).toBe('outer');
+    const outerDocument = await serializeSession(outerSession);
+    expect(layerOf(outerDocument).mesh.generator.options.cage).toBe('outer');
 
-    const loadedOuter = await loadRig({ svg: SQUARE_SVG, rig: outerDocument });
+    const loadedOuter = (await loadProject({ rig: outerDocument })).layers[0]!.session;
     expect(loadedOuter.mesh.generator).toEqual(outerSession.mesh.generator);
     expect(loadedOuter.mesh.generator.options.cage).toBe('outer');
   });
 
-  it('round-trips influenceRadius and defaults a rig without it to "auto"', async () => {
+  it('round-trips influenceRadius and defaults a layer without it to "auto"', async () => {
     const session = await posedSession();
     session.setSolverOptions({ influenceRadius: 7.5 });
-    const document = await serializeRig(session, { createdAt: FIXED_TIME });
+    const document = await serializeSession(session);
 
-    expect(document.solver.options.influenceRadius).toBe(7.5);
+    expect(layerOf(document).solver.options.influenceRadius).toBe(7.5);
 
-    const loaded = await loadRig({ svg: SQUARE_SVG, rig: document });
+    const loaded = (await loadProject({ rig: document })).layers[0]!.session;
     expect(loaded.solver.influenceRadius).toBe(7.5);
     expect(loaded.solver).toEqual(session.solver);
 
-    // `'auto'` is written explicitly, so it survives serialization too.
     session.setSolverOptions({ influenceRadius: 'auto' });
-    const autoDocument = await serializeRig(session, { createdAt: FIXED_TIME });
-    expect(autoDocument.solver.options.influenceRadius).toBe('auto');
-    const autoLoaded = await loadRig({ svg: SQUARE_SVG, rig: autoDocument });
+    const autoDocument = await serializeSession(session);
+    expect(layerOf(autoDocument).solver.options.influenceRadius).toBe('auto');
+    const autoLoaded = (await loadProject({ rig: autoDocument })).layers[0]!.session;
     expect(autoLoaded.solver.influenceRadius).toBe('auto');
 
-    // A rig written before the field existed still loads with the default.
-    const legacyOptions = { ...document.solver.options };
+    const layer = layerOf(document);
+    const legacyOptions = { ...layer.solver.options };
     delete (legacyOptions as { influenceRadius?: number | 'auto' }).influenceRadius;
-    const legacy = {
+    const legacy: RigDocument = {
       ...document,
-      solver: { ...document.solver, options: legacyOptions },
+      layers: [
+        { ...layer, solver: { ...layer.solver, options: legacyOptions } },
+      ],
     };
     expect(JSON.stringify(legacy)).not.toContain('influenceRadius');
-    const legacyLoaded = await loadRig({ svg: SQUARE_SVG, rig: legacy });
+    const legacyLoaded = (await loadProject({ rig: legacy })).layers[0]!.session;
     expect(legacyLoaded.solver.influenceRadius).toBe('auto');
   });
 
   it('round-trips influence, keeping local explicit and defaulting absent to "layer"', async () => {
     const session = await posedSession();
     session.setSolverOptions({ influence: 'local' });
-    const document = await serializeRig(session, { createdAt: FIXED_TIME });
+    const document = await serializeSession(session);
 
-    expect(document.solver.options.influence).toBe('local');
+    expect(layerOf(document).solver.options.influence).toBe('local');
 
-    const loaded = await loadRig({ svg: SQUARE_SVG, rig: document });
+    const loaded = (await loadProject({ rig: document })).layers[0]!.session;
     expect(loaded.solver.influence).toBe('local');
     expect(loaded.solver).toEqual(session.solver);
 
-    // A rig written before the field existed loads with the whole-layer default.
-    const legacyOptions = { ...document.solver.options };
+    const layer = layerOf(document);
+    const legacyOptions = { ...layer.solver.options };
     delete (legacyOptions as { influence?: 'local' | 'layer' }).influence;
-    const legacy = {
+    const legacy: RigDocument = {
       ...document,
-      solver: { ...document.solver, options: legacyOptions },
+      layers: [
+        { ...layer, solver: { ...layer.solver, options: legacyOptions } },
+      ],
     };
     expect(JSON.stringify(legacy)).not.toContain('"influence"');
-    const legacyLoaded = await loadRig({ svg: SQUARE_SVG, rig: legacy });
+    const legacyLoaded = (await loadProject({ rig: legacy })).layers[0]!.session;
     expect(legacyLoaded.solver.influence).toBe('layer');
   });
 
   it('reuses the stored mesh instead of regenerating it', async () => {
     const session = syntheticSession();
-    const document = await serializeRig(session, { createdAt: FIXED_TIME });
+    const document = await serializeSession(session);
 
     // A generated mesh for this square would have far more than four vertices.
-    expect(document.mesh.vertices).toHaveLength(4);
-    expect(document.mesh.generator.name).toBe('synthetic');
+    expect(layerOf(document).mesh.vertices).toHaveLength(4);
+    expect(layerOf(document).mesh.generator.name).toBe('synthetic');
 
-    const loaded = await loadRig({ svg: SQUARE_SVG, rig: document });
+    const loaded = (await loadProject({ rig: document })).layers[0]!.session;
 
     expect(loaded.mesh.vertices).toHaveLength(4);
     expect(loaded.mesh.vertices).toEqual([
@@ -213,8 +252,8 @@ describe('rig serialize/load round-trip', () => {
   it('serializes deterministically for identical state', async () => {
     const session = await posedSession();
 
-    const first = await serializeRig(session, { createdAt: FIXED_TIME });
-    const second = await serializeRig(session, { createdAt: FIXED_TIME });
+    const first = await serializeSession(session);
+    const second = await serializeSession(session);
 
     expect(JSON.stringify(second)).toBe(JSON.stringify(first));
   });
@@ -229,8 +268,8 @@ describe('rig serialize/load round-trip', () => {
     const beforePositions = Array.from(before.positions);
     const exported = session.exportSVG();
 
-    const document = await serializeRig(session, { createdAt: FIXED_TIME });
-    const loaded = await loadRig({ svg: SQUARE_SVG, rig: document });
+    const document = await serializeSession(session);
+    const loaded = (await loadProject({ rig: document })).layers[0]!.session;
 
     const after = loaded.getDeformationField();
     expect(Array.from(after.positions)).toEqual(beforePositions);
@@ -241,8 +280,8 @@ describe('rig serialize/load round-trip', () => {
   });
 });
 
-describe('rig serialization prerequisites', () => {
-  it('requires a source viewBox and accepts an explicit override', async () => {
+describe('project serialization prerequisites', () => {
+  it('accepts an explicit working viewBox when the source has none', async () => {
     const parsed = parseSvg(
       '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">' +
         '<path d="M0 0 H10 V10 H0 Z" fill="#000"/></svg>',
@@ -254,36 +293,36 @@ describe('rig serialization prerequisites', () => {
       mesh: syntheticMesh(),
     });
 
-    await expect(serializeRig(session, { createdAt: FIXED_TIME })).rejects.toMatchObject({
-      code: 'missing-source',
+    const project = singleLayerProject(session, {
+      fileName: 'no-viewbox.svg',
+      viewBox: { x: 0, y: 0, width: 10, height: 10 },
     });
+    const document = await serializeProject(project, { createdAt: FIXED_TIME });
+    expect(layerOf(document).source.viewBox).toEqual([0, 0, 10, 10]);
 
-    const document = await serializeRig(session, {
-      createdAt: FIXED_TIME,
-      viewBox: [0, 0, 10, 10],
-    });
-    expect(document.source.viewBox).toEqual([0, 0, 10, 10]);
-
-    const loaded = await loadRig({
-      svg: parsed.svgText,
-      rig: document,
-    });
+    const loaded = (await loadProject({ rig: document })).layers[0]!.session;
     expect(loaded.mesh.vertices).toEqual(session.mesh.vertices);
   });
 
-  it('requires a source file name and accepts an explicit override', async () => {
-    const parsed = parseSvg(SQUARE_SVG);
-    const session = createSessionFromParsed(parsed, { mesh: syntheticMesh() });
+  it('accepts an explicit file name when the session has none', async () => {
+    const session = createSessionFromParsed(parseSvg(SQUARE_SVG), {
+      mesh: syntheticMesh(),
+    });
     expect(session.source.fileName).toBeNull();
 
-    await expect(serializeRig(session, { createdAt: FIXED_TIME })).rejects.toMatchObject({
-      code: 'missing-source',
-    });
+    const document = await serializeProject(
+      singleLayerProject(session, { fileName: 'square.svg' }),
+      { createdAt: FIXED_TIME },
+    );
+    expect(layerOf(document).source.fileName).toBe('square.svg');
 
-    const document = await serializeRig(session, {
-      createdAt: FIXED_TIME,
-      fileName: 'square.svg',
-    });
-    expect(document.source.fileName).toBe('square.svg');
+    const missingName = singleLayerProject(session, { fileName: 'square.svg' });
+    const invalid = {
+      ...missingName,
+      layers: [{ ...missingName.layers[0]!, fileName: '   ' }],
+    };
+    await expect(
+      serializeProject(invalid, { createdAt: FIXED_TIME }),
+    ).rejects.toMatchObject({ code: 'missing-source' });
   });
 });

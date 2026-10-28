@@ -9,7 +9,7 @@ import {
   computeDeformedPathData,
   createDeformationField,
   generateMesh,
-  loadRig,
+  loadProject,
   meshBounds,
   parseSvg,
   type DeformationField,
@@ -23,7 +23,6 @@ import {
 import { deformedPathData } from '../src/paths.js';
 
 const FIXTURE_DIR = new URL('../../../fixtures/', import.meta.url);
-const INK_SVG_URL = new URL('ink-gesture.svg', FIXTURE_DIR);
 const INK_RIG_URL = new URL('ink-gesture.rig.json', FIXTURE_DIR);
 const SKETCH_SVG_URL = new URL('sketch.svg', FIXTURE_DIR);
 
@@ -107,9 +106,14 @@ describe('deformedPathData fixture counts', () => {
   let sketchField: DeformationField;
 
   beforeAll(async () => {
-    const svg = readFileSync(INK_SVG_URL, 'utf8');
-    const rig = readFileSync(INK_RIG_URL, 'utf8');
-    inkSession = await loadRig({ svg, rig });
+    const project = await loadProject({
+      rig: readFileSync(INK_RIG_URL, 'utf8'),
+    });
+    const layer = project.layers[0];
+    if (layer === undefined) {
+      throw new Error('The ink-gesture project must contain at least one layer.');
+    }
+    inkSession = layer.session;
     inkField = inkSession.solve();
 
     sketchParsed = parseSvg(readFileSync(SKETCH_SVG_URL, 'utf8'));

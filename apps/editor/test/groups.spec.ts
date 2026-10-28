@@ -3,11 +3,12 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
 import {
+  activeArtworkRoot,
   INK_GESTURE,
   INK_GESTURE_RIG,
   captureConsoleErrors,
   filePayload,
-  loadRigFiles,
+  loadProjectPayload,
 } from './editorHelpers';
 
 function filePayloadFromPath(name: string, mimeType: string, path: string) {
@@ -15,15 +16,15 @@ function filePayloadFromPath(name: string, mimeType: string, path: string) {
 }
 
 async function loadFixtureRig(page: Page): Promise<void> {
-  await page.goto('/');
-  await loadRigFiles(page, [
+  await page.goto('/?bridge=off');
+  await loadProjectPayload(page, [
     filePayloadFromPath('ink-gesture.rig.json', 'application/json', INK_GESTURE_RIG),
     filePayloadFromPath('ink-gesture.svg', 'image/svg+xml', INK_GESTURE),
   ]);
   await expect(page.getByTestId('status-message')).toContainText(
     /Loaded ink-gesture\.rig\.json/,
   );
-  await expect(page.getByTestId('artwork-root')).toBeVisible();
+  await expect(activeArtworkRoot(page)).toBeVisible();
   await expect(page.getByTestId('group-1')).toBeVisible();
   await expect(page.getByTestId('group-2')).toBeVisible();
 }

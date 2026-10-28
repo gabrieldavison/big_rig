@@ -52,7 +52,7 @@ test('Export SVG downloads a valid deformed vector document after moving a pin',
   await page.getByTestId('export-svg').click();
   const download = await downloadPromise;
 
-  expect(download.suggestedFilename()).toMatch(/^ink-gesture-deformed\.svg$/);
+  expect(download.suggestedFilename()).toMatch(/^ink-gesture-posed\.svg$/);
   const downloadPath = await download.path();
   expect(downloadPath).not.toBeNull();
   if (downloadPath === null) return;
@@ -109,6 +109,6 @@ test('Export SVG downloads a valid deformed vector document after moving a pin',
   expect(width).toBeGreaterThan(0);
   expect(height).toBeGreaterThan(0);
 
-  await expect(page.getByTestId('status-message')).toContainText(/Exported ink-gesture-deformed\.svg/);
+  await expect(page.getByTestId('status-message')).toContainText(/Exported ink-gesture-posed\.svg/);
   expect(consoleCapture.errors).toEqual([]);
 });

@@ -5,10 +5,11 @@ import { describe, expect, it } from 'vitest';
 import {
   createSessionFromParsed,
   generateMesh,
-  loadRig,
+  loadProject,
   meshBounds,
   parseSvg,
   prepareArap,
+  serializeProject,
   solveArap,
   type MeshData,
   type Pin,
@@ -16,6 +17,7 @@ import {
   type TriangleGrid,
   type Vec2,
 } from '../../src/index';
+import { singleLayerProject } from '../rig/helpers.js';
 
 const squareSvg =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">' +
@@ -314,19 +316,17 @@ describe('session region cache and posed-ness', () => {
     const reprepared = prepareArap(session.mesh, session.pins, session.solver);
     expect(reprepared.region.active).toBe(true);
 
-    // The chosen mode persists through save/load.
-    const document = await session.serializeRig({
-      fileName: 'square.svg',
+    // The chosen mode persists through project save/load.
+    const document = await serializeProject(singleLayerProject(session), {
       createdAt: '2026-10-20T00:00:00.000Z',
     });
-    expect(document.solver.options.influence).toBe('local');
+    expect(document.layers[0]!.solver.options.influence).toBe('local');
     session.setSolverOptions({ influence: 'layer' });
-    const savedLayer = await session.serializeRig({
-      fileName: 'square.svg',
+    const savedProject = await serializeProject(singleLayerProject(session), {
       createdAt: '2026-10-20T00:00:00.000Z',
     });
-    expect(savedLayer.solver.options.influence).toBe('layer');
-    const loaded = await loadRig({ svg: squareSvg, rig: savedLayer });
+    expect(savedProject.layers[0]!.solver.options.influence).toBe('layer');
+    const loaded = (await loadProject({ rig: savedProject })).layers[0]!.session;
     expect(loaded.solver.influence).toBe('layer');
     const convergedLayer = session.solve({ converge: true });
     // The loaded session is cold from rest; the live session is warm-started.

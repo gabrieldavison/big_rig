@@ -11,7 +11,7 @@ import {
   dragPin,
   filePayload,
   importFixture,
-  loadRigFiles,
+  loadProjectPayload,
   maxTokenDelta,
   meshCenters,
   readPins,
@@ -180,8 +180,8 @@ test('switching the loaded ink rig to the outer cage re-applies the outer densit
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
-  await page.goto('/');
-  await loadRigFiles(page, [
+  await page.goto('/?bridge=off');
+  await loadProjectPayload(page, [
     filePayload('ink-gesture.rig.json', 'application/json', readFileSync(INK_GESTURE_RIG)),
     filePayload('ink-gesture.svg', 'image/svg+xml', readFileSync(INK_GESTURE)),
   ]);

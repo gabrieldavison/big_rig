@@ -12,7 +12,7 @@ import {
 } from './editorHelpers';
 
 async function importWarningsFixture(page: Page): Promise<void> {
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, fixturePath('unsupported-content.svg'));
   await expectImported(page);
 }

@@ -382,7 +382,7 @@ test('changing mesh density preserves pins and is one undo entry', async ({ page
   expect(consoleCapture.errors).toEqual([]);
 });
 
-test('status counts update and the dirty flag only clears on a new import', async ({ page }) => {
+test('status counts update and the dirty flag tracks imports and edits', async ({ page }) => {
   const consoleCapture = captureConsoleErrors(page);
   await importFixture(page);
 
@@ -390,10 +390,10 @@ test('status counts update and the dirty flag only clears on a new import', asyn
   expect(await detailsText(page, 'status-triangles')).not.toBe('0');
   await expectWarningsBadgeAbsent(page);
   expect(await detailsText(page, 'details-warnings')).toBe('0');
-  await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'false');
+  await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'true');
   await expect(page.getByTestId('undo-button')).toBeDisabled();
   await expect(page.getByTestId('redo-button')).toBeDisabled();
-  await expect(page.getByRole('button', { name: 'Save Rig' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Save Project' })).toBeEnabled();
   await expect(page.getByTestId('load-rig')).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Export SVG' })).toBeEnabled();
 
@@ -426,7 +426,7 @@ test('status counts update and the dirty flag only clears on a new import', asyn
   await expect(page.getByTestId('dirty-dialog')).toBeVisible();
   await page.getByTestId('dirty-discard').click();
   await expect(page.getByTestId('status-pins')).toHaveText('0');
-  await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'false');
+  await expect(page.getByTestId('status-dirty')).toHaveAttribute('data-dirty', 'true');
   await expect(page.getByTestId('undo-button')).toBeDisabled();
 
   expect(consoleCapture.errors).toEqual([]);

@@ -2,19 +2,23 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'reac
 
 import type { PinGroup } from '@big-rig/core';
 
+import { connectBridge, resolveBridgeUrl, type BridgeClient } from './bridge/client';
 import { AppHeader } from './components/AppHeader';
 import { ArtboardPane } from './components/ArtboardPane';
 import { Dialog } from './components/Dialog';
 import { CreateGroupDialog, DeleteGroupDialog } from './components/GroupDialogs';
+import { DeleteLayerDialog } from './components/LayersPanel';
 import { Inspector, type InspectorTabId } from './components/Inspector';
 import { ShortcutHelpDialog } from './components/ShortcutHelpDialog';
 import { StatusBar } from './components/StatusBar';
 import { Toast } from './components/Toast';
 import { describeImportError, importSvgFile } from './import/importSvg';
-import { readRigSelection, type RigLoadInput } from './import/rigIO';
+import { readProjectFile, type ProjectFileInput } from './import/rigIO';
 import {
+  activeArtwork,
+  activeLayer,
+  activeRig,
   createEditorStore,
-  type ImportedArtwork,
 } from './state/editorState';
 import { useEditorStore } from './state/useEditorStore';
 import { zoomBy, type ViewportState } from './state/viewport';
@@ -41,7 +45,7 @@ function isEditingField(target: EventTarget | null): boolean {
 /** A file action deferred until the unsaved-changes prompt is answered. */
 type PendingFileAction =
   | { kind: 'import'; file: File }
-  | { kind: 'load'; input: RigLoadInput };
+  | { kind: 'load'; input: ProjectFileInput };
 
 /** Local undo toast: the deletion revision and the document it belongs to. */
 type DeleteToastState =
@@ -49,7 +53,7 @@ type DeleteToastState =
       kind: 'pin';
       name: string;
       revision: number;
-      documentRef: ImportedArtwork;
+      layerId: string;
     }
   | {
       kind: 'group';
@@ -57,7 +61,7 @@ type DeleteToastState =
       memberCount: number;
       deletedPins: boolean;
       revision: number;
-      documentRef: ImportedArtwork;
+      layerId: string;
     };
 
 function pointCountLabel(count: number): string {
@@ -67,14 +71,23 @@ function pointCountLabel(count: number): string {
 export function App() {
   const [store] = useState(() => createEditorStore());
   const state = useEditorStore(store);
+  const layer = activeLayer(state);
+  const artwork = activeArtwork(state);
+  const rig = activeRig(state);
+  const phase = layer?.phase ?? 'empty';
+  const canUseProject =
+    state.layers.length > 0 && state.layers.every((entry) => entry.rig !== null);
   const selectedPin =
-    state.rig === null
+    rig === null
       ? null
-      : (state.rig.session.pins.find((pin) => pin.id === state.rig?.selectedPinId) ?? null);
-  const selectedPinCount = state.rig?.selectedPinIds.length ?? 0;
+      : (rig.session.pins.find((pin) => pin.id === rig.selectedPinId) ?? null);
+  const selectedPinCount = rig?.selectedPinIds.length ?? 0;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rigFileInputRef = useRef<HTMLInputElement>(null);
   const importTokenRef = useRef(0);
+  const bridgeRef = useRef<BridgeClient | null>(null);
+  const addLayerFromPanelRef = useRef(false);
+  const previousUiHiddenRef = useRef(state.uiHidden);
   const [dragActive, setDragActive] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingFileAction | null>(null);
   const [promptBusy, setPromptBusy] = useState(false);
@@ -84,6 +97,9 @@ export function App() {
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [editingPinId, setEditingPinId] = useState<string | null>(null);
   const [renameRequest, setRenameRequest] = useState(0);
+  const [editingLayerId, setEditingLayerId] = useState<string | null>(null);
+  const [layerRenameRequest, setLayerRenameRequest] = useState(0);
+  const [pendingLayerDelete, setPendingLayerDelete] = useState<string | null>(null);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [pendingGroupDelete, setPendingGroupDelete] = useState<PinGroup | null>(null);
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
@@ -98,6 +114,35 @@ export function App() {
   // The next collapse/expand transition moves focus deliberately; normal
   // renders and mount must not steal it.
   const inspectorFocusTargetRef = useRef<'open' | 'tab' | null>(null);
+
+  useEffect(() => {
+    const url = resolveBridgeUrl(
+      window.location.search,
+      import.meta.env as Record<string, unknown>,
+    );
+    if (url === null) {
+      store.setBridgeStatus({ state: 'off' });
+      return undefined;
+    }
+    const client = connectBridge({
+      url,
+      onCommands: (batch) => store.applyRemoteBatch(batch),
+      getState: () => store.remoteState(),
+      onStatus: (status) => store.setBridgeStatus(status),
+    });
+    bridgeRef.current = client;
+    return () => {
+      client.dispose();
+      bridgeRef.current = null;
+    };
+  }, [store]);
+
+  useEffect(() => {
+    const client = bridgeRef.current;
+    if (client === null) return undefined;
+    const timer = window.setTimeout(() => client.pushState(), 100);
+    return () => window.clearTimeout(timer);
+  }, [state.layers, state.activeLayerId, state.dirty, state.warnings]);
 
   /**
    * Commit an active inline rename before the editor switches to another pin.
@@ -173,7 +218,7 @@ export function App() {
         inspectorOpenButtonRef.current?.focus();
         return;
       }
-      const tabId = inspectorTab === 'document' ? 'document-tab' : 'pins-tab';
+      const tabId = `${inspectorTab}-tab`;
       document.querySelector<HTMLElement>(`[data-testid="${tabId}"]`)?.focus();
     });
     return () => cancelAnimationFrame(frame);
@@ -208,6 +253,47 @@ export function App() {
     setEditingGroupId(null);
   }, []);
 
+  const selectLayer = useCallback(
+    (id: string) => {
+      commitActiveRename();
+      store.selectLayer(id);
+    },
+    [commitActiveRename, store],
+  );
+
+  const beginLayerRename = useCallback(
+    (id: string) => {
+      commitActiveRename();
+      store.selectLayer(id);
+      setInspectorTab('layers');
+      setEditingLayerId(id);
+      setLayerRenameRequest((value) => value + 1);
+    },
+    [commitActiveRename, store],
+  );
+
+  const endLayerRename = useCallback(() => {
+    setEditingLayerId(null);
+  }, []);
+
+  const onAddLayer = useCallback(() => {
+    addLayerFromPanelRef.current = true;
+    setInspectorTab('layers');
+    fileInputRef.current?.click();
+  }, []);
+
+  const confirmDeleteLayer = useCallback(() => {
+    if (pendingLayerDelete === null) return;
+    const removedActive =
+      store.getState().activeLayerId === pendingLayerDelete;
+    store.removeLayer(pendingLayerDelete);
+    setEditingLayerId((current) =>
+      current === pendingLayerDelete ? null : current,
+    );
+    setPendingLayerDelete(null);
+    if (removedActive) setDeleteToast(null);
+  }, [pendingLayerDelete, store]);
+
   const requestCreateGroup = useCallback(() => {
     if (selectedPinCount === 0) return;
     setCreateGroupOpen(true);
@@ -219,22 +305,22 @@ export function App() {
 
   const handleDeleteGroup = useCallback(
     (name: string, deletePins: boolean) => {
-      const deletedGroupId = store.getState().rig?.session.getGroup(name)?.id ?? null;
+      const deletedGroupId = activeRig(store.getState())?.session.getGroup(name)?.id ?? null;
       const result = store.deleteGroup(name, deletePins);
       setPendingGroupDelete(null);
       setEditingGroupId((current) =>
         current === deletedGroupId ? null : current,
       );
       if (result === null) return;
-      const documentRef = store.getState().artwork;
-      if (documentRef === null) return;
+      const layerId = store.getState().activeLayerId;
+      if (layerId === null) return;
       setDeleteToast({
         kind: 'group',
         name: result.name,
         memberCount: result.memberCount,
         deletedPins: result.deletedPins,
         revision: result.revision,
-        documentRef,
+        layerId,
       });
     },
     [store],
@@ -264,22 +350,22 @@ export function App() {
       const result = id === undefined ? store.deleteSelectedPin() : store.deletePin(id);
       if (result === null) return;
       setEditingPinId((current) => (current === result.id ? null : current));
-      const documentRef = store.getState().artwork;
-      if (documentRef === null) return;
+      const layerId = store.getState().activeLayerId;
+      if (layerId === null) return;
       setDeleteToast({
         kind: 'pin',
         name: result.name,
         revision: result.revision,
-        documentRef,
+        layerId,
       });
     },
     [store],
   );
 
   const deleteToastMatchesDocument =
-    deleteToast !== null && state.artwork === deleteToast.documentRef;
+    deleteToast !== null && state.activeLayerId === deleteToast.layerId;
   const deleteToastMatchesRevision =
-    deleteToast !== null && state.rig?.revision === deleteToast.revision;
+    deleteToast !== null && rig?.revision === deleteToast.revision;
   const deleteToastVisible = deleteToastMatchesDocument && deleteToastMatchesRevision;
 
   // A revision change (edit, selection, undo/redo, preview) or a document
@@ -297,15 +383,20 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [deleteToast]);
 
-  const artwork = state.artwork;
-  const working = state.phase === 'loading' || state.busy !== null;
+  const working = phase === 'loading' || state.busy !== null;
   // A new document discards any inline-rename session from the previous one.
   useEffect(() => {
     setEditingPinId(null);
     setEditingGroupId(null);
   }, [artwork]);
 
-  const groups = state.rig?.session.groups;
+  useEffect(() => {
+    if (editingLayerId === null) return;
+    if (state.layers.some((entry) => entry.id === editingLayerId)) return;
+    setEditingLayerId(null);
+  }, [editingLayerId, state.layers]);
+
+  const groups = rig?.session.groups;
   useEffect(() => {
     if (editingGroupId === null) return;
     if (groups?.some((group) => group.id === editingGroupId) === true) return;
@@ -314,7 +405,7 @@ export function App() {
 
   // The inline rename field belongs to the single selected pin; a selection
   // change ends the session instead of leaving a stale editor for another pin.
-  const selectedPinIds = state.rig?.selectedPinIds;
+  const selectedPinIds = rig?.selectedPinIds;
   useEffect(() => {
     if (editingPinId === null) return;
     if (selectedPinIds?.length === 1 && selectedPinIds[0] === editingPinId) return;
@@ -323,8 +414,27 @@ export function App() {
 
   // The drag readout is local UI state: no store commit, no history entry.
   useEffect(() => {
-    if (state.phase !== 'ready' || state.busy !== null) setDragReadout(null);
-  }, [state.busy, state.phase]);
+    if (phase !== 'ready' || state.busy !== null) setDragReadout(null);
+  }, [state.busy, phase]);
+
+  // Hidden UI moves focus off removed chrome and back to the hide control (or
+  // the artboard when the button is not mounted).
+  useEffect(() => {
+    if (previousUiHiddenRef.current === state.uiHidden) return;
+    previousUiHiddenRef.current = state.uiHidden;
+    const frame = requestAnimationFrame(() => {
+      const surface = document.querySelector<HTMLElement>(
+        '[data-testid="artboard-surface"], [data-testid="artboard-empty"]',
+      );
+      if (state.uiHidden) {
+        surface?.focus();
+        return;
+      }
+      const hide = document.querySelector<HTMLElement>('[data-testid="hide-ui"]');
+      (hide ?? surface)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [state.uiHidden]);
 
   // Escape/Close must land on the canvas toolbar's Help button even when `?`
   // opened the dialog from an unrelated focused control. Run after the Dialog
@@ -343,10 +453,19 @@ export function App() {
 
   const runImport = useCallback(
     async (file: File) => {
+      if (
+        store.getState().layers.some((layer) => layer.phase === 'loading')
+      ) {
+        store.notify('An import is already in progress.');
+        return;
+      }
       const token = importTokenRef.current + 1;
       importTokenRef.current = token;
+      const fromLayers = addLayerFromPanelRef.current;
+      addLayerFromPanelRef.current = false;
       setDragActive(false);
-      store.beginImport(file.name);
+      const layerId = store.beginLayerImport(file.name);
+      if (layerId === null) return;
 
       // Let the loading state paint before the synchronous parse/mesh work.
       await nextPaint();
@@ -354,12 +473,13 @@ export function App() {
       try {
         const result = await importSvgFile(file);
         if (token !== importTokenRef.current) return;
-        store.completeImport(result.artwork, result.warnings);
-        // Plan §5.1.5: a successful import selects the Pins tab.
-        setInspectorTab('pins');
+        store.completeLayerImport(layerId, result.artwork, result.warnings);
+        // A successful import selects Pins; Add layer from the Layers panel
+        // keeps the user in Layers for the new layer.
+        setInspectorTab(fromLayers ? 'layers' : 'pins');
       } catch (error) {
         if (token !== importTokenRef.current) return;
-        store.failImport(describeImportError(error));
+        store.failLayerImport(layerId, describeImportError(error));
       }
     },
     [store],
@@ -368,7 +488,10 @@ export function App() {
   const onFileInputChange = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
-    if (file === undefined) return;
+    if (file === undefined) {
+      addLayerFromPanelRef.current = false;
+      return;
+    }
     requestAction({ kind: 'import', file });
   };
 
@@ -379,7 +502,7 @@ export function App() {
         await runImport(action.file);
         return;
       }
-      await store.loadRig(action.input);
+      await store.loadProject(action.input);
     },
     [runImport, store],
   );
@@ -396,7 +519,7 @@ export function App() {
   const onDirtySave = useCallback(async () => {
     setPromptBusy(true);
     try {
-      const saved = await store.saveRig();
+      const saved = await store.saveProject();
       if (!saved) return;
       const action = pendingAction;
       if (action !== null) await executeAction(action);
@@ -418,12 +541,15 @@ export function App() {
   }, [store]);
 
   const onRigFileInputChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    const files = Array.from(event.currentTarget.files ?? []);
+    const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
-    if (files.length === 0) return;
+    if (file === undefined) {
+      addLayerFromPanelRef.current = false;
+      return;
+    }
     void (async () => {
       try {
-        const input = await readRigSelection(files);
+        const input = await readProjectFile(file);
         requestAction({ kind: 'load', input });
       } catch (error) {
         store.reportError(`Load failed: ${describeImportError(error)}`);
@@ -443,12 +569,11 @@ export function App() {
   }, [store]);
 
   const onZoom100 = useCallback(() => {
-    const artwork = store.getState().artwork;
-    if (artwork === null) return;
+    const artboard = store.getState().artboard;
     store.setViewport({
       zoom: 1,
-      centerX: artwork.workingViewBox.x + artwork.workingViewBox.width / 2,
-      centerY: artwork.workingViewBox.y + artwork.workingViewBox.height / 2,
+      centerX: artboard.x + artboard.width / 2,
+      centerY: artboard.y + artboard.height / 2,
       fitted: false,
     });
   }, [store]);
@@ -458,8 +583,8 @@ export function App() {
   }, [store]);
 
   const onMountError = useCallback(
-    (message: string) => {
-      store.failImport(message);
+    (layerId: string, message: string) => {
+      store.failLayerImport(layerId, message);
     },
     [store],
   );
@@ -502,12 +627,12 @@ export function App() {
       // F2 may refocus an already-open inline rename field, but never takes
       // over other text fields or an open dialog.
       if (event.key === 'F2') {
-        if (inDialog) return;
+        if (inDialog || store.getState().uiHidden) return;
         const renameField =
           target instanceof HTMLElement &&
           target.closest('[data-testid^="pin-name-input-"]') !== null;
         if (isEditingField(target) && !renameField) return;
-        const rig = store.getState().rig;
+        const rig = activeRig(store.getState());
         // Rename edits exactly one pin; a multi-selection has no single name.
         if (rig === null || rig.selectedPinIds.length !== 1) return;
         const selectedPinId = rig.selectedPinIds[0];
@@ -540,6 +665,23 @@ export function App() {
       if (modifier || event.altKey) return;
 
       const key = event.key.toLowerCase();
+      if (key === 'h') {
+        event.preventDefault();
+        store.toggleUiHidden();
+        return;
+      }
+      if (
+        store.getState().uiHidden &&
+        (key === 'delete' ||
+          key === 'backspace' ||
+          key.startsWith('arrow') ||
+          key === 'l' ||
+          key === 'm' ||
+          event.key === '?' ||
+          (event.shiftKey && event.key === '/'))
+      ) {
+        return;
+      }
       if (key === 'delete' || key === 'backspace') {
         event.preventDefault();
         handleDelete();
@@ -547,7 +689,8 @@ export function App() {
       }
       if (key === 'escape') {
         const current = store.getState();
-        if (current.rig !== null && current.rig.selectedPinIds.length > 0) {
+        const currentRig = activeRig(current);
+        if (currentRig !== null && currentRig.selectedPinIds.length > 0) {
           store.selectPin(null);
         }
         return;
@@ -585,29 +728,31 @@ export function App() {
 
   return (
     <div
-      className="app"
+      className={`app${state.uiHidden ? ' app--ui-hidden' : ''}`}
+      data-ui-hidden={state.uiHidden ? 'true' : undefined}
       onDragEnter={(event) => {
         if (event.dataTransfer.types.includes('Files')) setDragActive(true);
       }}
     >
       <div className="app-shell">
-        <AppHeader
-          documentName={state.artwork === null ? 'No document' : state.artwork.fileName}
+        {!state.uiHidden && (
+          <AppHeader
+          documentName={state.projectFileName ?? 'Untitled project'}
+          layerCount={state.layers.length}
           dirty={state.dirty}
           working={working}
-          canExport={state.phase === 'ready' && state.artwork !== null}
-          canSaveRig={state.phase === 'ready' && state.artwork !== null && state.rig !== null}
-          embedSource={state.embedSource}
-          errorMessage={state.artwork === null ? null : state.errorMessage}
+          canExport={canUseProject}
+          canSaveRig={canUseProject}
+          errorMessage={state.errorMessage}
           onImportClick={() => fileInputRef.current?.click()}
           onLoadRigClick={() => rigFileInputRef.current?.click()}
           onSaveRig={() => {
-            void store.saveRig();
+            void store.saveProject();
           }}
           onExport={() => store.exportSvg()}
-          onEmbedSourceChange={(embed) => store.setEmbedSource(embed)}
           onDismissError={onDismissError}
-        />
+          />
+        )}
 
         <div
           className={`workspace${
@@ -615,15 +760,18 @@ export function App() {
           }`}
         >
           <ArtboardPane
-            artwork={state.artwork}
-            phase={state.phase}
-            errorMessage={state.errorMessage}
+            artboard={state.artboard}
+            layers={state.layers}
+            activeLayerId={state.activeLayerId}
             meshVisible={state.meshVisible}
+            uiHidden={state.uiHidden}
+            busy={state.busy}
+            onHideUi={() => store.setUiHidden(true)}
+            onRestoreUi={() => store.setUiHidden(false)}
             viewport={state.viewport}
-            rig={state.rig}
             canUndo={state.canUndo && !working}
             canRedo={state.canRedo && !working}
-            canResetPose={state.artwork !== null && !working}
+            canResetPose={artwork !== null && !working}
             onUndo={() => store.undo()}
             onRedo={() => store.redo()}
             onResetPose={() => store.resetPose()}
@@ -654,13 +802,18 @@ export function App() {
             onEndPinDrag={() => store.endPinDrag()}
             onCancelPinDrag={() => store.cancelPinDrag()}
           />
+          {!state.uiHidden && (
           <Inspector
-            artwork={state.artwork}
-            rig={state.rig}
+            artwork={artwork}
+            rig={rig}
             selectedPin={selectedPin}
             selectedPinCount={selectedPinCount}
             warnings={state.warnings}
             busy={state.busy}
+            layers={state.layers}
+            activeLayerId={state.activeLayerId}
+            editingLayerId={editingLayerId}
+            layerRenameRequest={layerRenameRequest}
             activeTab={inspectorTab}
             editingPinId={editingPinId}
             renameRequest={renameRequest}
@@ -696,15 +849,27 @@ export function App() {
               void store.updateMeshOptions(patch);
             }}
             onSolverChange={(patch) => store.updateSolverOptions(patch)}
-          />
+            onSelectLayer={selectLayer}
+            onBeginLayerRename={beginLayerRename}
+            onEndLayerRename={endLayerRename}
+            onRenameLayer={(id, name) => store.renameLayer(id, name)}
+            onSetLayerVisible={(id, visible) => store.setLayerVisible(id, visible)}
+            onSetLayerPlacement={(id, patch) => store.setLayerPlacement(id, patch)}
+            onMoveLayer={(id, direction) => store.moveLayer(id, direction)}
+            onRequestDeleteLayer={(id) => setPendingLayerDelete(id)}
+            onAddLayer={onAddLayer}
+            />
+          )}
         </div>
 
+        {!state.uiHidden && (
         <StatusBar
           state={state}
           dragReadout={dragReadout}
           detailsButtonRef={detailsButtonRef}
           onActivateWarnings={showWarningsInDocument}
-        />
+          />
+        )}
 
         {deleteToast !== null && deleteToastVisible && (
           <div className="delete-toast">
@@ -758,9 +923,8 @@ export function App() {
           ref={rigFileInputRef}
           className="visually-hidden"
           type="file"
-          multiple
-          accept=".json,.svg,application/json,image/svg+xml"
-          aria-label="Select rig JSON and source SVG files"
+          accept=".json,application/json"
+          aria-label="Select a project JSON file"
           data-testid="rig-file-input"
           onChange={onRigFileInputChange}
         />
@@ -783,7 +947,7 @@ export function App() {
                 disabled={promptBusy}
                 data-testid="dirty-save"
               >
-                Save Rig
+                Save Project
               </button>
               <button
                 type="button"
@@ -818,65 +982,20 @@ export function App() {
         </Dialog>
       )}
 
-      {state.pendingLoad !== null && (
-        <Dialog
-          testId="mismatch-dialog"
-          title="Source SVG does not match this rig"
-          onCancel={() => store.cancelLoad()}
-          initialFocusTestId="mismatch-cancel"
-          actions={
-            <>
-              <button
-                type="button"
-                className="ui-button ui-button--danger"
-                onClick={() => {
-                  void store.confirmLoad();
-                }}
-                data-testid="mismatch-confirm"
-              >
-                Load anyway
-              </button>
-              <button
-                type="button"
-                className="ui-button"
-                onClick={() => store.cancelLoad()}
-                data-testid="mismatch-cancel"
-              >
-                Cancel
-              </button>
-            </>
-          }
-        >
-          <p data-testid="mismatch-message">{state.pendingLoad.message}</p>
-          <dl className="property-list">
-            <div>
-              <dt>Rig</dt>
-              <dd data-testid="mismatch-rig-name">{state.pendingLoad.rigFileName}</dd>
-            </div>
-            <div>
-              <dt>SVG</dt>
-              <dd data-testid="mismatch-source-name">{state.pendingLoad.sourceFileName}</dd>
-            </div>
-            <div>
-              <dt>Expected hash</dt>
-              <dd data-testid="mismatch-expected">{state.pendingLoad.expectedHash.slice(0, 12)}…</dd>
-            </div>
-            <div>
-              <dt>Actual hash</dt>
-              <dd data-testid="mismatch-actual">{state.pendingLoad.actualHash.slice(0, 12)}…</dd>
-            </div>
-          </dl>
-          <p className="panel__hint">
-            Pin positions are stored in the rig's coordinate space. Loading against different
-            artwork can place pins and the mesh incorrectly; cancel and select the matching SVG
-            unless this is intentional.
-          </p>
-        </Dialog>
-      )}
+      {pendingLayerDelete !== null &&
+        state.layers.some((entry) => entry.id === pendingLayerDelete) && (
+          <DeleteLayerDialog
+            layer={
+              state.layers.find((entry) => entry.id === pendingLayerDelete)!
+            }
+            onCancel={() => setPendingLayerDelete(null)}
+            onConfirm={confirmDeleteLayer}
+          />
+        )}
 
       {createGroupOpen && (
         <CreateGroupDialog
-          groups={state.rig?.session.groups ?? []}
+          groups={rig?.session.groups ?? []}
           selectedPinCount={selectedPinCount}
           onCancel={() => setCreateGroupOpen(false)}
           onCreate={(name) => store.createGroup(name)}

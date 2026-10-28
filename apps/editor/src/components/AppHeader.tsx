@@ -1,45 +1,32 @@
-import { useCallback, useRef, useState } from 'react';
-
-import { SaveCaretIcon } from './icons';
-import { SaveOptionsPopover } from './SaveOptionsPopover';
-
 interface AppHeaderProps {
   documentName: string;
+  layerCount: number;
   dirty: boolean;
   working: boolean;
   canSaveRig: boolean;
   canExport: boolean;
-  embedSource: boolean;
   errorMessage: string | null;
   onImportClick: () => void;
   onLoadRigClick: () => void;
   onSaveRig: () => void;
   onExport: () => void;
-  onEmbedSourceChange: (embed: boolean) => void;
   onDismissError: () => void;
 }
 
 export function AppHeader({
   documentName,
+  layerCount,
   dirty,
   working,
   canSaveRig,
   canExport,
-  embedSource,
   errorMessage,
   onImportClick,
   onLoadRigClick,
   onSaveRig,
   onExport,
-  onEmbedSourceChange,
   onDismissError,
 }: AppHeaderProps) {
-  const [saveOptionsOpen, setSaveOptionsOpen] = useState(false);
-  const saveOptionsButtonRef = useRef<HTMLButtonElement>(null);
-  const closeSaveOptions = useCallback(() => {
-    setSaveOptionsOpen(false);
-  }, []);
-
   return (
     <>
       <header className="app-header">
@@ -55,6 +42,15 @@ export function AppHeader({
             >
               {documentName}
             </span>
+            {layerCount > 0 && (
+              <span
+                className="header-layer-count"
+                data-testid="header-layer-count"
+                title={`${layerCount} ${layerCount === 1 ? 'layer' : 'layers'}`}
+              >
+                {layerCount} {layerCount === 1 ? 'layer' : 'layers'}
+              </span>
+            )}
             <span
               className="header-dirty"
               data-testid="header-dirty"
@@ -72,9 +68,9 @@ export function AppHeader({
             onClick={onImportClick}
             disabled={working}
             data-testid="import-button"
-            title="Import an SVG file (file picker or drag and drop)"
+            title="Add a layer from an SVG file (file picker or drag and drop)"
           >
-            Import…
+            Add layer…
           </button>
           <button
             type="button"
@@ -82,43 +78,20 @@ export function AppHeader({
             onClick={onLoadRigClick}
             disabled={working}
             data-testid="load-rig"
-            title="Load a .rig.json file (plus its .svg source unless the rig embeds it)"
+            title="Load a big-rig v3 project JSON file"
           >
-            Load Rig…
+            Load Project…
           </button>
-          <div className="app-header__save-group" role="group" aria-label="Save">
-            <button
-              type="button"
-              className="ui-button app-header__save-button"
-              onClick={onSaveRig}
-              disabled={!canSaveRig || working}
-              data-testid="save-rig"
-              title="Download the rig as <source-base>.rig.json. Paired source by default; enable Embed source to store the sanitized SVG inside the file."
-            >
-              Save Rig
-            </button>
-            <button
-              ref={saveOptionsButtonRef}
-              type="button"
-              className="ui-button app-header__save-caret"
-              onClick={() => setSaveOptionsOpen((open) => !open)}
-              aria-label="Save options"
-              aria-haspopup="dialog"
-              aria-expanded={saveOptionsOpen}
-              aria-controls="save-options-popover"
-              data-testid="save-options-button"
-              title="Save options: paired or embedded source"
-            >
-              <SaveCaretIcon size={16} />
-            </button>
-            <SaveOptionsPopover
-              open={saveOptionsOpen}
-              onClose={closeSaveOptions}
-              triggerRef={saveOptionsButtonRef}
-              embedSource={embedSource}
-              onEmbedSourceChange={onEmbedSourceChange}
-            />
-          </div>
+          <button
+            type="button"
+            className="ui-button"
+            onClick={onSaveRig}
+            disabled={!canSaveRig || working}
+            data-testid="save-rig"
+            title="Download the whole project as a v3 big-rig JSON with every source embedded."
+          >
+            Save Project
+          </button>
           <button
             type="button"
             className="ui-button"

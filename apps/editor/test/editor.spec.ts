@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 
 import {
+  activeArtworkRoot,
   INK_GESTURE,
   addPinAt,
   captureConsoleErrors,
@@ -23,7 +24,7 @@ test('imports ink-gesture.svg through the file input and renders artwork with a 
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
-  await page.goto('/');
+  await page.goto('/?bridge=off');
 
   await expect(page.getByTestId('artboard-empty')).toContainText('No artwork loaded');
   await expect(page.getByTestId('status-message')).toHaveText(/Ready/);
@@ -31,7 +32,7 @@ test('imports ink-gesture.svg through the file input and renders artwork with a 
   await importFile(page, INK_GESTURE);
   await expectImported(page);
 
-  const artwork = page.getByTestId('artwork-root');
+  const artwork = activeArtworkRoot(page);
   await expect(artwork).toBeVisible();
   await expect(artwork.locator('path')).toHaveCount(8);
   // The canvas is infinite: there is deliberately no page/background rectangle.
@@ -59,7 +60,7 @@ test('imports ink-gesture.svg through the file input and renders artwork with a 
   // the union of the mounted path boxes as a coarse shape-following check.
   const inkBox = await page.evaluate(() => {
     const paths = Array.from(
-      document.querySelectorAll('[data-testid="artwork-root"] path'),
+      document.querySelectorAll('[data-testid^="artwork-root-"][data-active="true"] path'),
     );
     let left = Number.POSITIVE_INFINITY;
     let top = Number.POSITIVE_INFINITY;
@@ -95,7 +96,7 @@ test('deformed artwork is not clipped to the original source viewport', async ({
   const consoleCapture = captureConsoleErrors(page);
   await importFixture(page);
 
-  const artwork = page.getByTestId('artwork-root');
+  const artwork = activeArtworkRoot(page);
   await expect(artwork).toHaveAttribute('overflow', 'visible');
   const originalRootBox = await artwork.boundingBox();
   expect(originalRootBox).not.toBeNull();
@@ -160,6 +161,8 @@ test('a successful import selects the Pins tab even when Document was active', a
   await showInspectorTab(page, 'document');
 
   await importFile(page, INK_GESTURE);
+  await expect(page.getByTestId('dirty-dialog')).toBeVisible();
+  await page.getByTestId('dirty-discard').click();
   await expectImported(page);
 
   await expect(page.getByTestId('pins-tab')).toHaveAttribute('aria-selected', 'true');
@@ -167,24 +170,24 @@ test('a successful import selects the Pins tab even when Document was active', a
   await expect(page.getByTestId('document-panel')).toBeHidden();
 });
 
-test('empty state offers working Open SVG and Load Rig actions plus a drop hint', async ({
+test('empty state offers working Add first layer and Load Project actions plus a drop hint', async ({
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
-  await page.goto('/');
+  await page.goto('/?bridge=off');
 
   const empty = page.getByTestId('artboard-empty');
   await expect(empty).toContainText('No artwork loaded');
   await expect(empty).toContainText('or drop an .svg file anywhere');
-  await expect(page.getByTestId('empty-open-svg')).toHaveText('Open SVG…');
-  await expect(page.getByTestId('empty-load-rig')).toHaveText('Load Rig…');
+  await expect(page.getByTestId('empty-open-svg')).toHaveText('Add first layer…');
+  await expect(page.getByTestId('empty-load-rig')).toHaveText('Load Project…');
 
   // Load Rig opens the existing (multiple) rig input.
   const rigChooserPromise = page.waitForEvent('filechooser');
   await page.getByTestId('empty-load-rig').click();
   const rigChooser = await rigChooserPromise;
   expect(await rigChooser.element().getAttribute('data-testid')).toBe('rig-file-input');
-  expect(rigChooser.isMultiple()).toBe(true);
+  expect(rigChooser.isMultiple()).toBe(false);
   await rigChooser.setFiles([]);
 
   // Open SVG opens the existing SVG input and imports normally.
@@ -203,7 +206,7 @@ test('import shows the loading state and disables file commands until meshing co
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
-  await page.goto('/');
+  await page.goto('/?bridge=off');
 
   interface LoadingSnapshot {
     canvasMessage: string;
@@ -356,7 +359,7 @@ test('mesh rebuild shows a busy status and disables document controls until it f
 test('canvas toolbar mesh button and M shortcut hide and show the wireframe without dirtying', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, INK_GESTURE);
   await expectImported(page);
 
@@ -367,12 +370,12 @@ test('canvas toolbar mesh button and M shortcut hide and show the wireframe with
   await expect(button).toHaveAccessibleName('Mesh overlay');
   await expect(button).toHaveAttribute('aria-pressed', 'true');
   await expect(overlay).toBeVisible();
-  await expect(dirty).toHaveAttribute('data-dirty', 'false');
+  await expect(dirty).toHaveAttribute('data-dirty', 'true');
 
   await button.click();
   await expect(button).toHaveAttribute('aria-pressed', 'false');
   await expect(overlay).toHaveCount(0);
-  await expect(dirty).toHaveAttribute('data-dirty', 'false');
+  await expect(dirty).toHaveAttribute('data-dirty', 'true');
 
   // The rest of the floating toolbar keeps working while the mesh is hidden.
   await expect(button).toBeEnabled();
@@ -383,7 +386,7 @@ test('canvas toolbar mesh button and M shortcut hide and show the wireframe with
   await button.click();
   await expect(button).toHaveAttribute('aria-pressed', 'true');
   await expect(overlay).toBeVisible();
-  await expect(dirty).toHaveAttribute('data-dirty', 'false');
+  await expect(dirty).toHaveAttribute('data-dirty', 'true');
 
   // Click the artboard canvas (not a form control) before using the shortcut.
   await page.getByTestId('artboard-surface').click({ position: { x: 8, y: 8 } });
@@ -396,13 +399,13 @@ test('canvas toolbar mesh button and M shortcut hide and show the wireframe with
   await page.keyboard.press('m');
   await expect(button).toHaveAttribute('aria-pressed', 'true');
   await expect(overlay).toBeVisible();
-  await expect(dirty).toHaveAttribute('data-dirty', 'false');
+  await expect(dirty).toHaveAttribute('data-dirty', 'true');
 });
 
 test('advanced mesh and solver disclosures start collapsed and open on demand', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, INK_GESTURE);
   await expectImported(page);
   await showInspectorTab(page, 'document');
@@ -427,14 +430,14 @@ test('advanced mesh and solver disclosures start collapsed and open on demand', 
 
 test('scroll pan, pinch zoom, and fit-to-view keep viewBox coordinates authoritative', async ({ page }) => {
   const consoleCapture = captureConsoleErrors(page);
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, INK_GESTURE);
   await expectImported(page);
 
   const statusZoom = page.getByTestId('status-zoom');
   const initialZoom = await statusZoom.textContent();
   const surface = page.getByTestId('artboard-surface');
-  const artwork = page.getByTestId('artwork-root');
+  const artwork = activeArtworkRoot(page);
 
   // A plain two-finger scroll pans instead of zooming: a downward wheel delta
   // moves the artwork up, following the fingers.
@@ -576,7 +579,7 @@ test('the canvas is infinite: no page rectangle and panning has no boundary', as
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, INK_GESTURE);
   await expectImported(page);
 
@@ -588,7 +591,7 @@ test('the canvas is infinite: no page rectangle and panning has no boundary', as
   expect(surfaceBox).not.toBeNull();
   if (surfaceBox === null) return;
 
-  const before = await page.getByTestId('artwork-root').boundingBox();
+  const before = await activeArtworkRoot(page).boundingBox();
   expect(before).not.toBeNull();
 
   // Pan past the fitted artwork bounds: nothing clips it to a page region.
@@ -603,19 +606,19 @@ test('the canvas is infinite: no page rectangle and panning has no boundary', as
   await page.mouse.up();
   await page.keyboard.up('Space');
 
-  const after = await page.getByTestId('artwork-root').boundingBox();
+  const after = await activeArtworkRoot(page).boundingBox();
   expect(after).not.toBeNull();
   if (before !== null && after !== null) {
     expect(after.x - before.x).toBeGreaterThan(200);
     expect(after.y - before.y).toBeGreaterThan(100);
   }
   await expect(page.getByTestId('artboard-page')).toHaveCount(0);
-  await expect(page.getByTestId('artwork-root')).toBeVisible();
+  await expect(activeArtworkRoot(page)).toBeVisible();
   expect(consoleCapture.errors).toEqual([]);
 });
 
 test('unsupported content imports with inspectable, dismissible warnings', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, fixturePath('unsupported-content.svg'));
   await expectImported(page);
 
@@ -636,14 +639,14 @@ test('unsupported content imports with inspectable, dismissible warnings', async
   );
 
   // Warnings are non-blocking: the artwork and mesh remain usable.
-  await expect(page.getByTestId('artwork-root')).toBeVisible();
+  await expect(activeArtworkRoot(page)).toBeVisible();
   await expect(page.getByTestId('mesh-overlay')).toBeVisible();
 });
 
 test('missing viewBox derives a recorded working space without mutating the source', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, fixturePath('missing-viewbox.svg'));
   await expectImported(page);
 
@@ -655,12 +658,12 @@ test('missing viewBox derives a recorded working space without mutating the sour
     'source SVG was not modified',
   );
   await expect(page.getByTestId('warning-list')).toContainText('derived-viewbox');
-  await expect(page.getByTestId('artwork-root')).toHaveAttribute(
+  await expect(activeArtworkRoot(page)).toHaveAttribute(
     'viewBox',
     '0 0 40 30',
   );
 
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, fixturePath('missing-viewbox-path-bounds.svg'));
   await expectImported(page);
   await showInspectorTab(page, 'document');
@@ -671,7 +674,7 @@ test('missing viewBox derives a recorded working space without mutating the sour
 });
 
 test('malformed SVG fails gracefully and the editor can recover', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, fixturePath('malformed.svg'));
 
   const errorPanel = page.getByTestId('import-error');
@@ -679,15 +682,16 @@ test('malformed SVG fails gracefully and the editor can recover', async ({ page 
   await expect(errorPanel).toContainText('Import failed');
   await expect(errorPanel).toContainText(/Invalid SVG XML|well-formed|Invalid/i);
   await expect(page.getByTestId('status-message')).toHaveText('Import failed');
-  await expect(page.getByTestId('error-banner')).toHaveCount(0);
-  await expect(page.getByTestId('artwork-root')).toHaveCount(0);
+  await expect(page.getByTestId('error-banner')).toBeVisible();
+  await expect(page.getByTestId('error-banner')).toContainText(/Invalid SVG XML|well-formed|Invalid/i);
+  await expect(activeArtworkRoot(page)).toHaveCount(0);
 
   const chooserPromise = page.waitForEvent('filechooser');
   await page.getByTestId('error-open-svg').click();
   const chooser = await chooserPromise;
   await chooser.setFiles(INK_GESTURE);
   await expectImported(page);
-  await expect(page.getByTestId('status-message')).toHaveText(/Imported ink-gesture\.svg/);
+  await expect(page.getByTestId('status-message')).toHaveText(/Imported ink-gesture\./);
 });
 
 test('unsafe SVG is sanitized without executing scripts or loading external URLs', async ({
@@ -709,7 +713,7 @@ test('unsafe SVG is sanitized without executing scripts or loading external URLs
     await dialog.dismiss();
   });
 
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, fixturePath('unsafe.svg'));
   await expectImported(page);
 
@@ -725,14 +729,14 @@ test('unsafe SVG is sanitized without executing scripts or loading external URLs
   expect(pwned).toBeUndefined();
   expect(dialogSeen).toBe(false);
   expect(externalRequests).toEqual([]);
-  await expect(page.getByTestId('artwork-root').locator('script')).toHaveCount(0);
-  await expect(page.getByTestId('artwork-root').locator('image[href]')).toHaveCount(0);
-  await expect(page.getByTestId('artwork-root').locator('[onload]')).toHaveCount(0);
+  await expect(activeArtworkRoot(page).locator('script')).toHaveCount(0);
+  await expect(activeArtworkRoot(page).locator('image[href]')).toHaveCount(0);
+  await expect(activeArtworkRoot(page).locator('[onload]')).toHaveCount(0);
   expect(consoleCapture.errors).toEqual([]);
 });
 
 test('window-wide drag and drop imports an SVG', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   const source = readFileSync(INK_GESTURE, 'utf8');
 
   const dataTransfer = await page.evaluateHandle((text) => {
@@ -751,9 +755,9 @@ test('document-first shell keeps commands disabled until a document is loaded', 
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
-  await page.goto('/');
+  await page.goto('/?bridge=off');
 
-  await expect(page.getByTestId('header-document-name')).toHaveText('No document');
+  await expect(page.getByTestId('header-document-name')).toHaveText('Untitled project');
   await expect(page.getByTestId('header-dirty')).toHaveText('Clean');
   await openDetails(page);
   await expect(page.getByTestId('core-version')).toHaveText(/^core \d+\.\d+\.\d+$/);
@@ -766,7 +770,7 @@ test('document-first shell keeps commands disabled until a document is loaded', 
   await expect(page.getByTestId('import-button')).toBeEnabled();
 
   // Saving needs a document; loading is available from an empty editor.
-  await expect(page.getByRole('button', { name: 'Save Rig' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Save Project' })).toBeDisabled();
   await expect(page.getByTestId('load-rig')).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled();
@@ -777,7 +781,7 @@ test('document-first shell keeps commands disabled until a document is loaded', 
 
   await importFile(page, INK_GESTURE);
   await expectImported(page);
-  await expect(page.getByTestId('header-document-name')).toHaveText('ink-gesture.svg');
+  await expect(page.getByTestId('header-document-name')).toHaveText('ink-gesture.rig.json');
   await expect(page.getByTestId('reset-pose')).toBeEnabled();
   await expect(page.getByTestId('fit-view')).toBeEnabled();
   await expect(page.getByTestId('zoom-100')).toBeEnabled();

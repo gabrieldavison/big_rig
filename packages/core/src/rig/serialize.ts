@@ -1,26 +1,27 @@
 /**
- * Serialize a live `RigSession` into a versioned `big-rig` document.
+ * Serialize an in-memory `RigProject` into a `big-rig` v3 project document.
  *
- * The output is the canonical paired-file form by default: `source.embeddedSvg`
- * is `null` and the sanitized source is stored separately as an SVG file. Pass
- * `embedSource: true` to store the canonical sanitized SVG inline.
+ * Every layer source is **always** embedded: the canonical sanitized SVG is
+ * stored inline and `source.sha256` is recomputed from it (never copied blindly
+ * from the session). The layer's file name and working viewBox come from
+ * `ProjectLayer`, because an imported session may have null source metadata.
  *
- * **Hash target:** `source.sha256` is always recomputed from the canonical
- * source — the task-03 sanitizer output for the session's SVG text (a session
- * created through `parseSvg` already holds that exact text, and re-sanitizing is
- * idempotent). It is never copied blindly from `session.source.sha256`. The
- * embedded string is that same canonical text, so it hashes to the same digest.
+ * **Hash target:** `source.sha256` is the SHA-256 of the canonical source — the
+ * sanitizer output for the session's SVG text (a session created through
+ * `parseSvg` already holds that exact text, and re-sanitizing is idempotent).
  *
- * Output is deterministic for identical state plus a fixed `createdAt`: keys are
- * written in schema order, arrays keep session order, and pose position keys are
- * sorted.
+ * Output is deterministic for identical project state plus a fixed `createdAt`:
+ * keys are written in schema order, layer/pin/group order is preserved, and pose
+ * position keys are sorted. `meta.createdAt` is the only nondeterministic field.
  */
 
-import type { RigSession } from '../session/session.js';
+import type { MeshData } from '../mesh/generate.js';
 import { validateMesh } from '../mesh/quality.js';
+import type { RigSession } from '../session/session.js';
 import { CORE_VERSION } from '../version.js';
 import { RigSerializationError } from './errors.js';
 import { canonicalRigSource, hashCanonicalSource } from './hash.js';
+import type { ProjectLayer, RigProject } from './project.js';
 import {
   RIG_FORMAT,
   RIG_VERSION,
@@ -28,24 +29,36 @@ import {
   rigMetaSchema,
   type RigDocument,
   type RigGroup,
+  type RigLayerDocument,
   type RigPose,
 } from './schema.js';
-import type { MeshData } from '../mesh/generate.js';
 
-export interface SerializeRigOptions {
-  /** Embed the canonical sanitized SVG in the rig. Default `false` (paired files). */
-  embedSource?: boolean;
-  /** Override the recorded source file name (defaults to the session's). */
-  fileName?: string;
-  /**
-   * Override the recorded viewBox. Needed when the session source has none but
-   * the editor resolved a working coordinate space (task 07 derived viewBox).
-   */
-  viewBox?: readonly [number, number, number, number];
-  /** ISO-8601 creation timestamp. Defaults to the current time. */
+export interface SerializeProjectOptions {
+  /** ISO-8601 timestamp; defaults to now. */
   createdAt?: string;
-  /** Application version recorded in `meta`. Defaults to the core package version. */
+  /** Recorded in `meta.appVersion`; defaults to the core package version. */
   appVersion?: string;
+}
+
+function layerLabel(layer: ProjectLayer): string {
+  return `layer "${layer.id}" (${layer.name})`;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isValidViewBox(viewBox: ProjectLayer['viewBox']): boolean {
+  return (
+    viewBox !== null &&
+    typeof viewBox === 'object' &&
+    isFiniteNumber(viewBox.x) &&
+    isFiniteNumber(viewBox.y) &&
+    isFiniteNumber(viewBox.width) &&
+    isFiniteNumber(viewBox.height) &&
+    viewBox.width > 0 &&
+    viewBox.height > 0
+  );
 }
 
 function sessionIssues(session: RigSession): string[] {
@@ -155,7 +168,7 @@ function serializeGroups(session: RigSession): RigGroup[] {
   }));
 }
 
-function serializedMesh(mesh: MeshData): RigDocument['mesh'] {
+function serializedMesh(mesh: MeshData): RigLayerDocument['mesh'] {
   return {
     generator: {
       name: mesh.generator.name,
@@ -169,70 +182,55 @@ function serializedMesh(mesh: MeshData): RigDocument['mesh'] {
   };
 }
 
-/**
- * Serialize a session to a `big-rig` v2 document.
- *
- * Rejects (with `RigSerializationError`) missing source metadata and any session
- * state that would produce an invalid rig; it never writes a document the loader
- * would refuse.
- */
-export async function serializeRig(
-  session: RigSession,
-  options: SerializeRigOptions = {},
-): Promise<RigDocument> {
-  const viewBox = options.viewBox ?? session.source.viewBox;
-  if (viewBox === null) {
+async function serializeLayer(layer: ProjectLayer): Promise<RigLayerDocument> {
+  const { fileName, viewBox } = layer;
+  if (typeof fileName !== 'string' || fileName.trim() === '') {
     throw new RigSerializationError(
       'missing-source',
-      'Cannot serialize the rig because the source has no viewBox. Coordinates in a rig are viewBox user units; resolve a working viewBox (for example the editor import decision) and pass it as source metadata first.',
+      `Cannot serialize ${layerLabel(layer)} because its file name is empty. Give the layer the imported SVG file name first.`,
+    );
+  }
+  if (!isValidViewBox(viewBox)) {
+    throw new RigSerializationError(
+      'serialization-failed',
+      `Cannot serialize ${layerLabel(layer)} because its viewBox is invalid: expected finite x/y and positive finite width/height.`,
     );
   }
 
-  const fileName = options.fileName ?? session.source.fileName;
-  if (fileName === null || fileName.trim() === '') {
-    throw new RigSerializationError(
-      'missing-source',
-      'Cannot serialize the rig because the source file name is unknown. Pass `fileName` (for example the imported file name) to serializeRig.',
-    );
-  }
-
-  const issues = sessionIssues(session);
+  const issues = sessionIssues(layer.session).map(
+    (issue) => `${layerLabel(layer)}: ${issue}`,
+  );
   if (issues.length > 0) {
     throw new RigSerializationError(
       'serialization-failed',
-      `Cannot serialize the rig because the session state is inconsistent: ${issues.slice(0, 5).join(' ')}`,
-      issues,
-    );
-  }
-
-  const metaInput = {
-    createdAt: options.createdAt ?? new Date().toISOString(),
-    appVersion: options.appVersion ?? CORE_VERSION,
-  };
-  const metaResult = rigMetaSchema.safeParse(metaInput);
-  if (!metaResult.success) {
-    throw new RigSerializationError(
-      'serialization-failed',
-      `Cannot serialize the rig metadata: ${metaResult.error.issues
-        .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+      `Cannot serialize the project because ${layerLabel(layer)} is inconsistent: ${issues
+        .slice(0, 5)
         .join(' ')}`,
+      issues,
     );
   }
 
   // Defensive: a session is normally built through `parseSvg`, whose `svgText` is
   // already canonical. Re-sanitizing is idempotent for that case and guarantees
   // the embedded string is safe even if a caller constructed `ParsedSvg` by hand.
-  const canonicalSvg = canonicalRigSource(session.parsed.svgText).canonicalSvg;
+  const canonicalSvg = canonicalRigSource(layer.session.parsed.svgText).canonicalSvg;
   const sha256 = await hashCanonicalSource(canonicalSvg);
+  const session = layer.session;
 
-  const document: RigDocument = {
-    format: RIG_FORMAT,
-    version: RIG_VERSION,
+  return {
+    id: layer.id,
+    name: layer.name,
+    visible: layer.visible,
+    placement: {
+      x: layer.placement.x,
+      y: layer.placement.y,
+      scale: layer.placement.scale,
+    },
     source: {
       fileName,
       sha256,
-      viewBox: [viewBox[0], viewBox[1], viewBox[2], viewBox[3]],
-      embeddedSvg: options.embedSource === true ? canonicalSvg : null,
+      viewBox: [viewBox.x, viewBox.y, viewBox.width, viewBox.height],
+      embeddedSvg: canonicalSvg,
     },
     mesh: serializedMesh(session.mesh),
     pins: session.pins.map((pin) => ({
@@ -255,6 +253,45 @@ export async function serializeRig(
     },
     ...(session.groups.length === 0 ? {} : { groups: serializeGroups(session) }),
     ...(session.poses.length === 0 ? {} : { poses: serializePoses(session) }),
+  };
+}
+
+/**
+ * Serialize a project to a `big-rig` v3 document.
+ *
+ * Rejects with `RigSerializationError` when a layer is missing a file
+ * name/viewBox or its session state would produce an invalid document; it never
+ * writes a document the loader would refuse.
+ */
+export async function serializeProject(
+  project: RigProject,
+  options: SerializeProjectOptions = {},
+): Promise<RigDocument> {
+  const metaInput = {
+    createdAt: options.createdAt ?? new Date().toISOString(),
+    appVersion: options.appVersion ?? CORE_VERSION,
+  };
+  const metaResult = rigMetaSchema.safeParse(metaInput);
+  if (!metaResult.success) {
+    throw new RigSerializationError(
+      'serialization-failed',
+      `Cannot serialize the project metadata: ${metaResult.error.issues
+        .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+        .join(' ')}`,
+    );
+  }
+
+  const layers: RigLayerDocument[] = [];
+  for (const layer of project.layers) {
+    layers.push(await serializeLayer(layer));
+  }
+
+  const { x, y, width, height } = project.artboard;
+  const document: RigDocument = {
+    format: RIG_FORMAT,
+    version: RIG_VERSION,
+    artboard: { viewBox: [x, y, width, height] },
+    layers,
     meta: metaResult.data,
   };
 

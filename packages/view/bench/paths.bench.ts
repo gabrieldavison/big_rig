@@ -7,7 +7,7 @@ import { test } from 'vitest';
 import {
   createDeformationField,
   generateMesh,
-  loadRig,
+  loadProject,
   parseSvg,
   type DeformationField,
   type MeshData,
@@ -26,7 +26,6 @@ import { CURVE_TOLERANCE, PREVIEW_CURVE_TOLERANCE } from '../src/tolerance.js';
  */
 
 const fixtureDir = new URL('../../../fixtures/', import.meta.url);
-const inkSvg = readFileSync(new URL('ink-gesture.svg', fixtureDir), 'utf8');
 const inkRig = readFileSync(new URL('ink-gesture.rig.json', fixtureDir), 'utf8');
 const sketchSvg = readFileSync(new URL('sketch.svg', fixtureDir), 'utf8');
 
@@ -47,7 +46,11 @@ function translatedField(mesh: MeshData, dx: number): DeformationField {
   return createDeformationField(mesh, positions);
 }
 
-const inkSession = await loadRig({ svg: inkSvg, rig: inkRig });
+const inkProject = await loadProject({ rig: inkRig });
+const inkSession = inkProject.layers[0]?.session;
+if (inkSession === undefined) {
+  throw new Error('The ink-gesture project must contain at least one layer.');
+}
 const inkPosedField = inkSession.solve();
 const inkIdentityField = createDeformationField(
   inkSession.mesh,

@@ -14,7 +14,8 @@
  * field (solving on demand), and `addPinAtCurrent()` inverse-maps a posed click
  * back to rest space so a pin can be added while the artwork is posed. Export
  * is WYSIWYG: it serializes the current field without changing the visible pose
- * or warnings. Rig persistence is a thin wrapper over `serializeRig` (task 18).
+ * or warnings. Rig persistence is project-scoped (`serializeProject`); a session
+ * never serializes itself.
  *
  * Every state change replaces immutable values instead of mutating arrays held
  * by earlier snapshots. `snapshot()` deep-clones and freezes, and `restore()`
@@ -41,9 +42,6 @@ import {
   type MeshOptions,
 } from '../mesh/generate.js';
 import { createTriangleGrid, type TriangleGrid } from '../mesh/pointLocation.js';
-import { serializeRig as serializeRigDocument } from '../rig/serialize.js';
-import type { RigDocument } from '../rig/schema.js';
-import type { SerializeRigOptions } from '../rig/serialize.js';
 import {
   DEFAULT_SOLVER_OPTIONS,
   resolveSolverOptions,
@@ -315,11 +313,6 @@ export interface RigSession {
    * The identity pose returns the sanitized source unchanged.
    */
   exportSVG(options?: ExportOptions): string;
-  /**
-   * Serialize the current state as a versioned `big-rig` document (task 18).
-   * Paired files by default; `embedSource` stores the canonical sanitized SVG.
-   */
-  serializeRig(options?: SerializeRigOptions): Promise<RigDocument>;
 }
 
 /** Options for `createSessionFromParsed`. */
@@ -1097,10 +1090,6 @@ class RigSessionImpl implements RigSession {
     // a render would show. No converged re-solve replaces the on-screen pose or
     // rewrites warnings behind the caller's back.
     return exportSvg(this.parsed, this.getDeformationField(), options).svg;
-  }
-
-  serializeRig(options?: SerializeRigOptions): Promise<RigDocument> {
-    return serializeRigDocument(this, options);
   }
 
   private pinIndex(id: string): number {

@@ -1,6 +1,6 @@
 import { useCallback, useState, type RefObject } from 'react';
 
-import type { EditorState } from '../state/editorState';
+import { activeArtwork, activeLayer, activeRig, type EditorState } from '../state/editorState';
 import { DetailsPopover } from './DetailsPopover';
 import { DetailsIcon, WarningIcon } from './icons';
 
@@ -20,9 +20,11 @@ export function StatusBar({
 }: StatusBarProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const warningCount = state.warnings.length;
-  const pinCount = state.rig?.session.pins.length ?? 0;
-  const hasRig = state.rig !== null;
-  const working = state.phase === 'loading' || state.busy !== null;
+  const layer = activeLayer(state);
+  const layerCount = state.layers.length;
+  const pinCount = activeRig(state)?.session.pins.length ?? 0;
+  const hasRig = activeRig(state) !== null;
+  const working = layer?.phase === 'loading' || state.busy !== null;
 
   const closeDetails = useCallback(() => {
     setDetailsOpen(false);
@@ -72,11 +74,28 @@ export function StatusBar({
         <span className="status-bar__item" title="Current zoom">
           Zoom{' '}
           <strong data-testid="status-zoom">
-            {state.artwork === null ? '—' : `${Math.round(state.viewport.zoom * 100)}%`}
+            {activeArtwork(state) === null ? '—' : `${Math.round(state.viewport.zoom * 100)}%`}
           </strong>
         </span>
-        <span className="status-bar__item" title="Pins in the current rig">
-          Pins <strong data-testid="status-pins">{pinCount}</strong>
+        <span
+          className="status-bar__item"
+          title={state.bridge.detail ?? 'Bridge connection'}
+        >
+          Bridge <strong data-testid="status-bridge">{state.bridge.state}</strong>
+        </span>
+        <span className="status-bar__item status-bar__item--layer" title="Active layer">
+          Layer{' '}
+          <strong data-testid="status-active-layer">{layer?.name ?? '—'}</strong>
+        </span>
+        <span className="status-bar__item" title="Layers in the project">
+          Layers{' '}
+          <strong data-testid="status-layers">
+            {layerCount === 0 ? '—' : layerCount}
+          </strong>
+        </span>
+        <span className="status-bar__item" title="Pins in the active layer">
+          Pins{' '}
+          <strong data-testid="status-pins">{layer === null ? '—' : pinCount}</strong>
         </span>
         <span
           className="status-bar__item status-bar__item--solver"

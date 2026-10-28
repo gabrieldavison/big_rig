@@ -25,23 +25,23 @@ visually dominant at every supported width.
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
-│ big_rig · ink-gesture.svg · Clean      Import Load Save Export│ 44px header
+│ big_rig · scene.rig.json · 2 layers · Clean   Add Load Save Export│ 44px header
 ├───────────────────────────────────┬───────────────────────────┤
-│ Undo Redo Reset | Mesh Fit 100% ? │ Pins | Document           │
+│ Undo Redo Reset | Mesh Fit 100% ? Hide │ Pins | Layers | Document │
 │                                   │                           │
 │            artboard               │         inspector         │
 │                                   │       296px / 264px       │
 ├───────────────────────────────────┴───────────────────────────┤
-│ status message · Warnings 2 · Zoom · Pins · Solver · Clean    │ 30px status
+│ status · Warnings 2 · Zoom · Bridge · Layer · Layers · Pins · Clean │ 30px status
 │                                             Details           │
 └───────────────────────────────────────────────────────────────┘
 ```
 
-- **Header — 44px at desktop widths (two rows at 1024px).** An `h1` “big_rig”, the document name
-  (ellipsised with a full-value title), and `Clean`/`Unsaved` text. One file-command group:
-  `Import…` (the primary filled action), `Load Rig…`, `Save Rig` with a save-options caret, and
-  `Export SVG`. A non-blocking error banner sits directly below the header with a `Dismiss`
-  action.
+- **Header — 44px at desktop widths (two rows at 1024px).** An `h1` “big_rig”, the project name
+  (ellipsised with a full-value title), a compact layer count, and `Clean`/`Unsaved` text. One
+  file-command group: `Add layer…` (the primary filled action), `Load Project…`, `Save Project`,
+  and `Export SVG`. A non-blocking error banner sits directly below the header with a `Dismiss`
+  action. The banner is hidden with the rest of the header in hidden-UI mode.
 - **Artboard — the flexible main region.** A floating canvas toolbar sits at the artboard's
   top-right: `Undo`, `Redo`, `Reset Pose`, a separator, then `Mesh` (overlay toggle, pressed
   state), `Fit`, `100%`, a separator, and an icon-only `?` **Help** button that opens the
@@ -52,8 +52,8 @@ visually dominant at every supported width.
   unbounded.
 - **Inspector — docked right.** 296px at wide sizes, 264px at 1180px and below. It has a fixed
   heading and tab header; each tab panel scrolls independently. The heading is an uppercase
-  “Inspector” label, a busy notice when working, a tab list (`Pins` / `Document`), and a
-  `Collapse inspector` control on the right.
+  “Inspector” label, a busy notice when working, a tab list (`Pins` / `Layers` / `Document`), and
+  a `Collapse inspector` control on the right.
 - **Status bar — 30px.** See [Status, Details, and warnings](#status-details-and-warnings).
 
 ### Reflow and supported widths
@@ -196,6 +196,7 @@ vertex; that is deterministic and does not alter the rest mesh retroactively.
 | Pins | Delete selected pin | `Delete` / `Backspace` |
 | Pins | Cancel drag or clear selection | `Escape` |
 | View | Toggle mesh overlay | `M` |
+| View | Hide / show editor UI | `H` |
 | View | Temporary pan | Hold `Space` while dragging |
 | View | Pan canvas | two-finger scroll, middle-drag, or right-drag |
 | View | Fit artwork | `0`, or `Cmd/Ctrl+0` |
@@ -231,12 +232,13 @@ field open, the canvas precedence is:
 
 Open dialogs and popovers consume Escape first (they listen in the capture phase and stop
 propagation), close, and restore focus to their trigger. That includes the Details and
-save-options popovers, so Escape never clears a pin selection while one of them is open.
+other popovers, so Escape never clears a pin selection while one of them is open.
 
 **Suppression and modifiers.** Global shortcuts are ignored while focus is in an input, textarea,
 select, or contenteditable element, and while any dialog (including an open popover) is present;
 `F2` is the only exception, and only for an already-open pin-name field. Plain-key shortcuts are
-ignored while `Cmd`/`Ctrl`/`Alt` is held. The Help dialog renders `⌘` on macOS and `Ctrl`
+ignored while `Cmd`/`Ctrl`/`Alt` is held. `H` is ignored in text-entry fields and while a dialog or
+popover is open; Escape never restores hidden UI. The Help dialog renders `⌘` on macOS and `Ctrl`
 elsewhere. Over the artboard, holding `Space` and left-dragging pans temporarily, two-finger
 scroll pans the canvas (including horizontal movement), middle- or right-drag pans, and pinch or
 Ctrl/Cmd+wheel zooms around the pointer; the artboard suppresses its context menu so a right-drag
@@ -246,10 +248,30 @@ control as usual.
 
 ## Inspector
 
-Two tabs share one docked inspector: `Pins` (default) and `Document`. Tabs use
+Three tabs share one docked inspector: `Pins` (default), `Layers`, and `Document`. Tabs use
 `role="tablist"`/`role="tab"`/`role="tabpanel"` with `aria-selected` and `aria-controls`; arrow
-keys, `Home`, and `End` move between them. Both panels stay mounted and the inactive one is
-`hidden`, so an in-progress draft and scroll position survive a switch.
+keys, `Home`, and `End` move between them. All panels stay mounted and inactive ones are `hidden`,
+so an in-progress draft and scroll position survive a switch. The Document tab remains the target
+for the warnings badge; importing selects Pins, while adding a layer from the Layers tab keeps the
+user in Layers for the new layer.
+
+**Layers tab.** A `Layers` heading, a `N layers` count, and `Add layer…` (plus a
+`No layers yet. Import an SVG to add one.` empty state with `Add layer…`). Rows are ordered
+**top layer first**, reverse of the project's bottom→top order. Each row shows:
+
+- a visibility button with `aria-pressed` (`Hide`/`Show`);
+- the layer name as the active-selection button (`aria-current="true"` when active) or an inline
+  rename input;
+- `Rename`, `Up`, `Down`, and `Delete` actions. Up/down are disabled at the ends; Delete is
+  disabled while a mesh operation is busy.
+
+Selecting a row makes that layer's pins/mesh interactive. The active row expands placement fields
+`X`, `Y`, and `Scale`; they commit on valid change/blur, reject non-finite values and `scale <= 0`
+by restoring the current value, and use `inputMode="decimal"`. Rename rejects blank and duplicate
+names inline and keeps the draft open for correction. A layer in the error phase shows its message
+inline. Delete opens a modal `Delete layer “<name>”?` explaining that the layer and its pins are
+removed, with `Cancel` focused and a destructive `Delete layer` action; deleting the last layer
+returns to the empty project.
 
 **Pins tab.** A `Pins (n)` heading with the import/empty states, then the selected-pin editor.
 There is no pin row list; selection happens on the canvas.
@@ -322,7 +344,8 @@ Always visible in the 30px status bar:
 - a live drag readout (`X 0.000 · Y 0.000`) during a pin drag, cleared on release, cancel, or
   busy;
 - the warnings badge, rendered **only when the count is above zero** (`Warnings: 2` plus icon);
-- `Zoom`, `Pins`, `Solver`, and `Clean`/`Unsaved`;
+- `Zoom`, `Bridge: off|connecting|connected|error`, the active layer name, project layer count,
+  active-layer pin count, `Solver`, and `Clean`/`Unsaved`;
 - `Details`.
 
 The status bar never carries source hashes, mesh counts, dilation, or timings; those moved to
@@ -331,7 +354,7 @@ remains in the DOM and in Details, and X/Y remain editable in the pin editor.
 
 **Details** is a non-modal, upward-opening popover with labelled groups:
 
-- **Document:** source file, SHA-256 prefix, rig file with mode and hash status;
+- **Document:** source file, SHA-256 prefix, project/rig file with hash status, and the artboard viewBox;
 - **Mesh:** vertices, triangles, dilation, generator, last rebuild;
 - **Solver:** type (`ARAP`), influence (whole-layer default: `Whole layer (global)`; opt-in local
   mode: e.g. `12 units (auto)` or `7.5 units`), tolerance, weights, last solve, last preview;
@@ -350,25 +373,37 @@ removed silently.
 
 ## Save, load, export, and Help
 
-- **Import…** and **Load Rig…** keep the existing hidden file inputs, drag-and-drop import,
-  validation, dirty prompt, and source-hash mismatch dialog. Drag and drop remains window-wide
-  and shows a “Drop an .svg file to import” overlay.
-- **Save Rig** downloads `<source-base>.rig.json` directly. The adjacent caret opens **save
-  options** without saving: an `Embed source` checkbox, the current `Paired source` /
-  `Embedded source` state, and one sentence explaining both modes. Toggling it changes the next
-  save only — it does not save, dirty the document, or add history. Escape, an outside click, and
-  the caret close the popover and restore focus to the caret.
-- **Export SVG** keeps its current naming and structure-preserving output; the status message
-  reports the file name and size.
-- **Unsaved changes** is modal with `Save Rig` (initial focus), `Discard`, and `Cancel`.
-  Cancelling leaves the document unchanged and says so in the status message. A successful save
-  from the dialog continues the deferred import/load.
-- **Source mismatch** is modal, lists the rig name, SVG name, and 12-character expected/actual
-  hash prefixes, and offers `Load anyway` (danger) or `Cancel` (initial focus). Invalid rigs
-  leave the current document untouched.
+- **Add layer…** and **Load Project…** use hidden file inputs. **Add layer…** imports an SVG as a
+  new layer; the first import defines the artboard and later imports are contain-fitted and
+  centered. Drag-and-drop remains window-wide and shows a “Drop an .svg file to import” overlay.
+- **Load Project…** accepts exactly one v3 project JSON. Invalid projects leave the current
+  project untouched. There is no separate SVG selection, hash-mismatch confirmation, or save-time
+  options flow.
+- **Save Project** downloads `<project-base>.rig.json` with every layer source embedded, clears
+  dirty on success, and adds no history. The unsaved-changes prompt offers **Save Project**
+  (initial focus), **Discard**, and **Cancel**; a successful save continues the deferred
+  import/load.
+- **Export SVG** writes one combined document with the project artboard and one placement group
+  per visible layer; hidden layers are excluded. The status message reports the file name and
+  size.
 - **Help** (canvas-toolbar `?` button or the `?` key) opens a modal grouped reference — Pins,
-  View, History — with platform-aware modifier labels. `Close` is the initial focus; Escape closes and
-  focus returns to the Help button. There is no permanent shortcut reference in the shell.
+  View, History — with platform-aware modifier labels. `Close` is the initial focus; Escape closes
+  and focus returns to the Help button. There is no permanent shortcut reference in the shell.
+
+## Hidden UI
+
+Press `H` or the toolbar **Hide editor UI** button to enter a local presentation mode. It hides the
+header, inspector, status bar, canvas toolbar, pins, and mesh, leaving the artwork (or the
+empty/loading/error state when there is nothing to show) plus a floating **Show UI** button at the
+bottom right. The mode is editor-only: it is never saved, never adds history, never changes dirty
+state, and does not persist across reloads.
+
+While hidden, pan and zoom remain active (`Space`/middle/right drag, wheel/pinch, Fit and `0`).
+Double-click add-pin, pin drag, pin keyboard handling, and marquee are disabled. `H` or the floating
+button restores the full UI and focus returns to the toolbar hide button. `H` is ignored while a
+modal dialog/popover is open, while typing in a field, or while the Help dialog is open. Hidden
+mode hides the header error banner; errors are still recorded in state and become visible when the
+UI is restored.
 
 ## Feedback and recovery
 
@@ -397,7 +432,7 @@ removed silently.
 - **Errors.** A failed import stays in the canvas as an `alert` with the message and a
   `Choose another SVG…` recovery action. Load/export/save failures keep the current document and
   appear in the dismissible error banner below the header and as warnings.
-- **Dialogs.** Unsaved-changes, source-mismatch, and Help are modal: labelled, `aria-modal`,
+- **Dialogs.** Unsaved-changes, layer-delete, and Help are modal: labelled, `aria-modal`,
   focused on a safe action, Tab/Shift+Tab trapped, background made `inert`, Escape mapped to
   cancel where one exists, and focus restored to the invoking control on close.
 
@@ -411,7 +446,8 @@ removed silently.
   `aria-valuetext` percentage.
 - **Keyboard operation.** Every shell command has a visible control; shortcuts and canvas
   gestures are supplementary. Pin selection, rename, lock, strength, position, nudge, delete,
-  undo/redo, tabs, Details, save options, Help, and dialogs are keyboard-operable. Canvas pin
+  undo/redo, inspector tabs, layer actions, hidden UI (`H`), Details, Help, and dialogs are
+  keyboard-operable. Canvas pin
   placement remains a pointer surface (double-click); selection, nudge, rename, and delete are
   the keyboard follow-ups.
 - **Focus.** Visible on every interactive control, never removed. Dialogs trap focus and restore
@@ -440,11 +476,11 @@ performed.** Treat assistive-technology behaviour as unverified, not as passing.
 
 ## Preservation and non-goals
 
-The UI refactor itself was UI-only. Import/sanitisation, warnings, mesh generation, solvers,
-path reconstruction, export output, the rig schema, and the paired/embedded source behaviour
-were unchanged by that refactor; `@big-rig/core` and `fixtures/` were untouched by the UI
-contract. Feature 003 later changed the mesh defaults/cage control and the
-prepared ARAP session by design; see the [technical approach](technical-approach.md).
+The earlier UI refactor was UI-only; feature 009 later changed the editor to a v3 project model
+with scene layers, a project header, hidden-UI mode, and a local remote bridge. Core import,
+sanitization, mesh generation, solvers, path reconstruction, and single-layer export behaviour
+remain in `@big-rig/core`; the project container and combined export are additive core APIs. See
+the [project format](rig-format.md) and [technical approach](technical-approach.md).
 
 Not part of the editor: animation or keyframes, named-pose UI, new pin types or user-facing
 radius controls, deformation features beyond pins, mobile/touch layout, dark mode or theme
@@ -461,7 +497,6 @@ dependencies, and formal accessibility certification.
   [warnings, 1440](../md/features/002_ui_refactor/reviews/assets/after-warnings-1440.png) ·
   [help, 1440](../md/features/002_ui_refactor/reviews/assets/after-help-1440.png) ·
   [delete toast, 1440](../md/features/002_ui_refactor/reviews/assets/after-delete-toast-1440.png) ·
-  [save options, 1440](../md/features/002_ui_refactor/reviews/assets/after-save-options-1440.png) ·
   [loaded, 1024](../md/features/002_ui_refactor/reviews/assets/after-loaded-1024.png) ·
   [selected, 1024](../md/features/002_ui_refactor/reviews/assets/after-selected-1024.png) ·
   [collapsed inspector, 1024](../md/features/002_ui_refactor/reviews/assets/after-inspector-collapsed-1024.png) ·

@@ -1,7 +1,7 @@
 import { CORE_VERSION } from '@big-rig/core';
 import { useEffect, useRef, type RefObject } from 'react';
 
-import type { EditorState } from '../state/editorState';
+import { activeArtwork, activeRig, type EditorState } from '../state/editorState';
 import { Popover } from './Popover';
 
 interface DetailsPopoverProps {
@@ -27,8 +27,8 @@ function formatNumber(value: number, digits = 3): string {
  * here (D9); Details-only values use `details-*`.
  */
 export function DetailsPopover({ open, onClose, triggerRef, state }: DetailsPopoverProps) {
-  const artwork = state.artwork;
-  const rig = state.rig;
+  const artwork = activeArtwork(state);
+  const rig = activeRig(state);
   const displayMesh = rig?.session.mesh ?? artwork?.mesh ?? null;
   const options = displayMesh?.generator.options ?? null;
   const selectedPin =
@@ -42,7 +42,7 @@ export function DetailsPopover({ open, onClose, triggerRef, state }: DetailsPopo
   const rigText =
     rigFile === null
       ? '—'
-      : `${rigFile.fileName} (${rigFile.mode} · hash ${rigFile.hashStatus})`;
+      : `${rigFile.fileName} (hash ${rigFile.hashStatus})`;
   const pinPosition =
     selectedPin === null
       ? '—'
@@ -109,6 +109,19 @@ export function DetailsPopover({ open, onClose, triggerRef, state }: DetailsPopo
                 title={rigText}
               >
                 {rigText}
+              </dd>
+            </div>
+            <div>
+              <dt>Project</dt>
+              <dd data-testid="status-project-file">
+                {state.projectFileName ?? 'Untitled project'}
+              </dd>
+            </div>
+            <div>
+              <dt>Artboard</dt>
+              <dd data-testid="status-artboard-viewbox">
+                {formatNumber(state.artboard.x)} {formatNumber(state.artboard.y)}{' '}
+                {formatNumber(state.artboard.width)} {formatNumber(state.artboard.height)}
               </dd>
             </div>
           </dl>

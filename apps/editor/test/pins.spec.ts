@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import {
+  activeArtworkRoot,
   addPinAt,
   allPathData,
   captureConsoleErrors,
@@ -23,7 +24,7 @@ async function posedArtworkPoint(page: Page): Promise<{ x: number; y: number } |
     const pin = document.querySelector('[data-testid="pin-pin-1"]');
     const pinBox = pin?.getBoundingClientRect() ?? null;
     const paths = Array.from(
-      document.querySelectorAll('[data-testid="artwork-root"] path'),
+      document.querySelectorAll('[data-testid^="artwork-root-"][data-active="true"] path'),
     ) as SVGPathElement[];
 
     const candidates: { x: number; y: number }[] = [];
@@ -174,7 +175,7 @@ test('Space+drag over a movable pin pans the artboard instead of moving the pin'
   const xBefore = await xInput.inputValue();
   const yBefore = await yInput.inputValue();
 
-  const artwork = page.getByTestId('artwork-root');
+  const artwork = activeArtworkRoot(page);
   const boxBefore = await artwork.boundingBox();
   expect(boxBefore).not.toBeNull();
 

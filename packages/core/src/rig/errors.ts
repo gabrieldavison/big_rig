@@ -1,10 +1,11 @@
 /**
- * Errors raised while reading, validating, migrating, or writing rig documents.
+ * Errors raised while reading, validating, or writing rig documents.
  *
  * Rig failures are always actionable: the message names the offending field and
- * explains what to do (re-pair the source, upgrade the reader, fix the data).
- * `issues` carries the individual validation problems, in document order, so a
- * caller (editor or runtime) can list them without re-parsing the message.
+ * explains what to do (re-save with the current editor, upgrade the reader, fix
+ * the data). `issues` carries the individual validation problems, in document
+ * order, so a caller (editor or runtime) can list them without re-parsing the
+ * message.
  */
 
 /** Stable machine-readable rig failure categories. */
@@ -44,7 +45,7 @@ export class RigValidationError extends RigError {
   }
 }
 
-/** An envelope (`format`/`version`) this build cannot read or migrate. */
+/** An envelope (`format`/`version`) this build cannot read. */
 export class RigVersionError extends RigError {
   readonly version: unknown;
   readonly supportedVersion: number;
@@ -54,26 +55,6 @@ export class RigVersionError extends RigError {
     this.name = 'RigVersionError';
     this.version = version;
     this.supportedVersion = supportedVersion;
-  }
-}
-
-/**
- * The supplied SVG does not hash to the hash stored in the rig.
- *
- * Raised only when `allowSourceMismatch: false`; by default a mismatch is
- * reported as a `rig-source-mismatch` warning on the loaded session.
- */
-export class RigSourceMismatchError extends RigError {
-  readonly expected: string;
-  readonly actual: string;
-  readonly fileName: string | null;
-
-  constructor(expected: string, actual: string, fileName: string | null, message: string) {
-    super('source-hash-mismatch', message);
-    this.name = 'RigSourceMismatchError';
-    this.expected = expected;
-    this.actual = actual;
-    this.fileName = fileName;
   }
 }
 

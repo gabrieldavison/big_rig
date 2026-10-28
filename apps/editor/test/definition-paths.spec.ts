@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import {
+  activeArtworkRoot,
   addPinAt,
   allPathData,
   captureConsoleErrors,
@@ -25,11 +26,11 @@ test('preview deforms the visible path and leaves the clipPath path untouched', 
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, fixturePath('definition-paths.svg'));
   await expectImported(page);
 
-  const root = page.getByTestId('artwork-root');
+  const root = activeArtworkRoot(page);
   await expect(root.locator('path')).toHaveCount(2);
 
   const [center] = await meshCenters(page, 1);

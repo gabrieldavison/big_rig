@@ -28,7 +28,7 @@ const LARGE_SVG =
 
 /** Import the inline document and land in the Document inspector tab. */
 async function importLarge(page: import('@playwright/test').Page): Promise<void> {
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await page
     .getByTestId('file-input')
     .setInputFiles(filePayload('large-viewbox.svg', 'image/svg+xml', LARGE_SVG));

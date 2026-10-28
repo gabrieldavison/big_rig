@@ -1,31 +1,37 @@
 /**
- * Versioned `big-rig` JSON schema (format version 2).
+ * Versioned `big-rig` JSON schema (format version 3: one artboard, ordered
+ * layers).
  *
  * Zod is the single source of truth for the serialized shape; every exported rig
  * type is inferred from a schema below. The schema deliberately carries **no
  * defaults**: a valid document must state its solver options, so loading a rig
- * never silently substitutes ARAP (or any other) settings. `serializeRig`
- * writes the session's fully resolved options.
+ * never silently substitutes ARAP (or any other) settings. `serializeProject`
+ * writes each session's fully resolved options.
  *
- * Coordinates are source-SVG viewBox user units (`y` down). Screen pixels and
- * view transforms are never part of a rig.
+ * Coordinates are layer-local source-SVG viewBox user units (`y` down). Screen
+ * pixels, artboard coordinates, and view transforms are never part of a rig.
  *
- * Validation beyond field types (duplicate pin IDs, out-of-range triangle
- * indices, unknown pin `meshVertex`, pose references) runs in the document
- * `superRefine`, so one `safeParse` reports every problem at once.
+ * Validation beyond field types (duplicate layer IDs/names, duplicate pin IDs,
+ * out-of-range triangle indices, unknown pin `meshVertex`, pose references) runs
+ * in the document `superRefine`, so one `safeParse` reports every problem at
+ * once. Reference checks are layer-scoped: every issue path is rooted at
+ * `['layers', index, …]`.
+ *
+ * The `format`/`version` envelope is checked by {@link assertRigEnvelope} before
+ * schema validation; `parseRigDocument` composes both.
  */
 
 import { z } from 'zod';
 
 import { validateMesh } from '../mesh/quality.js';
-import { RigValidationError } from './errors.js';
+import { RigError, RigValidationError, RigVersionError } from './errors.js';
 
 /** Serialized format identifier. */
 export const RIG_FORMAT = 'big-rig';
 /** Current serialized format version. */
-export const RIG_VERSION = 2;
-/** Versions this build can read directly or migrate. */
-export const SUPPORTED_RIG_VERSIONS: readonly number[] = Object.freeze([1, RIG_VERSION]);
+export const RIG_VERSION = 3;
+/** Versions this build can read. v1/v2 are removed; no migration is performed. */
+export const SUPPORTED_RIG_VERSIONS: readonly number[] = Object.freeze([RIG_VERSION]);
 
 const finiteNumber = z.number().finite();
 const nonNegativeFiniteNumber = finiteNumber.min(0);
@@ -76,11 +82,24 @@ export const rigMeshSchema = z.object({
   ),
 });
 
+/** Layer placement on the artboard: translation in artboard units plus uniform scale. */
+export const rigPlacementSchema = z.object({
+  x: finiteNumber,
+  y: finiteNumber,
+  scale: positiveFiniteNumber,
+});
+
+/** The project artboard coordinate space. */
+export const rigArtboardSchema = z.object({
+  viewBox: rigViewBoxSchema,
+});
+
+/** A layer's source SVG. v3 always embeds the canonical sanitized source. */
 export const rigSourceSchema = z.object({
   fileName: z.string().min(1),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   viewBox: rigViewBoxSchema,
-  embeddedSvg: z.string().nullable(),
+  embeddedSvg: z.string().min(1),
 });
 
 export const rigPinSchema = z.object({
@@ -94,22 +113,19 @@ export const rigPinSchema = z.object({
 });
 
 /**
- * The rig solver block.
+ * The layer solver block.
  *
- * Documents written before this format change may still carry legacy solver
- * selection keys on `solver` and inside `solver.options` (the former solver
- * choice, substitution mode, and inversion handling). The non-strict object
- * strips those unknown keys, which is the supported migration for those files
- * (no version bump or migration step is needed).
+ * Legacy (pre-v3) solver selection keys are not part of the v3 schema and are
+ * rejected on read; v1/v2 documents are rejected by the version envelope and
+ * must be re-saved with the current editor. The object is non-strict, so
+ * unknown keys are stripped rather than causing a failure.
  */
 export const rigSolverSchema = z.object({
   options: z.object({
     maxIterations: positiveInteger,
     /**
      * Position convergence tolerance as a fraction of the rest-mesh bbox
-     * diagonal (format v2). v1 stored an absolute viewBox-unit tolerance; the
-     * v1→v2 migration divides that stored value by the stored mesh diagonal so
-     * a legacy rig keeps the same effective tolerance and pose on load.
+     * diagonal (format v3).
      */
     tolerance: positiveFiniteNumber,
     weights: z.literal('uniform'),
@@ -141,21 +157,36 @@ export const rigMetaSchema = z.object({
   appVersion: z.string().min(1),
 });
 
-/** Structural document schema (field types only; semantics run in `superRefine`). */
-const rigDocumentShapeSchema = z.object({
-  format: z.literal(RIG_FORMAT),
-  version: z.literal(RIG_VERSION),
+/** One ordered layer in a v3 project. */
+export const rigLayerSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  visible: z.boolean(),
+  placement: rigPlacementSchema,
   source: rigSourceSchema,
   mesh: rigMeshSchema,
   pins: z.array(rigPinSchema),
   solver: rigSolverSchema,
   groups: z.array(rigGroupSchema).optional(),
   poses: z.array(rigPoseSchema).optional(),
+});
+
+/** Structural project document schema (field types only; semantics run in `superRefine`). */
+export const rigDocumentShapeSchema = z.object({
+  format: z.literal(RIG_FORMAT),
+  version: z.literal(RIG_VERSION),
+  artboard: rigArtboardSchema,
+  layers: z.array(rigLayerSchema).min(1),
   meta: rigMetaSchema,
 });
 
-/** The current v2 document type, inferred from the schema. */
+/** The current v3 project document type, inferred from the schema. */
 export type RigDocument = z.infer<typeof rigDocumentShapeSchema>;
+export type RigLayerDocument = z.infer<typeof rigLayerSchema>;
+export type RigPlacement = z.infer<typeof rigPlacementSchema>;
+/** Public alias for a layer's artboard placement (plan §3.2). */
+export type Placement = RigPlacement;
+export type RigArtboard = z.infer<typeof rigArtboardSchema>;
 export type RigSource = z.infer<typeof rigSourceSchema>;
 export type RigMesh = z.infer<typeof rigMeshSchema>;
 export type RigMeshGenerator = z.infer<typeof rigMeshGeneratorSchema>;
@@ -286,11 +317,52 @@ function checkReferences(
   }
 }
 
-/** Full v1 schema, including cross-field reference checks. */
+/** Full v3 schema, including layer-scoped cross-field checks. */
 export const rigDocumentSchema = rigDocumentShapeSchema.superRefine((document, ctx) => {
-  checkReferences(document, (path, message) => {
-    ctx.addIssue({ code: 'custom', path, message });
-  });
+  const layerIds = new Set<string>();
+  const layerNames = new Set<string>();
+
+  for (let index = 0; index < document.layers.length; index += 1) {
+    const layer = document.layers[index];
+    if (layer === undefined) continue;
+
+    if (layer.id.trim() === '') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['layers', index, 'id'],
+        message: `Layer ${index} has an empty id. Layer ids must be non-empty.`,
+      });
+    } else if (layerIds.has(layer.id)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['layers', index, 'id'],
+        message: `Duplicate layer id "${layer.id}". Layer ids must be unique within a project.`,
+      });
+    } else {
+      layerIds.add(layer.id);
+    }
+
+    const trimmedName = layer.name.trim();
+    if (trimmedName === '') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['layers', index, 'name'],
+        message: `Layer ${index} has an empty name. Layer names must be non-empty.`,
+      });
+    } else if (layerNames.has(trimmedName)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['layers', index, 'name'],
+        message: `Duplicate layer name "${trimmedName}". Layer names must be unique within a project.`,
+      });
+    } else {
+      layerNames.add(trimmedName);
+    }
+
+    checkReferences(layer, (path, message) => {
+      ctx.addIssue({ code: 'custom', path: ['layers', index, ...path], message });
+    });
+  }
 });
 
 /** Render Zod issues as `field.path: message` lines. */
@@ -307,20 +379,92 @@ function describeIssues(issues: readonly string[], limit = 5): string {
   return `${shown}${extra}`;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function describeVersion(value: unknown): string {
+  return typeof value === 'string' ? JSON.stringify(value) : String(value);
+}
+
 /**
- * Parse an untyped value as a v1 `RigDocument`.
+ * Validate the `format`/`version` envelope of an untyped rig value.
  *
- * Field-type and cross-reference problems are raised together as a
- * {@link RigValidationError} with readable `issues`. Version/format envelopes are
- * `migrateRig`'s responsibility.
+ * Accepts a plain object or its JSON text. This is the version-policy layer:
+ * v3 is the only readable version, so v1/v2/other versions raise
+ * {@link RigVersionError} telling the user to re-save with the current editor.
+ * No migration is performed. `parseRigDocument` calls this before schema
+ * validation, so the envelope always owns the version decision.
+ */
+export function assertRigEnvelope(value: unknown): Record<string, unknown> {
+  let record: unknown = value;
+  if (typeof record === 'string') {
+    try {
+      record = JSON.parse(record);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new RigError(
+        'invalid-json',
+        `The rig text is not valid JSON (${detail}). Provide the contents of a .rig.json file or a parsed rig object.`,
+      );
+    }
+  }
+
+  if (!isRecord(record)) {
+    throw new RigError(
+      'invalid-json',
+      'A big-rig document must be a JSON object (not null, an array, or a primitive value).',
+    );
+  }
+
+  const format = record['format'];
+  if (format === undefined) {
+    throw new RigError(
+      'unknown-format',
+      `Unsupported rig format: found a missing "format"; expected "${RIG_FORMAT}". This file is not a big_rig document.`,
+    );
+  }
+  if (format !== RIG_FORMAT) {
+    throw new RigError(
+      'unknown-format',
+      `Unsupported rig format "${String(format)}"; expected "${RIG_FORMAT}". This file is not a big_rig document.`,
+    );
+  }
+
+  const version = record['version'];
+  if (typeof version !== 'number' || !Number.isInteger(version)) {
+    throw new RigVersionError(
+      version,
+      `A big-rig version must be an integer; received ${describeVersion(version)}. This build reads big-rig v${RIG_VERSION}; re-save the file with the current editor.`,
+      RIG_VERSION,
+    );
+  }
+  if (version !== RIG_VERSION) {
+    throw new RigVersionError(
+      version,
+      `big_rig reads big-rig v${RIG_VERSION} only; this file is version ${describeVersion(version)}. Re-save it with the current editor.`,
+      RIG_VERSION,
+    );
+  }
+
+  return record;
+}
+
+/**
+ * Parse an untyped value as a v3 `RigDocument` (project).
+ *
+ * The envelope is checked by {@link assertRigEnvelope} first, then field-type and
+ * layer-scoped cross-reference problems are raised together as a
+ * {@link RigValidationError} with readable `issues`.
  */
 export function parseRigDocument(value: unknown): RigDocument {
-  const result = rigDocumentSchema.safeParse(value);
+  const record = assertRigEnvelope(value);
+  const result = rigDocumentSchema.safeParse(record);
   if (!result.success) {
     const issues = formatRigIssues(result.error);
     throw new RigValidationError(
       'invalid-schema',
-      `Invalid big-rig document: ${describeIssues(issues)}`,
+      `Invalid big-rig v${RIG_VERSION} project: ${describeIssues(issues)}`,
       issues,
     );
   }

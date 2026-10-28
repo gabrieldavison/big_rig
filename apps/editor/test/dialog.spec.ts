@@ -1,21 +1,14 @@
-import { readFileSync } from 'node:fs';
-
 import { expect, test } from '@playwright/test';
 
 import {
   INK_GESTURE,
-  INK_GESTURE_RIG,
   addPinAt,
   captureConsoleErrors,
-  filePayload,
   importFixture,
+  layerRow,
   meshCenters,
+  showInspectorTab,
 } from './editorHelpers';
-
-/** A deliberately different but valid SVG used to trigger the hash-mismatch prompt. */
-const OTHER_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
-  '<path d="M0 0 H10 V10 H0 Z" fill="#000"/></svg>';
 
 test('unsaved-changes dialog traps focus, makes the shell inert, and restores Import', async ({
   page,
@@ -65,37 +58,33 @@ test('unsaved-changes dialog traps focus, makes the shell inert, and restores Im
   expect(consoleCapture.errors).toEqual([]);
 });
 
-test('source-mismatch dialog focuses Cancel, cancels on Escape, and restores Load Rig', async ({
+test('layer-delete dialog focuses Cancel, cancels on Escape, and restores Delete', async ({
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
-  await page.goto('/');
+  await importFixture(page);
+  await showInspectorTab(page, 'layers');
+  await expect(layerRow(page, 'layer-1')).toBeVisible();
 
-  const chooserPromise = page.waitForEvent('filechooser');
-  await page.getByTestId('load-rig').click();
-  const chooser = await chooserPromise;
-  await chooser.setFiles([
-    filePayload('ink-gesture.rig.json', 'application/json', readFileSync(INK_GESTURE_RIG, 'utf8')),
-    filePayload('other.svg', 'image/svg+xml', OTHER_SVG),
-  ]);
-
-  const dialog = page.getByTestId('mismatch-dialog');
+  const trigger = page.getByTestId('layer-delete-layer-1');
+  await trigger.click();
+  const dialog = page.getByTestId('delete-layer-dialog');
   const shell = page.locator('.app-shell');
   await expect(dialog).toBeVisible();
   await expect(dialog).toHaveAttribute('role', 'dialog');
   await expect(dialog).toHaveAttribute('aria-modal', 'true');
-  await expect(dialog).toHaveAttribute('aria-labelledby', 'mismatch-dialog-title');
-  await expect(page.locator('#mismatch-dialog-title')).toHaveText(
-    'Source SVG does not match this rig',
+  await expect(dialog).toHaveAttribute('aria-labelledby', 'delete-layer-dialog-title');
+  await expect(page.locator('#delete-layer-dialog-title')).toHaveText(
+    'Delete layer “ink-gesture”?',
   );
-  await expect(page.getByTestId('mismatch-cancel')).toBeFocused();
+  await expect(dialog).toContainText('This removes the layer and its 0 pins.');
+  await expect(page.getByTestId('delete-layer-cancel')).toBeFocused();
   await expect(shell).toHaveAttribute('inert', '');
 
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(shell).not.toHaveAttribute('inert', '');
-  await expect(page.getByTestId('load-rig')).toBeFocused();
-  await expect(page.getByTestId('status-message')).toContainText('Load cancelled');
-  await expect(page.getByTestId('artboard-empty')).toBeVisible();
+  await expect(trigger).toBeFocused();
+  await expect(layerRow(page, 'layer-1')).toBeVisible();
   expect(consoleCapture.errors).toEqual([]);
 });

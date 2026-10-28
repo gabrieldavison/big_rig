@@ -21,9 +21,9 @@ import {
   createSessionFromParsed,
   DEFAULT_MESH_OPTIONS,
   generateMesh,
-  loadRig,
+  loadProject,
   parseSvg,
-  serializeRig,
+  serializeProject,
   type MeshData,
 } from '../../src/index';
 import { resolveMeshOptionsForDocument } from '../../src/mesh/options.js';
@@ -32,7 +32,7 @@ import {
   GUARD_RASTER_RESOLUTION,
   LARGE_VIEWBOX_SVG,
 } from '../mesh/meshTestDocuments.js';
-import { FIXED_TIME } from '../rig/helpers.js';
+import { FIXED_TIME, singleLayerProject } from '../rig/helpers.js';
 
 /** Small document where the per-mode target-edge floors are observable. */
 const SMALL_SVG =
@@ -160,18 +160,33 @@ describe('rig round-trip fidelity', () => {
     session.addPin({ x: 400, y: 500, name: 'Anchor', fixed: true });
     session.createGroup('Blob', ['Anchor']);
 
-    const document = await serializeRig(session, {
-      fileName: 'large.svg',
+    const project = singleLayerProject(session, { fileName: 'large.svg' });
+    const document = await serializeProject(project, {
       createdAt: FIXED_TIME,
     });
-    expect(document.version).toBe(2);
-    expect(document.mesh.generator.version).toBe(2);
+    expect(document.version).toBe(3);
+    const projectLayer = document.layers[0]!;
+    expect(projectLayer.mesh.generator.version).toBe(2);
     // No new rig fields: the calibration rule is never serialized.
     expect(Object.keys(document).sort()).toEqual(
-      ['format', 'groups', 'mesh', 'meta', 'pins', 'solver', 'source', 'version'].sort(),
+      ['format', 'version', 'artboard', 'layers', 'meta'].sort(),
+    );
+    expect(Object.keys(projectLayer).sort()).toEqual(
+      [
+        'id',
+        'name',
+        'visible',
+        'placement',
+        'source',
+        'mesh',
+        'pins',
+        'solver',
+        'groups',
+      ].sort(),
     );
 
-    const loaded = await loadRig({ svg: LARGE_VIEWBOX_SVG, rig: document });
+    const loadedProject = await loadProject({ rig: document });
+    const loaded = loadedProject.layers[0]!.session;
     expect(arrayKey(loaded.mesh.vertices, loaded.mesh.triangles)).toBe(
       arrayKey(session.mesh.vertices, session.mesh.triangles),
     );
@@ -189,20 +204,25 @@ describe('rig round-trip fidelity', () => {
     // the stored mesh is authoritative and the loader never re-generates.
     const adjusted = {
       ...document,
-      mesh: {
-        ...document.mesh,
-        generator: {
-          ...document.mesh.generator,
-          options: {
-            ...document.mesh.generator.options,
-            dilation: 2.5,
-            simplifyTolerance: 1.5,
-            targetEdgeLength: 33,
+      layers: [
+        {
+          ...projectLayer,
+          mesh: {
+            ...projectLayer.mesh,
+            generator: {
+              ...projectLayer.mesh.generator,
+              options: {
+                ...projectLayer.mesh.generator.options,
+                dilation: 2.5,
+                simplifyTolerance: 1.5,
+                targetEdgeLength: 33,
+              },
+            },
           },
         },
-      },
+      ],
     };
-    const reloaded = await loadRig({ svg: LARGE_VIEWBOX_SVG, rig: adjusted });
+    const reloaded = (await loadProject({ rig: adjusted })).layers[0]!.session;
     expect(reloaded.mesh.generator.options).toEqual({
       ...LARGE_CALIBRATED,
       dilation: 2.5,
@@ -284,10 +304,8 @@ describe('rebuildMesh merges concrete options without the guard', () => {
 
 describe('committed rigs stay compatible', () => {
   it('9. stored meshes and non-calibrated options load unchanged', async () => {
-    const ink = await loadRig({
-      svg: readFixture('ink-gesture.svg'),
-      rig: readFixture('ink-gesture.rig.json'),
-    });
+    const ink = (await loadProject({ rig: readFixture('ink-gesture.rig.json') })).layers[0]!
+      .session;
     expect(ink.mesh.generator.options).toEqual({
       rasterResolution: 2048,
       dilation: 0.5,
@@ -299,14 +317,12 @@ describe('committed rigs stay compatible', () => {
     });
     expect(ink.mesh.stats.vertexCount).toBe(1377);
     expect(ink.mesh.stats.triangleCount).toBe(2154);
-    expect(codes(ink.warnings)).not.toContain('rig-source-mismatch');
+    expect(codes(ink.warnings)).not.toContain('rig-source-hash-mismatch');
 
     // The simple example rigs store hand-tuned (non-calibrated) options that the
     // formula would never derive for their viewBox; loading must keep them.
-    const first = await loadRig({
-      svg: readFixture('simple/first.svg'),
-      rig: readFixture('simple/first.rig.json'),
-    });
+    const first = (await loadProject({ rig: readFixture('simple/first.rig.json') })).layers[0]!
+      .session;
     expect(first.mesh.generator.options).toEqual({
       rasterResolution: 2048,
       dilation: 15,
@@ -318,12 +334,10 @@ describe('committed rigs stay compatible', () => {
     });
     expect(first.mesh.stats.vertexCount).toBe(7319);
     expect(first.mesh.stats.triangleCount).toBe(12376);
-    expect(codes(first.warnings)).not.toContain('rig-source-mismatch');
+    expect(codes(first.warnings)).not.toContain('rig-source-hash-mismatch');
 
-    const tree = await loadRig({
-      svg: readFixture('simple/tree.svg'),
-      rig: readFixture('simple/tree.rig.json'),
-    });
+    const tree = (await loadProject({ rig: readFixture('simple/tree.rig.json') })).layers[0]!
+      .session;
     expect(tree.mesh.generator.options).toEqual({
       rasterResolution: 2048,
       dilation: 10,
@@ -335,6 +349,6 @@ describe('committed rigs stay compatible', () => {
     });
     expect(tree.mesh.stats.vertexCount).toBe(1678);
     expect(tree.mesh.stats.triangleCount).toBe(2453);
-    expect(codes(tree.warnings)).not.toContain('rig-source-mismatch');
+    expect(codes(tree.warnings)).not.toContain('rig-source-hash-mismatch');
   });
 });

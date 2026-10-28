@@ -3,6 +3,7 @@ import type { RefObject } from 'react';
 import {
   FitIcon,
   HelpIcon,
+  HideUiIcon,
   MeshIcon,
   RedoIcon,
   ResetIcon,
@@ -17,6 +18,7 @@ interface CanvasToolbarProps {
   canView: boolean;
   meshVisible: boolean;
   helpOpen: boolean;
+  busy: string | null;
   helpButtonRef: RefObject<HTMLButtonElement | null>;
   onUndo: () => void;
   onRedo: () => void;
@@ -25,6 +27,7 @@ interface CanvasToolbarProps {
   onFitView: () => void;
   onZoom100: () => void;
   onHelpClick: () => void;
+  onHideUi: () => void;
 }
 
 export function CanvasToolbar({
@@ -34,6 +37,7 @@ export function CanvasToolbar({
   canView,
   meshVisible,
   helpOpen,
+  busy,
   helpButtonRef,
   onUndo,
   onRedo,
@@ -42,6 +46,7 @@ export function CanvasToolbar({
   onFitView,
   onZoom100,
   onHelpClick,
+  onHideUi,
 }: CanvasToolbarProps) {
   return (
     <div className="canvas-toolbar" role="toolbar" aria-label="Canvas toolbar">
@@ -132,6 +137,20 @@ export function CanvasToolbar({
         title="Keyboard shortcuts (?)"
       >
         <HelpIcon />
+      </button>
+
+      <span className="canvas-toolbar__separator" aria-hidden="true" />
+
+      <button
+        type="button"
+        className="ui-button ui-button--small"
+        onClick={onHideUi}
+        disabled={busy !== null || helpOpen}
+        data-testid="hide-ui"
+        aria-label="Hide editor UI (H)"
+        title="Hide editor UI (H)"
+      >
+        <HideUiIcon />
       </button>
     </div>
   );

@@ -13,6 +13,7 @@ import type { ImportedArtwork } from '../state/editorState';
 export function mountArtwork(
   container: SVGGElement,
   artwork: ImportedArtwork,
+  options: { testId?: string } = {},
 ): SVGSVGElement {
   const svgDocument = new DOMParser().parseFromString(
     artwork.domSafeSource,
@@ -42,7 +43,7 @@ export function mountArtwork(
   // `style="overflow: hidden"` from the imported document.
   root.setAttribute('overflow', 'visible');
   root.style.overflow = 'visible';
-  root.setAttribute('data-testid', 'artwork-root');
+  root.setAttribute('data-testid', options.testId ?? 'artwork-root');
 
   const mounted = document.importNode(root, true) as unknown as SVGSVGElement;
   container.replaceChildren(mounted);

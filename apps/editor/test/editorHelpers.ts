@@ -21,15 +21,25 @@ export const INK_GESTURE = fileURLToPath(
   new URL('../../../fixtures/ink-gesture.svg', import.meta.url),
 );
 
-/** Committed paired rig for {@link INK_GESTURE}. */
+/** Committed v3 project for {@link INK_GESTURE}. */
 export const INK_GESTURE_RIG = fileURLToPath(
   new URL('../../../fixtures/ink-gesture.rig.json', import.meta.url),
 );
 
-/** Committed posed export for {@link INK_GESTURE}. */
+/** Committed combined posed export for {@link INK_GESTURE}. */
 export const INK_GESTURE_POSED = fileURLToPath(
   new URL('../../../fixtures/ink-gesture.posed.svg', import.meta.url),
 );
+
+/** Committed sketch artwork used by path/scale specs. */
+export const SKETCH = fileURLToPath(
+  new URL('../../../fixtures/sketch.svg', import.meta.url),
+);
+
+/** Bridge used by the Playwright bridge project (same default as playwright.config.ts). */
+export const BRIDGE_TEST_URL = `http://127.0.0.1:${
+  process.env['BIG_RIG_BRIDGE_TEST_PORT'] ?? '24781'
+}`;
 
 /** Path to a small local fixture under `apps/editor/test/fixtures/`. */
 export function fixturePath(name: string): string {
@@ -75,11 +85,46 @@ export async function importFile(page: Page, path: string): Promise<void> {
   await page.getByTestId('file-input').setInputFiles(path);
 }
 
-/** Wait for the artwork, mesh overlay, and mesh wireframe to be mounted. */
+/** Active layer id from the active mounted artwork root (`null` while empty). */
+export async function activeLayerId(page: Page): Promise<string | null> {
+  const active = page.locator('[data-testid^="artwork-root-"][data-active="true"]');
+  if ((await active.count()) === 0) return null;
+  const testId = await active.first().getAttribute('data-testid');
+  return testId?.replace('artwork-root-', '') ?? null;
+}
+
+/** The active layer's mounted artwork root. */
+export function activeArtworkRoot(page: Page) {
+  return page.locator('[data-testid^="artwork-root-"][data-active="true"]');
+}
+
+/** Wait for the active layer's artwork, placement group, and mesh overlay. */
 export async function expectImported(page: Page): Promise<void> {
-  await expect(page.getByTestId('artwork-root')).toBeVisible();
+  await expect
+    .poll(async () => activeLayerId(page), { timeout: 15_000 })
+    .not.toBeNull();
+  const id = await activeLayerId(page);
+  if (id === null) throw new Error('expectImported: no active layer');
+  await expect(page.getByTestId(`layer-group-${id}`)).toBeVisible();
+  await expect(page.getByTestId(`artwork-root-${id}`)).toBeVisible();
   await expect(page.getByTestId('mesh-overlay')).toBeVisible();
   await expect(page.getByTestId('mesh-wireframe')).toHaveAttribute('d', /^M/);
+}
+
+/** Navigate to the editor connected to the bridge (defaults to the test bridge). */
+export async function openEditor(
+  page: Page,
+  options: { bridgeUrl?: string } = {},
+): Promise<void> {
+  const url = options.bridgeUrl ?? BRIDGE_TEST_URL;
+  await page.goto(`/?bridge=${encodeURIComponent(url)}`);
+}
+
+/** Wait for the status bar to report a live bridge connection. */
+export async function expectBridgeConnected(page: Page): Promise<void> {
+  await expect(page.getByTestId('status-bridge')).toHaveText('connected', {
+    timeout: 15_000,
+  });
 }
 
 /**
@@ -87,7 +132,7 @@ export async function expectImported(page: Page): Promise<void> {
  * including the fitted viewport commit (`status-zoom` above 100%).
  */
 export async function importFixture(page: Page): Promise<void> {
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, INK_GESTURE);
   await expectImported(page);
   // The artboard updates the fitted viewport in an effect; wait for that commit.
@@ -104,17 +149,19 @@ export async function importFixture(page: Page): Promise<void> {
  * of the fitted-zoom commit.
  */
 export async function importExportableFixture(page: Page): Promise<void> {
-  await page.goto('/');
+  await page.goto('/?bridge=off');
   await importFile(page, INK_GESTURE);
-  await expect(page.getByTestId('artwork-root')).toBeVisible();
+  await expect(activeArtworkRoot(page)).toBeVisible();
   await expect(page.getByTestId('mesh-overlay')).toBeVisible();
   await expect(page.getByTestId('export-svg')).toBeEnabled();
 }
 
 export interface MeshCenter {
-  /** Root viewBox coordinates. */
+  /** Layer-local coordinates. */
   rootX: number;
   rootY: number;
+  localX: number;
+  localY: number;
   /** Viewport CSS coordinates. */
   x: number;
   y: number;
@@ -122,15 +169,16 @@ export interface MeshCenter {
 
 /**
  * Mesh wireframe triangles are emitted as repeated `M x y L x y L x y Z` runs.
- * Return the centroids of the largest triangles (root coordinates) and their
- * current screen positions, so tests click points that are guaranteed to be on
- * the mesh without depending on any hidden editor state.
+ * Return the centroids of the largest triangles in the active layer's local
+ * coordinates and their current screen positions.
  */
 export async function meshCenters(page: Page, count: number): Promise<MeshCenter[]> {
-  return page.evaluate((wanted) => {
+  const layerId = await activeLayerId(page);
+  if (layerId === null) return [];
+  return page.evaluate(({ wanted, id }) => {
     const wire = document.querySelector('[data-testid="mesh-wireframe"]');
-    const canvas = document.querySelector('[data-testid="artboard-svg"]');
-    if (!(wire instanceof SVGPathElement) || !(canvas instanceof SVGSVGElement)) return [];
+    const group = document.querySelector(`[data-testid="layer-group-${CSS.escape(id)}"]`);
+    if (!(wire instanceof SVGPathElement) || !(group instanceof SVGGElement)) return [];
 
     const tokens = (wire.getAttribute('d') ?? '').match(
       /-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi,
@@ -150,17 +198,27 @@ export async function meshCenters(page: Page, count: number): Promise<MeshCenter
     }
 
     triangles.sort((first, second) => second.area - first.area);
-    const matrix = canvas.getScreenCTM();
+    const matrix = group.getScreenCTM();
     if (matrix === null) return [];
 
     return triangles.slice(0, wanted).map((triangle) => {
-      const point = canvas.createSVGPoint();
+      const point = group.ownerSVGElement?.createSVGPoint();
+      if (point === undefined) {
+        return { rootX: triangle.x, rootY: triangle.y, localX: triangle.x, localY: triangle.y, x: 0, y: 0 };
+      }
       point.x = triangle.x;
       point.y = triangle.y;
       const screen = point.matrixTransform(matrix);
-      return { rootX: triangle.x, rootY: triangle.y, x: screen.x, y: screen.y };
+      return {
+        rootX: triangle.x,
+        rootY: triangle.y,
+        localX: triangle.x,
+        localY: triangle.y,
+        x: screen.x,
+        y: screen.y,
+      };
     });
-  }, count);
+  }, { wanted: count, id: layerId });
 }
 
 export interface AddPinOptions {
@@ -245,8 +303,7 @@ export async function readPins(page: Page): Promise<PinSnapshot[]> {
 
 /** The current `d` attribute of every mounted artwork path. */
 export async function allPathData(page: Page): Promise<string[]> {
-  return page
-    .getByTestId('artwork-root')
+  return activeArtworkRoot(page)
     .locator('path')
     .evaluateAll((paths) => paths.map((path) => path.getAttribute('d') ?? ''));
 }
@@ -348,46 +405,13 @@ export async function detailsAttribute(
   return value;
 }
 
-/** Open the Save options popover if it is currently closed. */
-export async function openSaveOptions(page: Page): Promise<void> {
-  const trigger = page.getByTestId('save-options-button');
-  if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
-    await trigger.click();
-  }
-  await expect(page.getByTestId('save-options-popover')).toBeVisible();
-}
-
-/** Close the Save options popover if it is currently open. */
-export async function closeSaveOptions(page: Page): Promise<void> {
-  const trigger = page.getByTestId('save-options-button');
-  if ((await trigger.getAttribute('aria-expanded')) === 'true') {
-    await trigger.click();
-  }
-  await expect(page.getByTestId('save-options-popover')).toHaveCount(0);
-}
-
-/**
- * Open Save options and set `Embed source` to `embed`, asserting the visible
- * mode text. Toggling never saves or dirties the document.
- */
-export async function setEmbedSource(page: Page, embed: boolean): Promise<void> {
-  await openSaveOptions(page);
-  const checkbox = page.getByTestId('embed-source');
-  if (embed) await checkbox.check();
-  else await checkbox.uncheck();
-  await expect(checkbox).toBeChecked({ checked: embed });
-  await expect(page.getByTestId('save-options-state')).toHaveText(
-    embed ? 'Embedded source' : 'Paired source',
-  );
-}
-
 /**
  * Activate one of the inspector tabs (`pins` or `document`) and wait for its
  * panel to be shown. Tab state lives in `App`, not in the store.
  */
 export async function showInspectorTab(
   page: Page,
-  tab: 'pins' | 'document',
+  tab: 'pins' | 'layers' | 'document',
 ): Promise<void> {
   const button = page.getByTestId(`${tab}-tab`);
   if ((await button.getAttribute('aria-selected')) !== 'true') await button.click();
@@ -413,29 +437,136 @@ export async function setRangeValue(
   }, value);
 }
 
-export interface SavedRig {
+export interface SavedProject {
   fileName: string;
-  document: Record<string, unknown>;
   text: string;
+  json: Record<string, unknown>;
+  /** Deprecated alias kept for phase-B save specs. */
+  document: Record<string, unknown>;
 }
 
-/** Click Save Rig and read the downloaded rig document. */
-export async function saveRig(page: Page): Promise<SavedRig> {
+/** Click Save Project and read the downloaded v3 project JSON. */
+export async function saveProject(page: Page): Promise<SavedProject> {
   const downloadPromise = page.waitForEvent('download');
   await page.getByTestId('save-rig').click();
   const download = await downloadPromise;
   const path = await download.path();
   expect(path).not.toBeNull();
-  if (path === null) throw new Error('Save Rig produced no download path');
+  if (path === null) throw new Error('Save Project produced no download path');
   const text = readFileSync(path, 'utf8');
+  const json = JSON.parse(text) as Record<string, unknown>;
   return {
     fileName: download.suggestedFilename(),
-    document: JSON.parse(text) as Record<string, unknown>,
     text,
+    json,
+    document: json,
   };
 }
 
-/** Feed the rig file input (and, when supplied, a paired SVG). */
-export async function loadRigFiles(page: Page, files: FilePayload[]): Promise<void> {
-  await page.getByTestId('rig-file-input').setInputFiles(files);
+/** Load a v3 project JSON through the single project file input. */
+export async function loadProjectFile(page: Page, path: string): Promise<void> {
+  await page.getByTestId('rig-file-input').setInputFiles(path);
+}
+
+/** Load a v3 project from an in-memory file payload. */
+export async function loadProjectPayload(
+  page: Page,
+  payload: FilePayload | readonly FilePayload[],
+): Promise<void> {
+  const file = Array.isArray(payload)
+    ? (payload.find((entry) => /json$/i.test(entry.name)) ?? payload[0])
+    : payload;
+  if (file === undefined) throw new Error('loadProjectPayload needs a file');
+  await page.getByTestId('rig-file-input').setInputFiles(file as FilePayload);
+}
+
+/** A layer row in the Layers panel. */
+export function layerRow(page: Page, id: string) {
+  return page.getByTestId(`layer-row-${id}`);
+}
+
+/** Select a layer through the Layers tab. */
+export async function selectLayer(page: Page, id: string): Promise<void> {
+  await showInspectorTab(page, 'layers');
+  await page.getByTestId(`layer-select-${id}`).click();
+}
+
+/** Rename a layer through the Layers tab. */
+export async function renameLayer(
+  page: Page,
+  id: string,
+  name: string,
+): Promise<void> {
+  await showInspectorTab(page, 'layers');
+  await page.getByTestId(`layer-rename-${id}`).click();
+  const input = page.getByTestId(`layer-name-input-${id}`);
+  await input.fill(name);
+  await input.press('Enter');
+  await expect(input).toHaveCount(0);
+}
+
+/** Add a layer from the Layers panel using an SVG file. */
+export async function addLayerFile(page: Page, path: string): Promise<void> {
+  await showInspectorTab(page, 'layers');
+  const add = page.getByTestId('layer-add');
+  if ((await add.count()) === 0) await page.getByTestId('layer-add-first').click();
+  else await add.click();
+  await page.getByTestId('file-input').setInputFiles(path);
+  const dirty = page.getByTestId('dirty-dialog');
+  if (await dirty.isVisible().catch(() => false)) {
+    await page.getByTestId('dirty-discard').click();
+  }
+}
+
+/** Toggle one layer's visibility. */
+export async function setLayerVisible(
+  page: Page,
+  id: string,
+  visible: boolean,
+): Promise<void> {
+  await showInspectorTab(page, 'layers');
+  const toggle = page.getByTestId(`layer-visibility-${id}`);
+  if ((await toggle.getAttribute('aria-pressed')) !== String(visible)) {
+    await toggle.click();
+  }
+  await expect(toggle).toHaveAttribute('aria-pressed', String(visible));
+}
+
+/** Request layer deletion and confirm or cancel the dialog. */
+export async function deleteLayer(
+  page: Page,
+  id: string,
+  options: { confirm: boolean },
+): Promise<void> {
+  await showInspectorTab(page, 'layers');
+  await page.getByTestId(`layer-delete-${id}`).click();
+  await expect(page.getByTestId('delete-layer-dialog')).toBeVisible();
+  await page
+    .getByTestId(options.confirm ? 'delete-layer-confirm' : 'delete-layer-cancel')
+    .click();
+  await expect(page.getByTestId('delete-layer-dialog')).toHaveCount(0);
+  if (options.confirm) {
+    await expect(page.getByTestId(`layer-row-${id}`)).toHaveCount(0);
+  }
+}
+
+/** Toggle hidden-UI mode with the `H` shortcut. */
+export async function toggleHiddenUi(page: Page): Promise<void> {
+  await page.keyboard.press('h');
+}
+
+/** Assert the chrome, pins, and mesh are hidden and the restore control exists. */
+export async function expectHiddenUi(page: Page): Promise<void> {
+  await expect(page.locator('.app')).toHaveAttribute('data-ui-hidden', 'true');
+  await expect(page.getByTestId('ui-restore')).toBeVisible();
+  await expect(page.getByTestId('hide-ui')).toHaveCount(0);
+  await expect(page.getByTestId('mesh-overlay')).toHaveCount(0);
+  await expect(page.getByTestId('pin-layer')).toHaveCount(0);
+}
+
+/** Assert the editor chrome is back and the floating restore control is gone. */
+export async function expectVisibleUi(page: Page): Promise<void> {
+  await expect(page.locator('.app')).not.toHaveAttribute('data-ui-hidden', 'true');
+  await expect(page.getByTestId('ui-restore')).toHaveCount(0);
+  await expect(page.getByTestId('hide-ui')).toBeVisible();
 }

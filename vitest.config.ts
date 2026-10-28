@@ -13,7 +13,11 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['packages/*/test/**/*.test.ts', 'apps/*/test/**/*.test.{ts,tsx}'],
+    include: [
+      'packages/*/test/**/*.test.ts',
+      'apps/*/test/**/*.test.{ts,tsx}',
+      'scripts/test/**/*.test.mjs',
+    ],
     exclude: ['**/node_modules/**', '**/dist/**', '**/e2e/**'],
   },
 });

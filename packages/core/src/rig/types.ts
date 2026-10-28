@@ -2,9 +2,9 @@
  * In-memory rig and session types.
  *
  * This module is deliberately **not** the versioned rig JSON schema: the
- * serialized `big-rig` v1 shape lives in `schema.ts` (Zod) with
- * `serialize.ts`/`load.ts`/`migrate.ts` alongside it. The types here describe
- * the state a `RigSession` carries while the editor is running.
+ * serialized `big-rig` v3 project shape lives in `schema.ts` (Zod) with
+ * `serialize.ts`/`load.ts` alongside it. The types here describe the state a
+ * `RigSession` carries while the editor is running.
  *
  * Coordinates are source-SVG viewBox user units (`y` down). No screen pixels
  * are stored in a rig state.
@@ -53,8 +53,9 @@ export type PinLocation = 'vertex' | 'edge' | 'triangle';
 /**
  * Source metadata kept alongside the in-memory mesh/pins.
  *
- * It mirrors the plan §6.2 `source` shape. `embeddedSvg` is optional in the rig
- * file, but is always represented here (as `null` when the source is paired).
+ * It mirrors the plan §6.2 `source` shape. `embeddedSvg` is required in a v3
+ * project document, but is nullable in memory because an imported session may
+ * not have a canonical source yet.
  */
 export interface SourceMetadata {
   readonly fileName: string | null;
@@ -75,7 +76,7 @@ export interface PinGroup {
   readonly pinIds: readonly string[];
 }
 
-/** Named saved pin positions. Editor UI for poses is optional in v1. */
+/** Named saved pin positions. Editor UI for poses is optional. */
 export interface Pose {
   readonly id: string;
   readonly name: string;

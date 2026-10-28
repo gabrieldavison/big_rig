@@ -35,6 +35,37 @@ textarea {
   background: var(--surface-0);
 }
 
+/* Hidden-UI presentation mode. Conditional rendering removes the chrome; these
+   rules are belt-and-braces for responsive/reduced-motion overrides. */
+.app--ui-hidden {
+  border: 0;
+}
+
+.app--ui-hidden .app-header,
+.app--ui-hidden .status-bar,
+.app--ui-hidden .panel--inspector,
+.app--ui-hidden .canvas-toolbar,
+.app--ui-hidden .inspector-open {
+  display: none !important;
+}
+
+.app--ui-hidden .workspace {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+.app--ui-hidden .artboard-pane {
+  border: 0;
+}
+
+.ui-restore {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 30;
+  box-shadow: 0 1px 4px rgba(28, 28, 27, 0.16);
+}
+
 /* Inert background wrapper for modal dialogs; wrapper itself has no layout. */
 .app-shell {
   display: contents;
@@ -94,6 +125,12 @@ textarea {
 }
 
 .header-dirty {
+  flex-shrink: 0;
+  color: var(--text-3);
+  font-size: var(--font-size-meta);
+}
+
+.header-layer-count {
   flex-shrink: 0;
   color: var(--text-3);
   font-size: var(--font-size-meta);
@@ -483,6 +520,90 @@ input[type="checkbox"] {
   font-size: 0.75rem;
   line-height: 1.3;
   margin-top: var(--space-1);
+}
+
+/* Layers section --------------------------------------------------------- */
+.layer-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.layer-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--border-1);
+}
+
+.layer-row:first-child {
+  border-top: 0;
+}
+
+.layer-row--active {
+  padding-inline-start: var(--space-1);
+  border-inline-start: 2px solid var(--accent);
+}
+
+.layer-row__main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.layer-row__name,
+.layer-row__name-input {
+  min-width: 0;
+  flex: 1 1 100px;
+}
+
+.layer-row__name {
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: none;
+  color: var(--text-1);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.layer-row__name:hover,
+.layer-row__name:focus-visible {
+  text-decoration: underline;
+}
+
+.layer-row__name[aria-current="true"] {
+  color: var(--accent);
+}
+
+.layer-placement {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-1);
+  padding: var(--space-1) 0;
+}
+
+.layer-placement__field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--font-size-meta);
+}
+
+.layer-placement__hint {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 
 /* Groups section --------------------------------------------------------- */
@@ -1011,6 +1132,14 @@ input[type="checkbox"] {
   display: inline-flex;
   align-items: baseline;
   gap: var(--space-1);
+}
+
+.status-bar__item--layer strong {
+  display: inline-block;
+  max-width: 18ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
 }
 
 .status-bar__item strong {

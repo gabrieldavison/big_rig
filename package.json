@@ -14,6 +14,7 @@
   ],
   "scripts": {
     "dev:editor": "npm run dev --workspace @big-rig/editor",
+    "dev:bridge": "node scripts/bridge.mjs",
     "dev:simple-animation": "npm run dev --workspace @big-rig/simple-animation",
     "build": "npm run build --workspace @big-rig/core && npm run build --workspace @big-rig/view && npm run build --workspace @big-rig/editor && npm run build --workspace @big-rig/simple-animation",
     "typecheck": "tsc --project tsconfig.json --noEmit && npm run typecheck --workspaces --if-present",

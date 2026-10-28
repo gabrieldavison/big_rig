@@ -27,6 +27,12 @@ export interface NormalizeRigNamesResult {
   readonly changes: readonly RigNameChange[];
 }
 
+export interface NormalizeRigLayerNamesResult {
+  /** The layer with normalized `pins`/`groups`, or the original value when nothing changed. */
+  readonly layer: unknown;
+  readonly changes: readonly RigNameChange[];
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -82,6 +88,31 @@ function normalizeList(raw: unknown, kind: 'pin' | 'group'): NormalizedList | nu
   }
 
   return { entries, changed, changes };
+}
+
+/**
+ * Normalize pin and group names in one untyped layer value.
+ *
+ * Delegates to the same logic as {@link normalizeRigNames} but reads the layer's
+ * own `pins`/`groups`. Returns a copied layer with the same other fields only
+ * when at least one name changed; the input object is never mutated.
+ */
+export function normalizeRigLayerNames(layer: unknown): NormalizeRigLayerNamesResult {
+  if (!isRecord(layer)) return { layer, changes: [] };
+
+  const pins = normalizeList(layer['pins'], 'pin');
+  const groups = normalizeList(layer['groups'], 'group');
+  const changes: RigNameChange[] = [...(pins?.changes ?? []), ...(groups?.changes ?? [])];
+  if (changes.length === 0) return { layer, changes: [] };
+
+  return {
+    layer: {
+      ...layer,
+      ...(pins?.changed === true ? { pins: pins.entries } : {}),
+      ...(groups?.changed === true ? { groups: groups.entries } : {}),
+    },
+    changes,
+  };
 }
 
 /**

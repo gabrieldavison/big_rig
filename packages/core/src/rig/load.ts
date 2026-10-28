@@ -1,17 +1,21 @@
 /**
- * Load a versioned `big-rig` document back into a live `RigSession`.
+ * Load a v3 `big-rig` project into an in-memory `RigProject`.
  *
- * Loading never regenerates the mesh: the stored rest mesh (vertices + triangles)
- * is validated and reused so a saved pose reproduces exactly. The paired SVG is
- * sanitized through the task-03 sanitizer, and its canonical text is hashed for
- * the source-identity check.
+ * Loading never regenerates a mesh: each layer's stored rest mesh (vertices +
+ * triangles) is validated and reused so a saved pose reproduces exactly. Each
+ * layer's embedded source is sanitized through the SVG sanitizer, and its
+ * canonical text is hashed for the source-identity check.
  *
- * Source hash mismatch policy (three-state, so callers cannot silently ignore a
- * different artwork):
- *   - `allowSourceMismatch` omitted (default): load with a `rig-source-mismatch`
- *     warning on the session.
- *   - `allowSourceMismatch: true`: same warning; the caller confirmed the intent.
- *   - `allowSourceMismatch: false`: throw `RigSourceMismatchError`.
+ * Warnings are per layer and live on that layer's session (`rig-names-
+ * disambiguated`, `rig-source-hash-mismatch`, `rig-viewbox-mismatch`). The loader
+ * reads only each layer's embedded source: there is no paired-SVG input, no
+ * mismatch override, and no warning outside a layer's session.
+ *
+ * Name normalization happens on a copy of the raw document **before** schema
+ * validation: the schema rejects duplicate/blank pin and group names, but D5
+ * keeps the historical load-time repair (renaming duplicates and blank names,
+ * reported as `rig-names-disambiguated`). Each layer is normalized
+ * independently, so a duplicate in one layer never touches another layer.
  */
 
 import type { Vec2 } from '../geometry/point.js';
@@ -26,27 +30,60 @@ import {
 import { parseSvg } from '../svg/document.js';
 import type { ParsedSvg } from '../svg/document.js';
 import type { Warning } from '../types.js';
-import { RigError, RigSourceMismatchError } from './errors.js';
+import { RigError, RigValidationError } from './errors.js';
 import { hashCanonicalSource } from './hash.js';
-import { migrateRig } from './migrate.js';
-import { normalizeRigNames } from './names.js';
-import type { RigDocument, RigMesh } from './schema.js';
+import { normalizeRigLayerNames, type RigNameChange } from './names.js';
+import { createRigProject, type ProjectLayer, type RigProject } from './project.js';
+import {
+  assertRigEnvelope,
+  parseRigDocument,
+  validateRigMesh,
+  type RigLayerDocument,
+  type RigMesh,
+} from './schema.js';
 
-/** Stable warning code emitted when the SVG hash differs from the rig's. */
-export const RIG_SOURCE_MISMATCH_WARNING_CODE = 'rig-source-mismatch';
-/** Stable warning code emitted when the rig and SVG disagree on the viewBox. */
+/** Stable warning code emitted when a layer's SVG hash differs from its source hash. */
+export const RIG_SOURCE_HASH_MISMATCH_WARNING_CODE = 'rig-source-hash-mismatch';
+/** Stable warning code emitted when a layer's recorded and parsed viewBoxes disagree. */
 export const RIG_VIEWBOX_MISMATCH_WARNING_CODE = 'rig-viewbox-mismatch';
 
-export interface LoadRigOptions {
-  /** Paired source SVG text. When omitted, `rig.source.embeddedSvg` is used. */
-  svg?: string;
-  /** Parsed rig document or its JSON text. */
+export interface LoadProjectOptions {
+  /** Parsed v3 document, JSON text, or a plain object. */
   rig: unknown;
-  /**
-   * Controls a source-hash mismatch. Omitted/true keep loading with a warning;
-   * `false` rejects the load. The hash itself is always checked.
-   */
-  allowSourceMismatch?: boolean;
+}
+
+function asRecord(raw: unknown): Record<string, unknown> {
+  let value: unknown = raw;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new RigError(
+        'invalid-json',
+        `The rig text is not valid JSON (${detail}). Provide the contents of a .rig.json file or a parsed rig object.`,
+      );
+    }
+  }
+
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new RigError(
+      'invalid-json',
+      'A big-rig document must be a JSON object (not null, an array, or a primitive value).',
+    );
+  }
+
+  return value as Record<string, unknown>;
+}
+
+function describeNameChanges(changes: readonly RigNameChange[]): string {
+  return (
+    changes
+      .slice(0, 5)
+      .map((change) => `${change.kind} “${change.from}” → “${change.to}”`)
+      .join(', ') +
+    (changes.length > 5 ? ` (+${changes.length - 5} more)` : '')
+  );
 }
 
 function resolvedGeneratorOptions(options: RigMesh['generator']['options']): Required<MeshOptions> {
@@ -135,8 +172,8 @@ function meshFromRig(mesh: RigMesh): MeshData {
   };
 }
 
-function pinsFromRig(document: RigDocument): Pin[] {
-  return document.pins.map((pin) => ({
+function pinsFromRig(layer: RigLayerDocument): Pin[] {
+  return layer.pins.map((pin) => ({
     id: pin.id,
     name: pin.name,
     rest: { x: pin.rest[0], y: pin.rest[1] },
@@ -147,16 +184,16 @@ function pinsFromRig(document: RigDocument): Pin[] {
   }));
 }
 
-function groupsFromRig(document: RigDocument): PinGroup[] {
-  return (document.groups ?? []).map((group) => ({
+function groupsFromRig(layer: RigLayerDocument): PinGroup[] {
+  return (layer.groups ?? []).map((group) => ({
     id: group.id,
     name: group.name,
     pinIds: [...group.pinIds],
   }));
 }
 
-function posesFromRig(document: RigDocument): Pose[] {
-  return (document.poses ?? []).map((pose) => {
+function posesFromRig(layer: RigLayerDocument): Pose[] {
+  return (layer.poses ?? []).map((pose) => {
     const positions: Record<string, readonly [number, number]> = {};
     for (const pinId of Object.keys(pose.positions)) {
       const position = pose.positions[pinId];
@@ -172,10 +209,10 @@ function approximatelyEqual(a: number, b: number): boolean {
   return Math.abs(a - b) <= 1e-9 * scale;
 }
 
-function viewBoxMismatch(rig: RigDocument, parsed: ParsedSvg): Warning | null {
+function viewBoxMismatch(layer: RigLayerDocument, parsed: ParsedSvg): Warning | null {
   const parsedViewBox = parsed.viewBox;
   if (parsedViewBox === null) return null;
-  const [x, y, width, height] = rig.source.viewBox;
+  const [x, y, width, height] = layer.source.viewBox;
   if (
     approximatelyEqual(x, parsedViewBox.x) &&
     approximatelyEqual(y, parsedViewBox.y) &&
@@ -187,89 +224,128 @@ function viewBoxMismatch(rig: RigDocument, parsed: ParsedSvg): Warning | null {
   return {
     code: RIG_VIEWBOX_MISMATCH_WARNING_CODE,
     message:
-      `The rig records viewBox [${x}, ${y}, ${width}, ${height}] but the SVG has ` +
+      `The layer "${layer.name}" records viewBox [${x}, ${y}, ${width}, ${height}] but the embedded SVG has ` +
       `[${parsedViewBox.x}, ${parsedViewBox.y}, ${parsedViewBox.width}, ${parsedViewBox.height}]. ` +
-      'Pins and mesh vertices use the rig viewBox; check that this is the intended coordinate space.',
+      'Pins and mesh vertices use the recorded viewBox; check that this is the intended coordinate space.',
     severity: 'warning',
   };
 }
 
-/**
- * Load a rig into a session, using the paired SVG or the embedded canonical
- * source. Restores mesh, pins, pin positions, solver settings, and poses.
- */
-export async function loadRig(options: LoadRigOptions): Promise<RigSession> {
-  const normalized = normalizeRigNames(options.rig);
-  const document = migrateRig(normalized.document);
+function layerLabel(layer: RigLayerDocument): string {
+  return `layer "${layer.id}" (“${layer.name}”)`;
+}
 
-  const pairedSvg = options.svg;
-  const embeddedSvg = document.source.embeddedSvg;
-  const sourceText = pairedSvg ?? embeddedSvg;
-  if (sourceText === null) {
-    throw new RigError(
-      'missing-source',
-      'This rig has no embedded SVG. Load it together with its paired SVG, or save it with `embedSource: true`.',
+async function loadLayerSession(
+  layer: RigLayerDocument,
+  changes: readonly RigNameChange[],
+): Promise<RigSession> {
+  const warnings: Warning[] = [];
+
+  if (changes.length > 0) {
+    warnings.push({
+      code: 'rig-names-disambiguated',
+      message: `Renamed duplicate or empty pin/group names in layer "${layer.name}": ${describeNameChanges(changes)}.`,
+      severity: 'warning',
+    });
+  }
+
+  try {
+    validateRigMesh(layer.mesh);
+  } catch (error) {
+    if (error instanceof RigValidationError && error.code === 'invalid-mesh') {
+      throw new RigValidationError(
+        'invalid-mesh',
+        `The mesh of ${layerLabel(layer)} cannot be reused: ${error.message}`,
+        error.issues,
+      );
+    }
+    throw error;
+  }
+
+  let parsed: ParsedSvg;
+  try {
+    parsed = parseSvg(layer.source.embeddedSvg);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new RigValidationError(
+      'invalid-schema',
+      `The embedded SVG of ${layerLabel(layer)} could not be parsed: ${detail}`,
     );
   }
 
-  // `parseSvg` always sanitizes first, so `parsed.svgText` is the canonical
-  // source for both geometry and hashing.
-  const parsed = parseSvg(sourceText);
-  const canonicalSvg = parsed.svgText;
-  const actualHash = await hashCanonicalSource(canonicalSvg);
-  const expectedHash = document.source.sha256;
-
-  const warnings: Warning[] = [];
-  if (normalized.changes.length > 0) {
+  const actualHash = await hashCanonicalSource(parsed.svgText);
+  if (actualHash !== layer.source.sha256) {
     warnings.push({
-      code: 'rig-names-disambiguated',
-      message:
-        `Renamed duplicate or empty pin/group names while loading: ` +
-        `${normalized.changes
-          .slice(0, 5)
-          .map((change) => `${change.kind} “${change.from}” → “${change.to}”`)
-          .join(', ')}` +
-        `${normalized.changes.length > 5 ? ` (+${normalized.changes.length - 5} more)` : ''}.`,
-      severity: 'warning',
-    });
-  }
-  if (actualHash !== expectedHash) {
-    const message =
-      `The SVG source does not match this rig: the rig records SHA-256 ${expectedHash}, ` +
-      `but the canonical sanitized source ${pairedSvg === undefined ? 'embedded in the rig' : 'you supplied'} ` +
-      `hashes to ${actualHash}. The pin positions may not fit this artwork.`;
-    if (options.allowSourceMismatch === false) {
-      throw new RigSourceMismatchError(
-        expectedHash,
-        actualHash,
-        document.source.fileName,
-        `${message} Load the matching SVG, or pass allowSourceMismatch: true if the difference is intentional.`,
-      );
-    }
-    warnings.push({
-      code: RIG_SOURCE_MISMATCH_WARNING_CODE,
-      message: `${message} The rig was loaded anyway.`,
+      code: RIG_SOURCE_HASH_MISMATCH_WARNING_CODE,
+      message: `The embedded SVG for layer "${layer.name}" does not match the recorded SHA-256; pin positions may not fit this artwork.`,
       severity: 'warning',
     });
   }
 
-  const viewBoxWarning = viewBoxMismatch(document, parsed);
+  const viewBoxWarning = viewBoxMismatch(layer, parsed);
   if (viewBoxWarning !== null) warnings.push(viewBoxWarning);
 
   return createSessionFromParsed(parsed, {
     source: {
-      fileName: document.source.fileName,
-      sha256: document.source.sha256,
-      viewBox: document.source.viewBox,
-      embeddedSvg: document.source.embeddedSvg,
+      fileName: layer.source.fileName,
+      sha256: layer.source.sha256,
+      viewBox: layer.source.viewBox,
+      embeddedSvg: layer.source.embeddedSvg,
     },
-    mesh: meshFromRig(document.mesh),
-    pins: pinsFromRig(document),
+    mesh: meshFromRig(layer.mesh),
+    pins: pinsFromRig(layer),
     solver: {
-      ...document.solver.options,
+      ...layer.solver.options,
     },
-    poses: posesFromRig(document),
-    groups: groupsFromRig(document),
+    poses: posesFromRig(layer),
+    groups: groupsFromRig(layer),
     warnings,
+  });
+}
+
+/**
+ * Load a v3 project: validate the envelope and schema, then build one
+ * independent session per layer from its stored mesh and embedded source.
+ *
+ * The input object is never mutated. Name normalization and warnings are
+ * per layer.
+ */
+export async function loadProject(options: LoadProjectOptions): Promise<RigProject> {
+  const record = asRecord(options.rig);
+
+  // Envelope/version check before schema validation (task 01 policy).
+  assertRigEnvelope(record);
+
+  // Normalize each raw layer's pin/group names before schema validation so the
+  // historical load-time repair keeps working (D5) without weakening the schema.
+  const rawLayers = Array.isArray(record['layers']) ? record['layers'] : [];
+  const normalizedLayers = rawLayers.map((rawLayer) => normalizeRigLayerNames(rawLayer));
+  const document = parseRigDocument({
+    ...record,
+    layers: normalizedLayers.map((entry) => entry.layer),
+  });
+
+  const layers: ProjectLayer[] = [];
+  for (let index = 0; index < document.layers.length; index += 1) {
+    const layer = document.layers[index];
+    if (layer === undefined) continue;
+    const changes = normalizedLayers[index]?.changes ?? [];
+    const session = await loadLayerSession(layer, changes);
+    const [x, y, width, height] = layer.source.viewBox;
+    layers.push({
+      id: layer.id,
+      name: layer.name,
+      visible: layer.visible,
+      placement: { ...layer.placement },
+      fileName: layer.source.fileName,
+      viewBox: { x, y, width, height },
+      session,
+    });
+  }
+
+  const [ax, ay, aw, ah] = document.artboard.viewBox;
+  return createRigProject({
+    artboard: { x: ax, y: ay, width: aw, height: ah },
+    layers,
   });
 }

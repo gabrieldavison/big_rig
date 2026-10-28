@@ -1,19 +1,19 @@
 # big_rig
 
-`big_rig` is a locally runnable, browser-based **static pose editor for SVG vector artwork**.
-It builds a shape-aware deformation mesh from the visible drawing, lets you place fixed and
-movable pins, pose the artwork with live feedback, and exports genuine vector SVG. A saved,
-versioned rig can be reloaded in the editor or driven from a separate runtime page through the
-same framework-independent core.
+`big_rig` is a locally runnable, browser-based **multi-layer static pose editor for SVG vector
+artwork**. It builds shape-aware deformation meshes from each visible drawing, lets you place fixed
+and movable pins per layer, pose layers independently, save one versioned project with every source
+embedded, and export one combined vector SVG. A running editor can also be driven remotely through
+a local HTTP/SSE bridge.
 
-The supplied reference artwork is [`fixtures/ink-gesture.svg`](fixtures/ink-gesture.svg); a
-saved rig and posed export are included beside it.
+The supplied reference artwork is [`fixtures/ink-gesture.svg`](fixtures/ink-gesture.svg); a v3
+project and combined posed export are included beside it.
 
 ## What it is and is not
 
 **It is**
 
-- a pose editor: move pins to produce one static, editable SVG pose;
+- a layered pose editor: import several SVGs as scene layers, select a layer, and pose it independently;
 - a shape-aware warp: the rest mesh follows the outer silhouette (holes are covered by
   default), not its bounding box;
 - configurable: new documents use the coarse outer cage (3.0-unit target edge); the legacy
@@ -24,6 +24,9 @@ saved rig and posed export are included beside it.
   pose stays smooth and distant marks move with the drag; the Document → Solver advanced
   **Influence** select can switch ARAP to **Local radius** (auto `4 ×` target edge, with a smooth
   falloff band) to restrict the solve to the posed pins' region and keep the far side at rest;
+- a project format: one artboard plus ordered embedded-source layers, saved as `big-rig` v3;
+- remotely drivable: a local bridge moves pins/groups by delta or rest-relative offset and
+  acknowledges after the solve and paint;
 - a vector pipeline: export rewrites real `<path>` data and preserves groups, transforms,
   fill rules, compound paths, styles, unsupported content, and the root viewBox (expanded
   only when the pose would otherwise be cropped);
@@ -33,7 +36,8 @@ saved rig and posed export are included beside it.
 
 **It is not**
 
-- an animation tool — there are no timelines, keyframes, playback, or video export;
+- an animation tool with a timeline — there are no keyframes, playback UI, or video export; the
+  bridge is the external animation interface;
 - a general-purpose SVG editor, illustration tool, or brush engine;
 - automatic rigging or character recognition;
 - a raster-to-vector converter — there is **no raster fallback**; temporary rasterization is
@@ -42,11 +46,9 @@ saved rig and posed export are included beside it.
 - a deformer for text, images, filters, masks, or external resources. Those are preserved but
   left untouched, with warnings.
 
-Implementation status: milestones 1–5 and the final acceptance pass (task 24) are complete.
-The verdict is **pass with documented caveats** (see the
-[acceptance report](md/features/001_initial_implementation/acceptance.md)); human live visual
-review and a formal accessibility audit remain unverified (see
-[Known limitations](#known-limitations)).
+Implementation status: feature 001–009 are implemented. Feature 009 replaces the single-document
+v2 rig with `big-rig` v3 projects, the Layers inspector, hidden-UI presentation mode, and the
+local remote bridge. Historical acceptance evidence remains under the feature folders.
 
 ## Prerequisites
 
@@ -72,20 +74,21 @@ Run all commands from the repository root.
 | Command | What it does |
 | --- | --- |
 | `npm run dev:editor` | Start the editor with Vite at <http://localhost:24780>. |
+| `npm run dev:bridge` | Start the local remote-control bridge at <http://127.0.0.1:4789>. |
 | `npm run dev:simple-animation` | Start the simple-animation example with Vite at <http://localhost:4783>. |
 | `npm run build` | Build core (`tsc`), then the view package (`tsc`), then the editor and simple-animation (Vite). |
 | `npm run typecheck` | TypeScript check for the root configs and every workspace. |
 | `npm test` | Run Vitest unit, fixture, rig, and read-only visual tests. |
-| `npm run test:e2e` | Run the editor Playwright project; starts the editor dev server on port 24780. |
+| `npm run test:e2e` | Run the editor Playwright project; starts the editor dev server (24780) and test bridge (24781). |
 | `npm run test:e2e:editor` | Run only the editor Playwright project. |
 | `npm run bench` | Run the Vitest benchmarks (real mesh generation, ARAP solves, preview, pose/reset, and view paint). |
+| `node scripts/remote-demo.mjs` | Drive a short animation through the bridge (see [Remote control](#remote-control)). |
 
 Notes:
 
-- The dev servers use strict ports **24780** (editor) and **4783** (simple-animation).
-  Playwright starts the editor server automatically; a normal `npm run dev:editor` or
-  `npm run dev:simple-animation` is enough for manual use. Set `BIG_RIG_EDITOR_PORT` to
-  override the editor port (for example to run two checkouts at the same time).
+- The dev servers use strict ports **24780** (editor), **4783** (simple-animation), and **4789**
+  (bridge). Playwright starts the editor and a test bridge on port **24781**. Set
+  `BIG_RIG_EDITOR_PORT` or `BIG_RIG_BRIDGE_TEST_PORT` to override test ports.
 - `npm test` is read-only by default. M3 visual evidence can be regenerated explicitly with
   `M3_WRITE_EVIDENCE=1` (see the M3 review); ordinary test runs do not rewrite evidence.
 - Playwright needs its Chromium download once per environment; browser installation is not
@@ -98,116 +101,127 @@ npm install
 npm run dev:editor
 ```
 
-1. Open <http://localhost:24780>. The empty editor shows **Open SVG…** (primary), **Load Rig…**,
-   and “or drop an .svg file anywhere”; the status bar is a compact one-line readout.
-2. Choose **Open SVG…** (or the header **Import…**, or drag the file anywhere) and pick
-   `fixtures/ink-gesture.svg`.
-3. The artwork is sanitized, parsed, meshed, and rendered. The status bar shows a short status
-   message, zoom, pin count, solver, and `Clean`/`Unsaved`; the **Details** popover holds the
-   source hash, mesh counts, dilation, solver timings, and warning count.
-4. Double-click the artwork to add a pin at that point; the new pin is selected and the Pins tab
-   activates. Drag pins to pose them. Pan by holding `Space` and dragging, or with a
-   middle- or right-button drag. Use **Reset Pose** to return every pin to rest.
-5. Choose **Export SVG** for a deformed vector file, or **Save Rig** for a `big-rig` v2 JSON
-   file. The caret beside Save Rig opens **save options** with `Embed source`.
+1. Open <http://localhost:24780>. The empty editor shows **Open SVG…**, **Load Project…**, and
+   “or drop an .svg file anywhere”.
+2. Choose **Open SVG…**, the header **Add layer…**, or drag an SVG onto the canvas. The first
+   import defines the project artboard; later imports are contain-fitted and centered as new
+   layers.
+3. Select a layer in the **Layers** inspector tab. Double-click its artwork to add pins, drag pins
+   to pose it, and use the Pins/Document tabs for pin, group, mesh, and solver editing. Only the
+   active layer's pins and mesh are interactive; every visible layer renders.
+4. Use **Save Project** for one `big-rig` v3 JSON with every layer source embedded. Use
+   **Export SVG** for one combined vector document with a placement group per visible layer.
+5. To reopen a saved project, choose **Load Project…** and select one `.rig.json` file. There is no
+   separate SVG selection, hash confirmation, or save-time options flow.
 
-To open the included example pose instead:
+To open the included example:
 
-1. Choose **Load Rig…**.
-2. Select `fixtures/ink-gesture.rig.json` **and** `fixtures/ink-gesture.svg` (paired mode).
-3. The saved mesh, six pins, solver settings, and pose are restored. Exporting reproduces
-   [`fixtures/ink-gesture.posed.svg`](fixtures/ink-gesture.posed.svg) byte-for-byte. The pose is
-   the real default behaviour rather than a warning-free demo: the whole-layer ARAP solve folds 5
-   triangles and surfaces `arap-inverted-triangles`, and the posed export visibly shows the fold.
+1. Choose **Load Project…** and select `fixtures/ink-gesture.rig.json`.
+2. The embedded source, mesh, six pins, groups, solver settings, and saved pose are restored.
+   The whole-layer ARAP solve reports `arap-inverted-triangles`; exporting reproduces
+   [`fixtures/ink-gesture.posed.svg`](fixtures/ink-gesture.posed.svg).
 
 For a minimal animation example, run `npm run dev:simple-animation` and open
-<http://localhost:4783>. It loads the paired fixture, mounts the artwork once through
-`@big-rig/view`, and translates the fixture's movable groups from rest with
-`session.translateGroup(...)`, rendering each frame with
-`view.render({ mode: 'interactive' })`; see
-[`apps/simple-animation/README.md`](apps/simple-animation/README.md).
+<http://localhost:4783>. It loads two v3 projects, mounts every visible layer in its own placement
+group, and animates named groups; see [`apps/simple-animation/README.md`](apps/simple-animation/README.md).
 
 ## Editor workflow
 
-1. **Shell** — the header holds the document name, `Clean`/`Unsaved` state, and the file
-   commands (**Import…**, **Load Rig…**, **Save Rig** with a save-options caret, **Export
-   SVG**). The artboard is the main region with a floating canvas toolbar (**Undo**, **Redo**,
-   **Reset Pose**, **Mesh**, **Fit**, **100%**, and a `?` **Help** icon button), and the docked
-   inspector has `Pins` and `Document` tabs. The inspector can be collapsed from its tab
-   header and restored with the floating **Inspector** button; its state is not persisted.
-2. **Import** — use **Import…**, the empty state's **Open SVG…**, or drag-and-drop anywhere.
-   Import runs core sanitization, path parsing, working-viewBox resolution, mesh generation,
-   and a DOMPurify second boundary before mounting. Unsafe content is stripped; unsupported
-   safe content is preserved and warns.
-3. **Pins** — Double-click the artwork to add a pin. A pin is inserted into the rest mesh at the
-   inverse-mapped rest position, so constraints are exact and a posed double-click does not jump;
-   a placement the field cannot invert is rejected with the same “Cannot add pin: …” warning and
-   status message. The new pin is selected and the Pins tab activates; double-clicking an existing
-   pin does not add another pin (it selects that pin), and a double-click with a modifier held or
-   during a drag is ignored. The `Pins` tab shows the pin count and edits the selected pin:
-   inline rename (double-click, `F2`, or **Rename**; `Enter`/blur commits, `Escape` reverts, empty
-   names are rejected), **Fixed (locked at rest)**, a strength slider with a synchronized numeric
-   value (`0–1`), numeric **Position X/Y** for movable pins, a rest readout, and **Delete Pin**.
-   Select pins on the canvas: click selects one, `Shift`+click toggles pins, and `Shift`+drag on
-   empty canvas draws a marquee that adds every pin inside it. With several selected the Pins tab
-   shows `N pins selected` instead of single-pin fields.
-4. **Groups** — the `Pins` tab also has a **Groups** section below the selected-pin editor.
-   Create a group from the current selection with **New group…**, click a group name to select
-   its member pins, and use **Add selected**/**Remove selected** to change membership. Group
-   rename is inline and rejects blank or duplicate names; **Delete** offers group-only deletion
-   or deletion of the group and all its points. Deleting points also removes them from any other
-   groups that contain them. Group selection is not a separate mode, and every group edit is one
-   undo step. Pin and group names are the addresses runtime code uses (`pinByName`,
-   `pinsInGroup`, `translateGroup`); internal IDs such as `pin-1` remain the stable reference
-   for poses, mesh vertices, history, and tests.
-5. **Document tab** — **Artwork** (file, path count, working viewBox, source-space note),
-   **Mesh** (vertices, triangles, Cage, dilation/density, last rebuild, advanced settings),
-   **Solver** (advanced settings, disabled while rebuilding), and **Warnings** (severity, code,
-   message, per-warning **Dismiss**). The **Cage** select rebuilds the mesh and reinserts pins;
-   switching cage also restores that mode's default target edge (`Outer silhouette` 3.0 units,
-   `Ink with holes` 1.0 unit), so a custom density is discarded by the switch. If a pin cannot be
-   reinserted the rebuild aborts and the previous mesh and pins are kept. The mesh-overlay toggle
-   lives on the canvas toolbar.
-6. **Pose** — Drag movable pins. Dragging any selected pin moves the whole selected group by the
-   same delta (fixed pins are skipped) as one undo step. The artwork deforms live from the
-   immutable rest mesh; ARAP solves the whole layer globally by default, so the pose stays
-   internally consistent while distant marks move, or the opt-in local radius mode when selected
-   keeps the far side at rest. A folded finite ARAP result is kept and warned
-   (`arap-inverted-triangles`); a non-finite result throws a `SolveError` instead of rendering a
-   NaN pose. The status bar shows the live X/Y readout
-   on wide layouts. Fixed pins stay at rest and cannot be dragged. Arrow keys nudge every
-   selected movable pin by 1 unit, `Shift`+arrows by 5; `Escape` cancels a marquee or a pin drag
-   (restoring the drag-start pose) or clears the selection.
-7. **Delete and recover** — `Delete`/`Backspace` or **Delete Pin** removes the pin and shows an
-   undo toast with the pin name. Any other edit or a document replacement dismisses the toast
-   so **Undo** can never revert the wrong action; toolbar **Undo** remains available.
-8. **Reset** — **Reset Pose** (or `Cmd/Ctrl+Shift+R`) returns every pin to its rest position
-   and restores the original path data exactly.
-9. **Export / Save / Load** — **Export SVG** writes a structure-preserving vector document
-   (identity pose returns the sanitized source unchanged). **Save Rig** downloads
-   `<source-base>.rig.json`; paired source is the default, and **Embed source** in the
-   save-options popover stores the canonical sanitized SVG inside the rig. **Load Rig…** accepts
-   a rig JSON plus its SVG, or an embedded-only rig. A source-hash mismatch warns and requires
-   confirmation; invalid rigs leave the current document untouched.
-10. **Diagnostics** — the status bar shows only the essentials. **Details** opens a non-modal
-   popover with document, mesh, solver, selected-pin, warnings-count, and About readouts
-   (`Escape`, outside click, or the trigger closes it). A warnings badge appears only when
-   warnings exist; activating it opens the Document tab and focuses the warnings list.
-11. **Help** — press `?` or use the canvas toolbar's `?` **Help** button for the grouped
-    shortcut dialog.
+1. **Shell** — the header shows the project name, layer count, `Clean`/`Unsaved` state, and
+   project commands (**Add layer…**, **Load Project…**, **Save Project**, **Export SVG**). The
+   artboard has a floating toolbar (**Undo**, **Redo**, **Reset Pose**, **Mesh**, **Fit**,
+   **100%**, **Help**, **Hide editor UI**). The inspector has **Pins**, **Layers**, and
+   **Document** tabs and can be collapsed/restored; its state is not persisted.
+2. **Layers** — importing adds a layer; the first import defines the artboard. The Layers tab lists
+   rows top-first with visibility, active selection, inline rename, placement `x`/`y`/`scale`,
+   up/down reorder, delete (with confirmation), and **Add layer…**. Structural layer changes
+   (import, rename, visibility, placement, reorder, delete) clear undo/redo. Removing the last layer
+   returns to the empty project.
+3. **Pins and groups** — operations are scoped to the active layer. Double-click the active
+   artwork to add a pin; inline rename, fixed/strength/position fields, multi-selection, marquee,
+   group membership, and group deletion behave as before. Group names are runtime addresses within
+   that layer. See the Pins tab and [UI guidelines](docs/ui-guidelines.md).
+4. **Document** — the Document tab shows the active layer's artwork, mesh, solver, and warnings.
+   Cage, mesh density/dilation, and solver settings are edited here; stored projects keep their
+   concrete recorded values. The canvas mesh toggle controls the active layer's overlay.
+5. **Pose** — drag movable pins on the active layer. The artwork deforms live from the immutable
+   rest mesh; ARAP solves the whole artwork mesh of that layer by default. A folded finite result is
+   warned (`arap-inverted-triangles`); a non-finite result throws a `SolveError` instead of
+   rendering NaN. Arrow keys nudge selected pins; `Escape` cancels a marquee/drag or clears the
+   selection.
+6. **Hidden UI** — press `H` or the toolbar hide button to hide the header, inspector, status bar,
+   toolbar, pins, and mesh, leaving only the artwork and a floating **Show UI** button. `H` or the
+   button restores the UI. Pan/zoom remain active; pin editing and marquee are disabled. Hidden mode
+   is local-only and never saved.
+7. **Save, load, export** — **Save Project** writes `<project-base>.rig.json` with every layer
+   embedded and marks the project clean. **Load Project…** accepts exactly one v3 project JSON and
+   leaves the current project untouched on failure. **Export SVG** writes the combined visible-layer
+   document; hidden layers are excluded by default. See [Rig format](docs/rig-format.md).
+8. **Diagnostics and help** — the status bar shows the active layer, layer count, active pin count,
+   bridge state, zoom, solver, dirty state, warnings, and a Details popover. A warnings badge opens
+   the Document tab. Press `?` or use **Help** for shortcuts.
 
-Cage, mesh density/dilation, and solver settings live in the **Document** tab; advanced sections
-are collapsed by default. A fresh import derives Dilation, Target edge, and Simplify from the
-document's viewBox and raster resolution (scale-aware defaults with absolute floors of 0.5 units
-dilation, 0.08 simplify, and 3.0 outer / 1.0 ink target edge); the resolved numbers are visible and
-editable in **Document → Mesh**, and explicit edits always win. A fresh import uses the outer cage,
-ARAP, and the whole-layer influence default; the committed example rig keeps its stored ink cage,
-1.0-unit density, whole-layer default provenance, and the default ARAP options, because a stored
-rig keeps the concrete values recorded with its mesh. Switching
-cage re-defaults the target edge to the new mode's value (outer 3.0 / ink 1.0), replacing any
-custom density. Undo/redo covers pin, mesh, and solver edits; loads start a fresh history.
-The layout is reviewed at 1440px and supports down to 1024px with no horizontal overflow;
-widths under 1024px are not a supported layout (see [Known limitations](#known-limitations)).
+Cage, mesh density/dilation, and solver settings live in **Document**; advanced sections start
+collapsed. Fresh imports derive scale-aware defaults, while stored projects keep the concrete
+values recorded with their meshes. Structural layer operations clear history; pin/mesh/solver edits
+remain undoable per layer. The layout targets 1440px and supports down to 1024px without horizontal
+overflow; widths under 1024px are not a supported layout.
+
+## Remote control
+
+Start the bridge and open the editor connected to it:
+
+```bash
+npm run dev:bridge
+# then open http://localhost:24780/?bridge=http://127.0.0.1:4789
+```
+
+`?bridge=off` disables the connection. The editor shows `Bridge: off|connecting|connected|error`
+in the status bar and pushes project state to the bridge.
+
+Commands move pins/groups on a layer. `translate` uses current positions; `setOffset` uses rest
+positions and is drift-free. `reset` resets a layer; `selectLayer` changes the batch target for
+later commands. `wait:false` returns immediately; `converge:true` requests a full solve instead of
+the default interactive ARAP step. Every batch is announced over SSE and acknowledged after the
+solve and paint. Remote edits never create undo history or set the project dirty.
+
+```json
+POST /commands
+{
+  "wait": true,
+  "converge": false,
+  "commands": [
+    { "op": "translate", "layer": "ink-gesture", "pins": ["Right Hand"], "by": { "dx": 4, "dy": -2 } }
+  ]
+}
+```
+
+```json
+{
+  "ok": true,
+  "seq": 12,
+  "results": [
+    { "op": "translate", "layer": "layer-1",
+      "moved": [{ "layer": "layer-1", "pin": "Right Hand", "x": 61.333, "y": 5.833 }],
+      "skipped": [] }
+  ]
+}
+```
+
+`GET /health` reports connection/queue state; `GET /state` returns the last editor snapshot;
+`POST /state` is an editor push. Stable errors include `invalid-json`, `invalid-batch`,
+`invalid-state`, `batch-too-large`, `editor-not-connected`, `ack-timeout`, `method-not-allowed`,
+and `not-found`.
+
+Drive a short demo with:
+
+```bash
+node scripts/remote-demo.mjs --frames 20
+```
+
+The demo polls `/health`, selects a layer/target from `/state`, sends rest-relative frames, verifies
+acknowledged positions, finishes at rest, and prints latency statistics. It exits non-zero with a
+connection hint if no editor is connected.
 
 ## Keyboard shortcuts
 
@@ -224,6 +238,8 @@ widths under 1024px are not a supported layout (see [Known limitations](#known-l
 | Delete selected pin | `Delete` / `Backspace` |
 | Lock / unlock selected pin | `L` |
 | Toggle mesh overlay | `M` |
+| Hide / show editor UI | `H` |
+| Hide / show editor UI | `H` |
 | Undo | `Cmd/Ctrl+Z` |
 | Redo | `Cmd/Ctrl+Shift+Z` |
 | Reset pose | `Cmd/Ctrl+Shift+R` |
@@ -241,9 +257,8 @@ pin in the selection, and `Shift`+drag on empty canvas draws a marquee. Double-c
 to add a pin; double-clicking an existing pin selects it without adding another. Pan by holding
 `Space` and left-dragging, with a middle-drag, with a right-drag, or with two-finger scroll; the
 artboard suppresses its context menu so a right-drag is never interrupted.
-Focus is never wrapped or trapped, and the inline rename field is never hijacked. Global
-shortcuts are suppressed while typing in an input, textarea, select, or contenteditable element,
-and while a dialog or popover is open. Over the artboard, holding `Space` and left-dragging,
+Focus is never wrapped or trapped, and the inline rename field is never hijacked. Global shortcuts are suppressed while typing in an input, textarea, select, or contenteditable
+element, and while a dialog or popover is open. `H` is suppressed in those cases too. Over the artboard, holding `Space` and left-dragging,
 a middle-drag, a right-drag, or two-finger scroll pans the canvas, while pinch or Ctrl/Cmd+wheel
 zooms around the pointer. The canvas toolbar also provides Fit/100% controls.
 
@@ -255,9 +270,9 @@ big_rig/
 ├── packages/view/          # @big-rig/view: browser mount/paint render layer
 ├── apps/editor/            # @big-rig/editor: React + Vite document-first editor
 ├── apps/simple-animation/  # @big-rig/simple-animation: minimal vanilla TS + Vite example
-├── fixtures/               # source SVG, saved rig, posed export, fixture README
+├── fixtures/               # source SVGs, v3 projects, combined posed export, fixture README
 ├── docs/                   # technical approach, rig format, UI guidelines
-├── scripts/                # deterministic example-fixture generator
+├── scripts/                # fixture generator, bridge, remote demo, bridge tests
 ├── md/features/            # planning artifacts, task backlog, review gates
 ├── package.json            # npm-workspaces scripts and root dev dependencies
 ├── playwright.config.ts    # editor E2E project and web server
@@ -268,7 +283,7 @@ Package boundaries:
 
 - **`packages/core`** — no React, no editor state, no DOM globals. It parses and sanitizes SVG,
   builds meshes, solves poses, maps the deformation field, reconstructs paths, exports SVG, and
-  validates/serializes rigs. It is usable from Node tests, the editor, and the runtime. Browser
+  validates/serializes projects. It is usable from Node tests, the editor, and the runtime. Browser
   APIs are used only behind documented boundaries (hashing uses standard `TextEncoder` +
   Web Crypto).
 - **`packages/view`** — the browser render layer and the only workspace package with DOM libs,
@@ -277,12 +292,12 @@ Package boundaries:
 - **`apps/editor`** — owns the UI, viewport/camera, selection, history, and file I/O. It uses the
   shared view sanitizer and artwork-path policy, but keeps its own nested mount, working viewBox,
   ordinal map, and React paint. Editor-only state (zoom/pan, selection, mesh visibility) is not
-  serialized into rigs.
-- **`apps/simple-animation`** — a minimal vanilla TypeScript/Vite consumer that loads the
-  paired fixture, mounts it once through `@big-rig/view`, and animates pins through the view
-  render API. It reimplements no mesh, solver, or export logic.
-- **`fixtures`** — canonical source artwork plus generated paired rig and posed SVG. They are
-  generated through the public core pipeline, not hand-authored; see
+  serialized into projects.
+- **`apps/simple-animation`** — a minimal vanilla TypeScript/Vite consumer that loads two v3
+  projects, mounts every visible layer through `@big-rig/view` inside a placement group, and
+  animates named groups. It reimplements no mesh, solver, or export logic.
+- **`fixtures`** — canonical source artwork plus generated v3 projects and a combined posed SVG.
+  They are generated through the public core pipeline, not hand-authored; see
   [`fixtures/README.md`](fixtures/README.md).
 
 ## Documentation
@@ -290,16 +305,14 @@ Package boundaries:
 - [Technical approach](docs/technical-approach.md) — mesh pipeline, the ARAP solver, the
   deformation field, adaptive Bézier reconstruction, coordinate conventions, measured
   performance, limitations, and future work.
-- [Rig format](docs/rig-format.md) — `big-rig` v2 schema, pin names and optional groups,
-  source hashing, paired vs embedded source, validation/normalization, public API, and
-  versioning policy.
-- [UI guidelines](docs/ui-guidelines.md) — the implemented UI contract: document-first shell,
-  tokens and controls, pin states, keyboard map, Pins/Document inspector,
-  status/Details/warnings, save/load/export/help, feedback and recovery, accessibility, and
-  non-goals.
+- [Project format](docs/rig-format.md) — `big-rig` v3 schema, artboard/layers/placement,
+  embedded sources, validation, combined export, public API, and versioning policy.
+- [UI guidelines](docs/ui-guidelines.md) — the implemented UI contract: project shell, tokens and
+  controls, layer/pin states, keyboard map, Pins/Layers/Document inspector, hidden UI, bridge
+  status, save/load/export/help, feedback and recovery, accessibility, and non-goals.
 - [View layer](packages/view/README.md) — the public render API, invariants, solve modes and
   tolerance policy, artwork-path rule, warnings, and lifecycle.
-- [Fixture guide](fixtures/README.md) — example rig pins, generation, and loading.
+- [Fixture guide](fixtures/README.md) — v3 project pins/groups, generation, and loading.
 - [Simple animation](apps/simple-animation/README.md) — a minimal `requestAnimationFrame`
   animation example driving the view render API.
 
@@ -336,8 +349,9 @@ These are documented in detail in the technical approach and reviews:
   rejects, so `linear-system-too-large` remains possible and authoritative. The editor surfaces
   the failure as `solver-failed` and
   keeps the previous pose instead of throwing out of the event handler.
-- **Whole-layer ARAP is global by default.** Whole layer is the Photopea-style default: it avoids
-  the local region freeze and spikes, but distant marks move with the pose (measured mean 9.324
+- **Whole-layer ARAP is global by default.** "Whole layer" means the whole artwork mesh of one
+  scene layer, not the project layer list. It is the Photopea-style default: it avoids the local
+  region freeze and spikes, but distant marks within that layer move with the pose (measured mean 9.324
   units, 46.62% of a one-pin 20-unit drag, versus exactly 0 in local mode). Select
   **Local radius** to opt into the region-restricted solve; it is never substituted silently.
 - **Bézier growth.** Adaptive reconstruction increases segment count and file size (measured
@@ -354,9 +368,17 @@ These are documented in detail in the technical approach and reviews:
   continuous but not smooth (it folds at the mesh boundary). That nearest mapping is the only
   outside-mesh behaviour, and posed clicks outside the deformed mesh are rejected rather than
   extrapolated.
-- **No built-in animation.** Static poses only. Named poses exist in the rig schema but have
-  no editor UI in v1. [`apps/simple-animation`](apps/simple-animation/README.md) demonstrates
-  app-level animation, but the core engine still has no timeline or playback API.
+- **No built-in animation timeline.** Static poses only. Named poses exist in the layer schema but
+  have no editor UI. The bridge is the remote animation interface; the core engine has no timeline
+  or playback API.
+- **Remote commands are motion-only.** `translate`, `setOffset`, `reset`, and `selectLayer` are the
+  only remote operations; layer structure and UI toggles stay local.
+- **Structural layer operations clear history.** Import, rename, visibility, placement, reorder,
+  and delete are not undoable; pin/mesh/solver edits are per-layer undoable.
+- **Hidden mode hides errors.** The error banner lives in the header, so while the UI is hidden
+  errors are still recorded in state but not visible until the UI is restored.
+- **No v2 migration.** v1/v2 rigs are rejected with an actionable version error; re-save them with
+  the current editor. There is no separate rig+SVG companion workflow.
 - **Bundle size.** The editor and simple-animation bundles include core, Zod, and DOMPurify
   (through `@big-rig/view`) and trigger Vite's >500 kB chunk warning; no code-splitting
   optimization is included.
