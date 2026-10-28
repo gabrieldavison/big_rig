@@ -105,9 +105,9 @@ npm run dev:editor
 3. The artwork is sanitized, parsed, meshed, and rendered. The status bar shows a short status
    message, zoom, pin count, solver, and `Clean`/`Unsaved`; the **Details** popover holds the
    source hash, mesh counts, dilation, solver timings, and warning count.
-4. Choose **Add Pin** (or press `P`) and click the artwork; Add Pin stays active for repeated
-   placement. Switch to **Select** (`V`) and drag pins; press `Space` or use **Pan** to move the
-   view. Use **Reset Pose** to return every pin to rest.
+4. Double-click the artwork to add a pin at that point; the new pin is selected and the Pins tab
+   activates. Drag pins to pose them. Pan by holding `Space` and dragging, or with a
+   middle- or right-button drag. Use **Reset Pose** to return every pin to rest.
 5. Choose **Export SVG** for a deformed vector file, or **Save Rig** for a `big-rig` v2 JSON
    file. The caret beside Save Rig opens **save options** with `Embed source`.
 
@@ -131,22 +131,24 @@ For a minimal animation example, run `npm run dev:simple-animation` and open
 
 1. **Shell** — the header holds the document name, `Clean`/`Unsaved` state, and the file
    commands (**Import…**, **Load Rig…**, **Save Rig** with a save-options caret, **Export
-   SVG**). A 64px tool rail runs down the left (**Select**, **Add Pin**, **Pan**, **Help**),
-   the artboard is the main region with a floating canvas toolbar (**Undo**, **Redo**,
-   **Reset Pose**, **Mesh**, **Fit**, **100%**), and the docked inspector has `Pins` and
-   `Document` tabs. The inspector can be collapsed from its tab header and restored with the
-   floating **Inspector** button; its state is not persisted.
+   SVG**). The artboard is the main region with a floating canvas toolbar (**Undo**, **Redo**,
+   **Reset Pose**, **Mesh**, **Fit**, **100%**, and a `?` **Help** icon button), and the docked
+   inspector has `Pins` and `Document` tabs. The inspector can be collapsed from its tab
+   header and restored with the floating **Inspector** button; its state is not persisted.
 2. **Import** — use **Import…**, the empty state's **Open SVG…**, or drag-and-drop anywhere.
    Import runs core sanitization, path parsing, working-viewBox resolution, mesh generation,
    and a DOMPurify second boundary before mounting. Unsafe content is stripped; unsupported
    safe content is preserved and warns.
-3. **Pins** — Add pins by clicking the artwork. A pin is inserted into the rest mesh at the
-   inverse-mapped rest position, so constraints are exact and a posed click does not jump.
-   The `Pins` tab shows the pin count and edits the selected pin: inline rename (double-click,
-   `F2`, or **Rename**; `Enter`/blur commits, `Escape` reverts, empty names are rejected),
-   **Fixed (locked at rest)**, a strength slider with a synchronized numeric value (`0–1`),
-   numeric **Position X/Y** for movable pins, a rest readout, and **Delete Pin**. Select pins on
-   the canvas: click selects one, `Shift`/`Ctrl`/`Cmd`+click toggles pins, and `Shift`+drag on
+3. **Pins** — Double-click the artwork to add a pin. A pin is inserted into the rest mesh at the
+   inverse-mapped rest position, so constraints are exact and a posed double-click does not jump;
+   a placement the field cannot invert is rejected with the same “Cannot add pin: …” warning and
+   status message. The new pin is selected and the Pins tab activates; double-clicking an existing
+   pin does not add another pin (it selects that pin), and a double-click with a modifier held or
+   during a drag is ignored. The `Pins` tab shows the pin count and edits the selected pin:
+   inline rename (double-click, `F2`, or **Rename**; `Enter`/blur commits, `Escape` reverts, empty
+   names are rejected), **Fixed (locked at rest)**, a strength slider with a synchronized numeric
+   value (`0–1`), numeric **Position X/Y** for movable pins, a rest readout, and **Delete Pin**.
+   Select pins on the canvas: click selects one, `Shift`+click toggles pins, and `Shift`+drag on
    empty canvas draws a marquee that adds every pin inside it. With several selected the Pins tab
    shows `N pins selected` instead of single-pin fields.
 4. **Groups** — the `Pins` tab also has a **Groups** section below the selected-pin editor.
@@ -174,7 +176,7 @@ For a minimal animation example, run `npm run dev:simple-animation` and open
    (`arap-inverted-triangles`); a non-finite result throws a `SolveError` instead of rendering a
    NaN pose. The status bar shows the live X/Y readout
    on wide layouts. Fixed pins stay at rest and cannot be dragged. Arrow keys nudge every
-   selected movable pin by 1 unit, `Shift`+arrows by 5; `Escape` cancels a marquee or drag
+   selected movable pin by 1 unit, `Shift`+arrows by 5; `Escape` cancels a marquee or a pin drag
    (restoring the drag-start pose) or clears the selection.
 7. **Delete and recover** — `Delete`/`Backspace` or **Delete Pin** removes the pin and shows an
    undo toast with the pin name. Any other edit or a document replacement dismisses the toast
@@ -191,7 +193,8 @@ For a minimal animation example, run `npm run dev:simple-animation` and open
    popover with document, mesh, solver, selected-pin, warnings-count, and About readouts
    (`Escape`, outside click, or the trigger closes it). A warnings badge appears only when
    warnings exist; activating it opens the Document tab and focuses the warnings list.
-11. **Help** — press `?` or use the rail's **Help** button for the grouped shortcut dialog.
+11. **Help** — press `?` or use the canvas toolbar's `?` **Help** button for the grouped
+    shortcut dialog.
 
 Cage, mesh density/dilation, and solver settings live in the **Document** tab; advanced sections
 are collapsed by default. A fresh import uses the outer cage at 3.0 units, ARAP, and the
@@ -206,12 +209,10 @@ widths under 1024px are not a supported layout (see [Known limitations](#known-l
 
 | Action | Shortcut |
 | --- | --- |
-| Select tool | `V` |
-| Add Pin tool (sticky) | `P` |
-| Pan tool | `H` |
-| Temporary pan | `Space` (hold, outside text fields and buttons) |
-| Toggle pin in multi-selection | `Shift`/`Ctrl`/`Cmd` + click a pin |
-| Marquee multi-selection | `Shift` + drag on empty canvas (Select tool) |
+| Temporary pan | Hold `Space` while dragging |
+| Add pin | Double-click artwork |
+| Toggle pin in multi-selection | `Shift` + click a pin |
+| Marquee multi-selection | `Shift` + drag on empty canvas |
 | Select focused pin | `Enter` / `Space` |
 | Rename selected pin | `F2` (exactly one pin selected) |
 | Nudge selected pins | Arrow keys (`1` viewBox unit) |
@@ -222,20 +223,25 @@ widths under 1024px are not a supported layout (see [Known limitations](#known-l
 | Undo | `Cmd/Ctrl+Z` |
 | Redo | `Cmd/Ctrl+Shift+Z` |
 | Reset pose | `Cmd/Ctrl+Shift+R` |
+| Pan viewport | Middle-drag, right-drag, or two-finger scroll |
 | Fit artwork | `0` or `Cmd/Ctrl+0` |
 | Zoom in / out | `+`/`=` / `-`/`_` |
-| Cancel drag / clear selection / exit tool | `Escape` |
+| Cancel drag / clear selection | `Escape` |
 | Keyboard-shortcut help | `?` |
 
 Shortcuts are supplementary and are listed in the **Help** dialog, not permanently in the shell.
 Selection lives on the canvas: there is no pin row list, but native `Tab` navigation still
 reaches each pin, then the tab list, inspector fields, and dialogs without interception.
-`Enter`/`Space` selects the focused pin, `Shift`/`Ctrl`/`Cmd`+click toggles a pin in the
-selection, and `Shift`+drag on empty canvas with the Select tool draws a marquee.
+`Enter`/`Space` selects the focused pin (`Shift`+`Enter`/`Space` toggles), `Shift`+click toggles a
+pin in the selection, and `Shift`+drag on empty canvas draws a marquee. Double-click the artwork
+to add a pin; double-clicking an existing pin selects it without adding another. Pan by holding
+`Space` and left-dragging, with a middle-drag, with a right-drag, or with two-finger scroll; the
+artboard suppresses its context menu so a right-drag is never interrupted.
 Focus is never wrapped or trapped, and the inline rename field is never hijacked. Global
 shortcuts are suppressed while typing in an input, textarea, select, or contenteditable element,
-and while a dialog or popover is open. Two-finger scroll pans the canvas and pinch or
-Ctrl/Cmd+wheel zooms around the pointer; the canvas toolbar also provides Fit/100% controls.
+and while a dialog or popover is open. Over the artboard, holding `Space` and left-dragging,
+a middle-drag, a right-drag, or two-finger scroll pans the canvas, while pinch or Ctrl/Cmd+wheel
+zooms around the pointer. The canvas toolbar also provides Fit/100% controls.
 
 ## Repository layout
 
@@ -284,7 +290,7 @@ Package boundaries:
   source hashing, paired vs embedded source, validation/normalization, public API, and
   versioning policy.
 - [UI guidelines](docs/ui-guidelines.md) — the implemented UI contract: document-first shell,
-  tokens and controls, tools and pin states, keyboard map, Pins/Document inspector,
+  tokens and controls, pin states, keyboard map, Pins/Document inspector,
   status/Details/warnings, save/load/export/help, feedback and recovery, accessibility, and
   non-goals.
 - [View layer](packages/view/README.md) — the public render API, invariants, solve modes and

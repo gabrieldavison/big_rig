@@ -482,19 +482,22 @@ test('scroll pan, pinch zoom, and fit-to-view keep viewBox coordinates authorita
     .poll(async () => statusZoom.textContent())
     .toBe(initialZoom);
 
-  await page.getByTestId('tool-pan').click();
-  await expect(page.getByTestId('tool-pan')).toHaveAttribute('aria-pressed', 'true');
-
+  // Panning is a gesture: hold Space and drag, with no pan tool. The Fit button
+  // above left focus on a toolbar control; with the pointer over the artboard,
+  // Space must still pan rather than re-activate that button.
   const beforePan = await artwork.boundingBox();
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('BUTTON');
   const surfaceBox = await surface.boundingBox();
   expect(surfaceBox).not.toBeNull();
   if (surfaceBox !== null) {
     const startX = surfaceBox.x + surfaceBox.width / 2;
     const startY = surfaceBox.y + surfaceBox.height / 2;
     await page.mouse.move(startX, startY);
+    await page.keyboard.down('Space');
     await page.mouse.down();
     await page.mouse.move(startX + 90, startY + 45, { steps: 6 });
     await page.mouse.up();
+    await page.keyboard.up('Space');
   }
 
   const afterPan = await artwork.boundingBox();
@@ -521,6 +524,51 @@ test('scroll pan, pinch zoom, and fit-to-view keep viewBox coordinates authorita
       .toBeLessThan(1);
   }
 
+  // Right-drag pans too; the artboard context menu stays suppressed.
+  const beforeRightPan = await artwork.boundingBox();
+  expect(beforeRightPan).not.toBeNull();
+  if (surfaceBox !== null) {
+    const startX = surfaceBox.x + surfaceBox.width / 2;
+    const startY = surfaceBox.y + surfaceBox.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(startX - 70, startY - 40, { steps: 5 });
+    await page.mouse.up({ button: 'right' });
+  }
+  const afterRightPan = await artwork.boundingBox();
+  expect(afterRightPan).not.toBeNull();
+  if (beforeRightPan !== null && afterRightPan !== null) {
+    expect(Math.abs(afterRightPan.x - beforeRightPan.x)).toBeGreaterThan(20);
+    expect(Math.abs(afterRightPan.y - beforeRightPan.y)).toBeGreaterThan(10);
+  }
+
+  // The context menu is cancelled on the artboard so right-drag panning is
+  // never interrupted.
+  const contextMenuSuppressed = await surface.evaluate((element) => {
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    element.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(contextMenuSuppressed).toBe(true);
+
+  // Middle-drag pans as well.
+  const beforeMiddlePan = await artwork.boundingBox();
+  expect(beforeMiddlePan).not.toBeNull();
+  if (surfaceBox !== null) {
+    const startX = surfaceBox.x + surfaceBox.width / 2;
+    const startY = surfaceBox.y + surfaceBox.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(startX + 60, startY + 30, { steps: 5 });
+    await page.mouse.up({ button: 'middle' });
+  }
+  const afterMiddlePan = await artwork.boundingBox();
+  expect(afterMiddlePan).not.toBeNull();
+  if (beforeMiddlePan !== null && afterMiddlePan !== null) {
+    expect(Math.abs(afterMiddlePan.x - beforeMiddlePan.x)).toBeGreaterThan(15);
+    expect(Math.abs(afterMiddlePan.y - beforeMiddlePan.y)).toBeGreaterThan(8);
+  }
+
   expect(consoleCapture.errors).toEqual([]);
 });
 
@@ -535,7 +583,6 @@ test('the canvas is infinite: no page rectangle and panning has no boundary', as
   // The page rectangle used to bound the drawing; it is deliberately gone.
   await expect(page.getByTestId('artboard-page')).toHaveCount(0);
 
-  await page.getByTestId('tool-pan').click();
   const surface = page.getByTestId('artboard-surface');
   const surfaceBox = await surface.boundingBox();
   expect(surfaceBox).not.toBeNull();
@@ -545,12 +592,16 @@ test('the canvas is infinite: no page rectangle and panning has no boundary', as
   expect(before).not.toBeNull();
 
   // Pan past the fitted artwork bounds: nothing clips it to a page region.
+  // Click the artboard first so no focused control consumes Space.
+  await surface.click({ position: { x: 24, y: 24 } });
   const startX = surfaceBox.x + surfaceBox.width / 2;
   const startY = surfaceBox.y + surfaceBox.height / 2;
+  await page.keyboard.down('Space');
   await page.mouse.move(startX, startY);
   await page.mouse.down();
   await page.mouse.move(startX + 320, startY + 180, { steps: 8 });
   await page.mouse.up();
+  await page.keyboard.up('Space');
 
   const after = await page.getByTestId('artwork-root').boundingBox();
   expect(after).not.toBeNull();
@@ -696,7 +747,7 @@ test('window-wide drag and drop imports an SVG', async ({ page }) => {
   await dataTransfer.dispose();
 });
 
-test('document-first shell keeps commands and tools disabled until a document is loaded', async ({
+test('document-first shell keeps commands disabled until a document is loaded', async ({
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
@@ -710,8 +761,8 @@ test('document-first shell keeps commands and tools disabled until a document is
   await closeDetails(page);
   await expect(page.locator('.title-bar')).toHaveCount(0);
   await expect(page.locator('.toolbar')).toHaveCount(0);
-  await expect(page.getByRole('navigation', { name: 'Tools' })).toBeVisible();
   await expect(page.getByRole('main', { name: 'Artboard' })).toBeVisible();
+  await expect(page.getByTestId('help-button')).toBeEnabled();
   await expect(page.getByTestId('import-button')).toBeEnabled();
 
   // Saving needs a document; loading is available from an empty editor.
@@ -723,7 +774,6 @@ test('document-first shell keeps commands and tools disabled until a document is
   await expect(page.getByTestId('reset-pose')).toBeDisabled();
   await expect(page.getByTestId('fit-view')).toBeDisabled();
   await expect(page.getByTestId('zoom-100')).toBeDisabled();
-  await expect(page.getByTestId('tool-add-pin')).toBeEnabled();
 
   await importFile(page, INK_GESTURE);
   await expectImported(page);

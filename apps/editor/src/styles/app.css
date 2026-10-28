@@ -224,13 +224,13 @@ textarea {
   outline-offset: 2px;
 }
 
-/* Three-pane layout ------------------------------------------------------- */
+/* Two-pane layout (artboard + inspector) -------------------------------- */
 
 .workspace {
   position: relative;
   display: grid;
   flex: 1;
-  grid-template-columns: 64px minmax(0, 1fr) 296px;
+  grid-template-columns: minmax(0, 1fr) 296px;
   min-height: 0;
 }
 
@@ -305,42 +305,6 @@ textarea {
   color: var(--text-1);
   font-size: var(--font-size-secondary);
   line-height: 1.45;
-}
-
-/* Tool rail --------------------------------------------------------------- */
-
-.tool-rail {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-height: 0;
-  padding: var(--space-2) var(--space-1);
-  overflow-y: auto;
-  border-right: 1px solid var(--border-1);
-  background: var(--surface-1);
-}
-
-.tool-rail__button {
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  min-height: 48px;
-  padding: var(--space-1) 2px;
-  font-size: var(--font-size-meta);
-}
-
-.tool-rail__label {
-  line-height: 1.1;
-}
-
-.tool-rail__button[aria-pressed="true"] {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-  font-weight: 600;
-}
-
-.tool-rail__help {
-  margin-top: auto;
 }
 
 /* Inspector --------------------------------------------------------------- */
@@ -793,10 +757,6 @@ input[type="checkbox"] {
 
 .artboard-surface--dragging {
   cursor: grabbing;
-}
-
-.artboard-surface--add-pin {
-  cursor: crosshair;
 }
 
 .artboard-canvas {
@@ -1527,10 +1487,10 @@ input[type="checkbox"] {
 
 /* Responsive shell (plan §3.8) ------------------------------------------- */
 
-/* A collapsed inspector loses its grid column; using one column gutter keeps
-   the rail fixed and gives every remaining pixel to the artboard. */
+/* A collapsed inspector loses its grid column, so the artboard takes every
+   remaining pixel; the inspector stays mounted off-layout below. */
 .workspace.workspace--inspector-collapsed {
-  grid-template-columns: 64px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* Keep the inspector mounted, scroll position intact, and out of the a11y tree
@@ -1547,7 +1507,7 @@ input[type="checkbox"] {
 
 @media (max-width: 1180px) {
   .workspace {
-    grid-template-columns: 64px minmax(0, 1fr) 264px;
+    grid-template-columns: minmax(0, 1fr) 264px;
   }
 
   .app-header {
@@ -1601,7 +1561,7 @@ input[type="checkbox"] {
   }
 
   .workspace {
-    grid-template-columns: 64px minmax(0, 1fr) 264px;
+    grid-template-columns: minmax(0, 1fr) 264px;
   }
 
   .panel--inspector {

@@ -1,5 +1,8 @@
+import type { RefObject } from 'react';
+
 import {
   FitIcon,
+  HelpIcon,
   MeshIcon,
   RedoIcon,
   ResetIcon,
@@ -13,12 +16,15 @@ interface CanvasToolbarProps {
   canResetPose: boolean;
   canView: boolean;
   meshVisible: boolean;
+  helpOpen: boolean;
+  helpButtonRef: RefObject<HTMLButtonElement | null>;
   onUndo: () => void;
   onRedo: () => void;
   onResetPose: () => void;
   onMeshVisibleChange: (visible: boolean) => void;
   onFitView: () => void;
   onZoom100: () => void;
+  onHelpClick: () => void;
 }
 
 export function CanvasToolbar({
@@ -27,12 +33,15 @@ export function CanvasToolbar({
   canResetPose,
   canView,
   meshVisible,
+  helpOpen,
+  helpButtonRef,
   onUndo,
   onRedo,
   onResetPose,
   onMeshVisibleChange,
   onFitView,
   onZoom100,
+  onHelpClick,
 }: CanvasToolbarProps) {
   return (
     <div className="canvas-toolbar" role="toolbar" aria-label="Canvas toolbar">
@@ -107,6 +116,22 @@ export function CanvasToolbar({
       >
         <Zoom100Icon />
         100%
+      </button>
+
+      <span className="canvas-toolbar__separator" aria-hidden="true" />
+
+      <button
+        ref={helpButtonRef}
+        type="button"
+        className="ui-button ui-button--small"
+        onClick={onHelpClick}
+        aria-label="Keyboard shortcuts (?)"
+        aria-haspopup="dialog"
+        aria-expanded={helpOpen}
+        data-testid="help-button"
+        title="Keyboard shortcuts (?)"
+      >
+        <HelpIcon />
       </button>
     </div>
   );

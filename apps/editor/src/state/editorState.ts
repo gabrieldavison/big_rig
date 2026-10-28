@@ -39,9 +39,6 @@ import { viewportEquals, type ViewportState } from './viewport';
 export { mergeEditorWarnings, toEditorWarnings } from './editorWarnings';
 export type { EditorWarning, WarningSource } from './editorWarnings';
 
-/** Tools exposed in the shell. */
-export type EditorTool = 'select' | 'add-pin' | 'pan';
-
 export type ImportPhase = 'empty' | 'loading' | 'ready' | 'error';
 
 export interface ImportTimings {
@@ -114,7 +111,6 @@ export interface ImportedArtwork {
 }
 
 export interface EditorState {
-  tool: EditorTool;
   meshVisible: boolean;
   phase: ImportPhase;
   statusMessage: string;
@@ -157,7 +153,6 @@ export interface PendingRigLoad {
 export interface EditorStore {
   getState(): EditorState;
   subscribe(listener: () => void): () => void;
-  setTool(tool: EditorTool): void;
   setMeshVisible(visible: boolean): void;
   toggleMesh(): void;
   beginImport(fileName: string): void;
@@ -284,7 +279,6 @@ const DEFAULT_VIEWPORT: ViewportState = {
 };
 
 export const initialEditorState: EditorState = {
-  tool: 'select',
   meshVisible: true,
   phase: 'empty',
   statusMessage: 'Ready. Import an SVG to begin.',
@@ -887,10 +881,6 @@ export function createEditorStore(
       return () => {
         listeners.delete(listener);
       };
-    },
-    setTool(tool) {
-      if (state.tool === tool) return;
-      setState({ ...state, tool });
     },
     setMeshVisible(visible) {
       if (state.meshVisible === visible) return;

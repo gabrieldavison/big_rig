@@ -16,7 +16,7 @@ import {
 
 /**
  * Pick a screen point on the currently posed artwork, away from pin 1, using
- * the deformed preview paths so an Add Pin click inverse-maps into the mesh.
+ * the deformed preview paths so a double-click add inverse-maps into the mesh.
  */
 async function posedArtworkPoint(page: Page): Promise<{ x: number; y: number } | null> {
   return page.evaluate(() => {

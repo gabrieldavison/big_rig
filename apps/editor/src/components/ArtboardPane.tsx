@@ -14,6 +14,9 @@ interface ArtboardPaneProps extends ArtboardProps {
   onMeshVisibleChange: (visible: boolean) => void;
   onFitView: () => void;
   onZoom100: () => void;
+  helpOpen: boolean;
+  helpButtonRef: RefObject<HTMLButtonElement | null>;
+  onHelpClick: () => void;
   inspectorCollapsed: boolean;
   inspectorOpenButtonRef: RefObject<HTMLButtonElement | null>;
   onOpenInspector: () => void;
@@ -31,6 +34,9 @@ export function ArtboardPane({
   onMeshVisibleChange,
   onFitView,
   onZoom100,
+  helpOpen,
+  helpButtonRef,
+  onHelpClick,
   inspectorCollapsed,
   inspectorOpenButtonRef,
   onOpenInspector,
@@ -50,6 +56,9 @@ export function ArtboardPane({
         onMeshVisibleChange={onMeshVisibleChange}
         onFitView={onFitView}
         onZoom100={onZoom100}
+        helpOpen={helpOpen}
+        helpButtonRef={helpButtonRef}
+        onHelpClick={onHelpClick}
       />
       <Artboard artwork={artwork} meshVisible={meshVisible} {...artboardProps} />
       {inspectorCollapsed && (

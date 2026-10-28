@@ -24,20 +24,11 @@ function modifierLabel(): string {
 function shortcutGroups(modifier: string): readonly ShortcutGroup[] {
   return [
     {
-      id: 'tools',
-      title: 'Tools',
-      items: [
-        { action: 'Select', keys: ['V'] },
-        { action: 'Add Pin', keys: ['P'] },
-        { action: 'Pan', keys: ['H'] },
-        { action: 'Temporary pan', keys: ['Space'] },
-      ],
-    },
-    {
       id: 'pins',
       title: 'Pins',
       items: [
-        { action: 'Add or remove pin from selection', keys: ['Shift', 'Ctrl', '⌘', 'click'] },
+        { action: 'Add pin', keys: ['Double-click artwork'] },
+        { action: 'Add or remove pin from selection', keys: ['Shift+click'] },
         { action: 'Select multiple pins (marquee)', keys: ['Shift', 'drag'] },
         { action: 'Select focused pin', keys: ['Enter', 'Space'] },
         { action: 'Rename pin', keys: ['F2'] },
@@ -45,7 +36,7 @@ function shortcutGroups(modifier: string): readonly ShortcutGroup[] {
         { action: 'Nudge 5 units', keys: ['Shift+Arrow keys'] },
         { action: 'Lock or unlock pin', keys: ['L'] },
         { action: 'Delete pin', keys: ['Delete', 'Backspace'] },
-        { action: 'Cancel, deselect, or exit tool', keys: ['Escape'] },
+        { action: 'Cancel or deselect', keys: ['Escape'] },
       ],
     },
     {
@@ -53,7 +44,8 @@ function shortcutGroups(modifier: string): readonly ShortcutGroup[] {
       title: 'View',
       items: [
         { action: 'Toggle mesh overlay', keys: ['M'] },
-        { action: 'Pan canvas', keys: ['Two-finger scroll'] },
+        { action: 'Temporary pan', keys: ['Space'] },
+        { action: 'Pan canvas', keys: ['Two-finger scroll', 'middle-drag', 'right-drag'] },
         { action: 'Zoom', keys: ['Pinch', `${modifier}+wheel`] },
         { action: 'Fit view', keys: ['0', `${modifier}+0`] },
         { action: 'Zoom in', keys: ['+', '='] },
@@ -79,7 +71,7 @@ interface ShortcutHelpDialogProps {
 /**
  * Grouped keyboard-shortcut reference. Reuses the modal Dialog for focus trap,
  * Escape, background inertness, and focus restoration; App restores focus to
- * the rail's Help button even when the dialog was opened with `?`.
+ * the canvas toolbar's Help button even when the dialog was opened with `?`.
  */
 export function ShortcutHelpDialog({ onClose }: ShortcutHelpDialogProps) {
   const groups = shortcutGroups(modifierLabel());
@@ -101,7 +93,10 @@ export function ShortcutHelpDialog({ onClose }: ShortcutHelpDialogProps) {
         </button>
       }
     >
-      <p>Shortcuts are supplementary; every action also has a visible control.</p>
+      <p>
+        Shortcuts and canvas gestures are supplementary; every shell command still has a
+        visible control.
+      </p>
       <div className="shortcut-help">
         {groups.map((group) => (
           <section

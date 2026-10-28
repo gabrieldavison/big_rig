@@ -415,10 +415,9 @@ test('status counts update and the dirty flag only clears on a new import', asyn
   await expect(page.getByTestId('status-pins')).toHaveText('1');
 
   // A rejected add shows a stable warning code and updates the warning count.
-  await page.getByTestId('tool-add-pin').click();
   const surface = await page.getByTestId('artboard-surface').boundingBox();
   expect(surface).not.toBeNull();
-  if (surface !== null) await page.mouse.click(surface.x + 6, surface.y + 6);
+  if (surface !== null) await page.mouse.dblclick(surface.x + 6, surface.y + 6);
   await showInspectorTab(page, 'document');
   await expect(page.getByTestId('warning-list')).toContainText('pin-outside-mesh');
   await expect(page.getByTestId('status-warnings')).toHaveText(/^Warnings: [1-9]\d*$/);

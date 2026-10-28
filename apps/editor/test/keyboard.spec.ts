@@ -16,11 +16,7 @@ import {
   waitForRest,
 } from './editorHelpers';
 
-const SELECT_MESSAGE = 'Select: click a pin to select or drag a movable pin.';
-const ADD_PIN_MESSAGE = 'Add Pin: click the artwork.';
-const PAN_MESSAGE = 'Pan: drag the artboard.';
-
-/** Add two pins at well-separated mesh centroids without re-clicking Add Pin. */
+/** Add two pins at well-separated mesh centroids by double-clicking. */
 async function addTwoPins(page: Page): Promise<void> {
   const centers = await meshCenters(page, 20);
   let first = centers[0];
@@ -44,60 +40,33 @@ async function addTwoPins(page: Page): Promise<void> {
   expect(second).toBeDefined();
   if (first === undefined || second === undefined) return;
 
-  await page.getByTestId('tool-add-pin').click();
-  await page.mouse.click(first.x, first.y);
+  await page.mouse.dblclick(first.x, first.y);
   await expect(page.getByTestId('status-pins')).toHaveText('1');
-  await page.mouse.click(second.x, second.y);
+  await page.mouse.dblclick(second.x, second.y);
   await expect(page.getByTestId('status-pins')).toHaveText('2');
   await expect(page.getByTestId('pin-pin-2')).toBeVisible();
 }
 
-test('rail clicks and V/P/H activate each tool with a status message', async ({ page }) => {
-  const consoleCapture = captureConsoleErrors(page);
-  await importFixture(page);
-
-  await page.getByTestId('tool-select').click();
-  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('status-message')).toHaveText(SELECT_MESSAGE);
-
-  await page.getByTestId('tool-add-pin').click();
-  await expect(page.getByTestId('tool-add-pin')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'false');
-  await expect(page.getByTestId('status-message')).toHaveText(ADD_PIN_MESSAGE);
-
-  await page.getByTestId('tool-pan').click();
-  await expect(page.getByTestId('tool-pan')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('tool-add-pin')).toHaveAttribute('aria-pressed', 'false');
-  await expect(page.getByTestId('status-message')).toHaveText(PAN_MESSAGE);
-
-  await page.keyboard.press('v');
-  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('status-message')).toHaveText(SELECT_MESSAGE);
-
-  await page.keyboard.press('p');
-  await expect(page.getByTestId('tool-add-pin')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('status-message')).toHaveText(ADD_PIN_MESSAGE);
-
-  await page.keyboard.press('h');
-  await expect(page.getByTestId('tool-pan')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('status-message')).toHaveText(PAN_MESSAGE);
-  expect(consoleCapture.errors).toEqual([]);
-});
-
-test('Add Pin stays active after two placements and selects the newest pin', async ({
-  page,
-}) => {
+test('double-click adds pins and selects the newest', async ({ page }) => {
   const consoleCapture = captureConsoleErrors(page);
   await importFixture(page);
   await addTwoPins(page);
 
-  await expect(page.getByTestId('tool-add-pin')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('status-pins')).toHaveText('2');
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'false');
   await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'true');
+
+  // Double-clicking an existing pin selects it; it never adds another pin.
+  const box = await page.getByTestId('pin-pin-2').boundingBox();
+  expect(box).not.toBeNull();
+  if (box !== null) {
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+  }
+  await expect(page.getByTestId('status-pins')).toHaveText('2');
   expect(consoleCapture.errors).toEqual([]);
 });
 
-test('Escape cancels a drag, clears selection, exits a tool, then no-ops in Select', async ({
+test('Escape cancels a drag, clears the selection, then no-ops with nothing selected', async ({
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
@@ -108,7 +77,6 @@ test('Escape cancels a drag, clears selection, exits a tool, then no-ops in Sele
   expect(center).toBeDefined();
   if (center === undefined) return;
   await addPinAt(page, center);
-  await page.getByTestId('tool-select').click();
 
   // 1. An active drag consumes Escape and keeps the current selection.
   const box = await page.getByTestId('pin-pin-1').boundingBox();
@@ -123,29 +91,17 @@ test('Escape cancels a drag, clears selection, exits a tool, then no-ops in Sele
   await page.mouse.up();
   await waitForRest(page, original);
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
-  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'true');
 
   // 2. With no drag, Escape clears the selected pin.
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'false');
 
-  // 3. With nothing selected, Escape leaves Add Pin/Pan for Select.
-  await page.keyboard.press('p');
-  await expect(page.getByTestId('tool-add-pin')).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('status-message')).toHaveText(SELECT_MESSAGE);
-
-  await page.keyboard.press('h');
-  await expect(page.getByTestId('tool-pan')).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'true');
-
-  // 4. Select with no selection is a no-op, including the status message.
+  // 3. With nothing selected Escape is a no-op: no tool to exit, and the
+  // status message is unchanged.
   const status = await page.getByTestId('status-message').textContent();
   await page.keyboard.press('Escape');
-  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('status-message')).toHaveText(status ?? '');
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'false');
   expect(consoleCapture.errors).toEqual([]);
 });
 
@@ -287,14 +243,19 @@ test('F2 switches to Pins and focuses/re-focuses the inline rename field', async
   expect(consoleCapture.errors).toEqual([]);
 });
 
-test('? opens grouped shortcut help, blocks global keys, and Escape restores Help focus', async ({
+test('the toolbar Help button and ? open grouped shortcut help, and Escape restores Help focus', async ({
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
   await importFixture(page);
   const status = await page.getByTestId('status-message').textContent();
 
-  await page.keyboard.press('Shift+/');
+  // Help is an icon button in the canvas toolbar; it reports its dialog state.
+  const helpButton = page
+    .getByRole('toolbar', { name: 'Canvas toolbar' })
+    .getByTestId('help-button');
+  await expect(helpButton).toBeVisible();
+  await helpButton.click();
   const dialog = page.getByTestId('shortcut-help-dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog).toHaveAttribute('role', 'dialog');
@@ -303,16 +264,22 @@ test('? opens grouped shortcut help, blocks global keys, and Escape restores Hel
     'Keyboard shortcuts',
   );
 
-  await expect(page.getByTestId('shortcut-help-tools')).toContainText('Tools');
-  await expect(page.getByTestId('shortcut-help-tools')).toContainText('Select');
-  await expect(page.getByTestId('shortcut-help-tools')).toContainText('Space');
+  // No tools remain, so there is no Tools group.
+  await expect(page.getByTestId('shortcut-help-tools')).toHaveCount(0);
   await expect(page.getByTestId('shortcut-help-pins')).toContainText('Pins');
+  await expect(page.getByTestId('shortcut-help-pins')).toContainText('Double-click artwork');
+  await expect(page.getByTestId('shortcut-help-pins')).toContainText('Shift+click');
   await expect(page.getByTestId('shortcut-help-pins')).toContainText(
     'Select multiple pins',
   );
   await expect(page.getByTestId('shortcut-help-pins')).toContainText('Shift');
   await expect(page.getByTestId('shortcut-help-pins')).toContainText('drag');
   await expect(page.getByTestId('shortcut-help-view')).toContainText('View');
+  await expect(page.getByTestId('shortcut-help-view')).toContainText('Temporary pan');
+  await expect(page.getByTestId('shortcut-help-view')).toContainText('Space');
+  await expect(page.getByTestId('shortcut-help-view')).toContainText('Pan canvas');
+  await expect(page.getByTestId('shortcut-help-view')).toContainText('middle-drag');
+  await expect(page.getByTestId('shortcut-help-view')).toContainText('right-drag');
   await expect(page.getByTestId('shortcut-help-history')).toContainText('History');
 
   const isMac = await page.evaluate(
@@ -332,13 +299,18 @@ test('? opens grouped shortcut help, blocks global keys, and Escape restores Hel
   await expect(page.getByTestId('mesh-overlay')).toBeVisible();
   await page.keyboard.press('m');
   await expect(page.getByTestId('mesh-overlay')).toBeVisible();
-  await page.keyboard.press('p');
-  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('status-message')).toHaveText(status ?? '');
 
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByTestId('help-button')).toBeFocused();
-  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'true');
+  await expect(helpButton).toBeFocused();
+
+  // The `?` shortcut opens the same dialog from anywhere in the shell.
+  await page.keyboard.press('Shift+/');
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(helpButton).toBeFocused();
+  await expect(helpButton).toHaveAttribute('aria-expanded', 'false');
   expect(consoleCapture.errors).toEqual([]);
 });

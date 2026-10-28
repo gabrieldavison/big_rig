@@ -21,7 +21,6 @@ export interface PinsPanelProps {
   onBeginPinRename: (id: string) => void;
   onEndPinRename: () => void;
   onImportClick: () => void;
-  onActivateAddPin: () => void;
   onSetPinFixed: (id: string, fixed: boolean) => void;
   onSetPinStrength: (id: string, strength: number) => void;
   onBeginStrengthEdit: (id: string) => void;
@@ -59,7 +58,6 @@ export function PinsPanel({
   onBeginPinRename,
   onEndPinRename,
   onImportClick,
-  onActivateAddPin,
   onSetPinFixed,
   onSetPinStrength,
   onBeginStrengthEdit,
@@ -103,14 +101,6 @@ export function PinsPanel({
         ) : pins.length === 0 ? (
           <div className="panel__empty" data-testid="inspector-pins-empty">
             <p className="panel__hint">No pins yet</p>
-            <button
-              type="button"
-              className="ui-button ui-button--small"
-              onClick={onActivateAddPin}
-              data-testid="pins-empty-add"
-            >
-              Add Pin
-            </button>
           </div>
         ) : null}
       </section>

@@ -36,12 +36,12 @@ test('1440×900 keeps the desktop shell visible with the artboard widest', async
   await importFixture(page);
 
   await expect(page.locator('header')).toBeVisible();
-  await expect(page.getByRole('navigation', { name: 'Tools' })).toBeVisible();
+  // The left tool rail is gone; the shell is artboard + inspector only.
+  await expect(page.locator('nav')).toHaveCount(0);
   await expect(page.getByRole('main', { name: 'Artboard' })).toBeVisible();
   await expect(page.getByRole('complementary', { name: 'Inspector' })).toBeVisible();
   await expect(page.locator('footer[aria-label="Status"]')).toBeVisible();
 
-  const rail = await box(page, 'tool-select');
   const artboard = await page.getByRole('main', { name: 'Artboard' }).boundingBox();
   const inspector = await page
     .getByRole('complementary', { name: 'Inspector' })
@@ -50,13 +50,17 @@ test('1440×900 keeps the desktop shell visible with the artboard widest', async
   expect(inspector).not.toBeNull();
   if (artboard === null || inspector === null) return;
 
-  expect(artboard.width).toBeGreaterThan(rail.width);
   expect(artboard.width).toBeGreaterThan(inspector.width);
+
+  // Help is an icon button at the end of the canvas toolbar.
+  await expect(
+    page.getByRole('toolbar', { name: 'Canvas toolbar' }).getByTestId('help-button'),
+  ).toBeVisible();
   await expectNoDocumentHorizontalOverflow(page);
   expect(consoleCapture.errors).toEqual([]);
 });
 
-test('1180×800 docks a 264px inspector and keeps the rail and one-line status', async ({
+test('1180×800 docks a 264px inspector and keeps a one-line status', async ({
   page,
 }) => {
   const consoleCapture = captureConsoleErrors(page);
@@ -69,10 +73,12 @@ test('1180×800 docks a 264px inspector and keeps the rail and one-line status',
   expect(inspector).not.toBeNull();
   expect(Math.round(inspector?.width ?? 0)).toBe(264);
 
-  const rail = await page.getByRole('navigation', { name: 'Tools' }).boundingBox();
-  expect(rail).not.toBeNull();
-  expect(Math.round(rail?.width ?? 0)).toBeGreaterThanOrEqual(60);
-  expect(Math.round(rail?.width ?? 0)).toBeLessThanOrEqual(64);
+  const artboard = await page.getByRole('main', { name: 'Artboard' }).boundingBox();
+  expect(artboard).not.toBeNull();
+  expect(artboard?.width ?? 0).toBeGreaterThan(264);
+  await expect(
+    page.getByRole('toolbar', { name: 'Canvas toolbar' }).getByTestId('help-button'),
+  ).toBeVisible();
 
   // Status essentials stay on one compact row (the contract permits two).
   const status = await page.locator('footer[aria-label="Status"]').boundingBox();

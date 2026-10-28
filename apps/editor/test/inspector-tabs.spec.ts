@@ -101,13 +101,9 @@ test('adding a pin activates Pins while canvas selection leaves the tab unchange
 
   await expect(page.getByTestId('pins-tab')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('inspector-pins-empty')).toContainText('No pins yet');
-
-  // The empty-state Add Pin action activates the tool without adding a pin.
-  await page.getByTestId('pins-empty-add').click();
-  await expect(page.getByTestId('tool-add-pin')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('status-pins')).toHaveText('0');
 
-  // A successful add from the Document tab switches back to Pins.
+  // A double-click add from the Document tab switches back to Pins.
   await showInspectorTab(page, 'document');
   const [center] = await meshCenters(page, 1);
   expect(center).toBeDefined();

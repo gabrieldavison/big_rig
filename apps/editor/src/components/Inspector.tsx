@@ -37,7 +37,6 @@ interface InspectorProps {
   onBeginPinRename: (id: string) => void;
   onEndPinRename: () => void;
   onImportClick: () => void;
-  onActivateAddPin: () => void;
   onDismissWarning: (id: string) => void;
   onWarningsFocusExit: () => void;
   onRenamePin: (id: string, name: string) => NameMutationResult;
@@ -84,7 +83,6 @@ export function Inspector({
   onBeginPinRename,
   onEndPinRename,
   onImportClick,
-  onActivateAddPin,
   onDismissWarning,
   onWarningsFocusExit,
   onRenamePin,
@@ -166,7 +164,6 @@ export function Inspector({
         onBeginPinRename={onBeginPinRename}
         onEndPinRename={onEndPinRename}
         onImportClick={onImportClick}
-        onActivateAddPin={onActivateAddPin}
         onSetPinFixed={onSetPinFixed}
         onSetPinStrength={onSetPinStrength}
         onBeginStrengthEdit={onBeginStrengthEdit}

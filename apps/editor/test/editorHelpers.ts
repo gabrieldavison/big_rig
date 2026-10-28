@@ -168,14 +168,13 @@ export interface AddPinOptions {
   expectPin?: string;
 }
 
-/** Click Add Pin and click the given screen point to insert a pin. */
+/** Double-click the given screen point on the artboard to insert a pin. */
 export async function addPinAt(
   page: Page,
   point: { x: number; y: number },
   options: AddPinOptions = {},
 ): Promise<void> {
-  await page.getByTestId('tool-add-pin').click();
-  await page.mouse.click(point.x, point.y);
+  await page.mouse.dblclick(point.x, point.y);
   if (options.expectPin !== undefined) {
     await expect(page.getByTestId(options.expectPin)).toBeVisible();
   }

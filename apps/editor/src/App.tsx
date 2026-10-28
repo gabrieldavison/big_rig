@@ -10,12 +10,10 @@ import { Inspector, type InspectorTabId } from './components/Inspector';
 import { ShortcutHelpDialog } from './components/ShortcutHelpDialog';
 import { StatusBar } from './components/StatusBar';
 import { Toast } from './components/Toast';
-import { ToolRail } from './components/ToolRail';
 import { describeImportError, importSvgFile } from './import/importSvg';
 import { readRigSelection, type RigLoadInput } from './import/rigIO';
 import {
   createEditorStore,
-  type EditorTool,
   type ImportedArtwork,
 } from './state/editorState';
 import { useEditorStore } from './state/useEditorStore';
@@ -32,12 +30,6 @@ function nextPaint(): Promise<void> {
 function hasFiles(event: DragEvent): boolean {
   return event.dataTransfer?.types.includes('Files') ?? false;
 }
-
-const TOOL_MESSAGES: Record<EditorTool, string> = {
-  select: 'Select: click a pin to select or drag a movable pin.',
-  'add-pin': 'Add Pin: click the artwork.',
-  pan: 'Pan: drag the artboard.',
-};
 
 function isEditingField(target: EventTarget | null): boolean {
   return (
@@ -262,15 +254,6 @@ export function App() {
     detailsButtonRef.current?.focus();
   }, []);
 
-  /** Single tool-activation path shared by the rail, V/P/H, and tool exits. */
-  const activateTool = useCallback(
-    (tool: EditorTool) => {
-      store.setTool(tool);
-      store.notify(TOOL_MESSAGES[tool]);
-    },
-    [store],
-  );
-
   /**
    * One deletion wrapper for the inspector button and Delete/Backspace. The
    * store returns the final revision after any deletion-owned preview flush;
@@ -343,8 +326,9 @@ export function App() {
     if (state.phase !== 'ready' || state.busy !== null) setDragReadout(null);
   }, [state.busy, state.phase]);
 
-  // Escape/Close must land on the rail's Help button even when `?` opened the
-  // dialog from an unrelated focused control. Run after the Dialog cleanup.
+  // Escape/Close must land on the canvas toolbar's Help button even when `?`
+  // opened the dialog from an unrelated focused control. Run after the Dialog
+  // cleanup.
   const helpWasOpen = useRef(false);
   useEffect(() => {
     if (helpOpen) {
@@ -565,9 +549,7 @@ export function App() {
         const current = store.getState();
         if (current.rig !== null && current.rig.selectedPinIds.length > 0) {
           store.selectPin(null);
-          return;
         }
-        if (current.tool !== 'select') activateTool('select');
         return;
       }
       if (key.startsWith('arrow')) {
@@ -584,12 +566,6 @@ export function App() {
       if (event.key === '?' || (event.shiftKey && event.key === '/')) {
         event.preventDefault();
         setHelpOpen(true);
-      } else if (key === 'v') {
-        activateTool('select');
-      } else if (key === 'p') {
-        activateTool('add-pin');
-      } else if (key === 'h') {
-        activateTool('pan');
       } else if (key === 'l') {
         store.toggleSelectedPinFixed();
       } else if (key === 'm') {
@@ -605,7 +581,7 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activateTool, beginPinRename, handleDelete, store]);
+  }, [beginPinRename, handleDelete, store]);
 
   return (
     <div
@@ -638,18 +614,10 @@ export function App() {
             inspectorCollapsed ? ' workspace--inspector-collapsed' : ''
           }`}
         >
-          <ToolRail
-            tool={state.tool}
-            onToolChange={activateTool}
-            helpOpen={helpOpen}
-            onHelpClick={() => setHelpOpen(true)}
-            helpButtonRef={helpButtonRef}
-          />
           <ArtboardPane
             artwork={state.artwork}
             phase={state.phase}
             errorMessage={state.errorMessage}
-            tool={state.tool}
             meshVisible={state.meshVisible}
             viewport={state.viewport}
             rig={state.rig}
@@ -662,6 +630,9 @@ export function App() {
             onMeshVisibleChange={(visible) => store.setMeshVisible(visible)}
             onFitView={onFitView}
             onZoom100={onZoom100}
+            helpOpen={helpOpen}
+            helpButtonRef={helpButtonRef}
+            onHelpClick={() => setHelpOpen(true)}
             onViewportChange={onViewportChange}
             onMountError={onMountError}
             onOpenSvg={() => fileInputRef.current?.click()}
@@ -702,7 +673,6 @@ export function App() {
             onBeginPinRename={beginPinRename}
             onEndPinRename={endPinRename}
             onImportClick={() => fileInputRef.current?.click()}
-            onActivateAddPin={() => activateTool('add-pin')}
             onDismissWarning={(id) => store.dismissWarning(id)}
             onWarningsFocusExit={focusDetailsButton}
             onRenamePin={(id, name) => store.renamePin(id, name)}

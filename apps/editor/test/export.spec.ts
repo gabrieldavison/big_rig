@@ -16,8 +16,7 @@ async function addPinAndMove(page: Page, dx: number, dy: number): Promise<string
   expect(center).toBeDefined();
   if (center === undefined) return original;
 
-  await page.getByTestId('tool-add-pin').click();
-  await page.mouse.click(center.x, center.y);
+  await page.mouse.dblclick(center.x, center.y);
   await expect(page.getByTestId('pin-pin-1')).toBeVisible();
 
   const pin = page.getByTestId('pin-pin-1');

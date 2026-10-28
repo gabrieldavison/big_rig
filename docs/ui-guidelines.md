@@ -16,8 +16,8 @@ carry the influence: a system font at 13px, neutral surfaces, 1px rules, small r
 restrained accent, and no ornament that competes with the artwork.
 
 There is no fake window chrome: no title-bar close square, menu bar, window widgets, simulated
-inset shading, gradients, or textures. Panels, the header, the tool rail, the status bar, and
-the canvas are flat; only detached overlays (popovers, dialogs, the delete toast, the
+inset shading, gradients, or textures. Panels, the header, the status bar, and the canvas are
+flat; only detached overlays (popovers, dialogs, the delete toast, the
 collapsed-inspector restore button) carry a shadow. The artwork is the document and stays
 visually dominant at every supported width.
 
@@ -26,14 +26,14 @@ visually dominant at every supported width.
 ```
 ┌───────────────────────────────────────────────────────────────┐
 │ big_rig · ink-gesture.svg · Clean      Import Load Save Export│ 44px header
-├──────┬───────────────────────────────────┬────────────────────┤
-│      │ Undo Redo Reset │ Mesh Fit 100%     │ Pins | Document  ⌄ │
-│ Tool │                                   │                    │
-│ rail │            artboard               │     inspector      │
-│ 64px │                                   │  296px / 264px     │
-├──────┴───────────────────────────────────┴────────────────────┤
+├───────────────────────────────────┬───────────────────────────┤
+│ Undo Redo Reset | Mesh Fit 100% ? │ Pins | Document           │
+│                                   │                           │
+│            artboard               │         inspector         │
+│                                   │       296px / 264px       │
+├───────────────────────────────────┴───────────────────────────┤
 │ status message · Warnings 2 · Zoom · Pins · Solver · Clean    │ 30px status
-│                                             Details            │
+│                                             Details           │
 └───────────────────────────────────────────────────────────────┘
 ```
 
@@ -42,15 +42,14 @@ visually dominant at every supported width.
   `Import…` (the primary filled action), `Load Rig…`, `Save Rig` with a save-options caret, and
   `Export SVG`. A non-blocking error banner sits directly below the header with a `Dismiss`
   action.
-- **Tool rail — 64px.** `Select`, `Add Pin`, and `Pan` as icon + label buttons, with `Help` at
-  the bottom. The active tool is a pressed (`aria-pressed`) button with an inset accent rule; it
-  is also signalled by the cursor and by a status message on activation. There is no persistent
-  canvas mode chip.
 - **Artboard — the flexible main region.** A floating canvas toolbar sits at the artboard's
   top-right: `Undo`, `Redo`, `Reset Pose`, a separator, then `Mesh` (overlay toggle, pressed
-  state), `Fit`, and `100%`. The toolbar floats inside the artboard's top-right corner, above
-  the artwork layer. The canvas is visually infinite: there is no page rectangle, border, or
-  background fill, and pan/zoom are unbounded.
+  state), `Fit`, `100%`, a separator, and an icon-only `?` **Help** button that opens the
+  shortcut dialog. The toolbar floats inside the artboard's top-right corner, above the
+  artwork layer. There is no tool rail and no canvas mode: pin placement is a double-click
+  gesture and panning is a drag gesture, so the artboard keeps the full column. The canvas is
+  visually infinite: there is no page rectangle, border, or background fill, and pan/zoom are
+  unbounded.
 - **Inspector — docked right.** 296px at wide sizes, 264px at 1180px and below. It has a fixed
   heading and tab header; each tab panel scrolls independently. The heading is an uppercase
   “Inspector” label, a busy notice when working, a tab list (`Pins` / `Document`), and a
@@ -61,7 +60,7 @@ visually dominant at every supported width.
 
 | Width | Behaviour |
 | --- | --- |
-| 1281px and wider | 64px rail / flexible artboard / 296px inspector; header on one 44px row. |
+| 1281px and wider | Flexible artboard / 296px inspector; header on one 44px row. |
 | ≤ 1180px | Inspector becomes 264px; header and status gaps tighten; canvas toolbar inset shrinks. |
 | ≤ 1024px | Header wraps into two rows (identity, then all five file controls, each ≥24px high); inspector stays docked at 264px and scrolls internally; the `Solver` status item and the live drag readout are hidden by CSS (the solver value stays in the DOM and in Details; X/Y remain editable in the pin editor); the status bar stays a single 30px row. |
 | < 1024px | **Unsupported.** The 1024px rules continue to apply, but no smaller layout is claimed or tested. There is no mobile drawer, touch-first layout, or theme switch. |
@@ -85,7 +84,7 @@ Final tokens live in `apps/editor/src/styles/tokens.css`.
 | `--font-ui` | `-apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif` |
 | `--font-size-body` | 13px (body, headings, selected-pin name) |
 | `--font-size-secondary` | 12px (controls, list rows, status bar) |
-| `--font-size-meta` | 11px (non-essential labels: dirty state, units, pin state, rail labels) |
+| `--font-size-meta` | 11px (non-essential labels: dirty state, units, pin state) |
 | `--text-1` / `--text-2` / `--text-3` | `#1c1c1b` / `#5f5f5b` / `#6c6c67` |
 | `--surface-0` / `--surface-1` / `--surface-2` / `--surface-3` | `#f1f1ef` app and infinite canvas / `#fafaf9` panels and header / `#ffffff` inputs and pin strokes / `#ececea` hover and pressed |
 | `--border-1` / `--border-2` / `--border-strong` | `#d4d4d0` separators / `#a8a8a2` overlay outlines and separators / `#6f6f6a` hover outline and strong separators |
@@ -119,46 +118,50 @@ the programmatically focusable warnings list shows a visible 2px accent ring.
 
 **States are never colour-only.** Fixed vs movable pins differ in shape and carry text
 (`Movable · 100%` / `Fixed · 100%`). Selection adds a dashed ring, a thicker pin stroke, an
-accent-soft row with a 2px inset accent rule, and `aria-pressed`. The active tool adds an inset
-accent rule. The active tab adds an accent underline plus weight. Dirty state is always the words
+accent-soft row with a 2px inset accent rule, and `aria-pressed`. The active tab adds an accent
+underline plus weight. Dirty state is always the words
 `Clean`/`Unsaved`. Warnings pair an icon, a count, and text.
 
 **Overlays and motion.** `--shadow-modal` is the single shared overlay shadow, used by popovers
 and modal dialogs. The delete toast and the floating `Inspector` restore button use a lighter
-elevation shadow; panels, header, rail, status bar, canvas, and controls carry none.
+elevation shadow; panels, header, status bar, canvas, and controls carry none.
 Transitions are limited to 120ms background/border changes; there is no layout animation or
 decorative movement. `prefers-reduced-motion: reduce` collapses every animation and transition
 to near-zero.
 
 **Icons.** Inline SVG only: 16–20px, 1.5px `currentColor` strokes, `aria-hidden` unless the
-control is icon-only (the save caret, collapse, and toast close have accessible names). Tools use
-icon + label; commands use text labels. No icon font or dependency.
+control is icon-only (the save caret, collapse, toast close, and Help have accessible names).
+Commands use text labels; canvas pins use shape plus text. No icon font or dependency.
 
-## Tools and selection
+## Canvas gestures and selection
 
-| Tool | Shortcut | Behaviour |
+| Gesture | Input | Behaviour |
 | --- | --- | --- |
-| Select | `V` | Press a pin to select it; drag a movable pin to pose. Press empty canvas to deselect. |
-| Add Pin | `P` | Press the artwork to insert a pin. **Stays active** for repeated placement; the new pin is selected and the Pins tab activates. |
-| Pan | `H` | Drag the artboard. Middle-button drag and held `Space` also pan. |
-| Help | `?` | Opens the grouped keyboard-shortcut dialog. |
+| Select | Press a pin | Selects it; drag a movable pin to pose. Press empty canvas to deselect. |
+| Help | `?` or the canvas-toolbar `?` button | Opens the grouped keyboard-shortcut dialog. |
+| Add pin | Double-click artwork | Inserts a pin at the inverse-mapped rest position; the new pin is selected and the Pins tab activates. Double-clicking an existing pin does not add another pin; the click selects it. |
+| Temporary pan | Hold `Space` + left-drag | Drags the artboard while `Space` is held; the pin layer is non-interactive so a drag starting on a pin pans instead of posing. |
+| Pan | Middle-drag, right-drag, or two-finger scroll | Drags the artboard. The context menu is suppressed on the artboard (and at the document level during a pan) so a right-drag is never interrupted. |
 
-Activating a tool writes a status message (“Select: …”, “Add Pin: click the artwork.”, “Pan:
-drag the artboard.”). Add Pin uses a crosshair, panning uses grab/grabbing, movable pins use
-grab/grabbing, fixed pins use the default cursor, and buttons use a pointer.
+A rejected double-click placement uses the “Cannot add pin: …” warning and status message.
+There is no crosshair tool cursor: holding `Space` shows grab, an active pan drag shows
+grabbing, movable pins use grab/grabbing, fixed pins use the default cursor, and buttons use a
+pointer.
 
-Placement is inverse-mapped: a click while posed is mapped through the current deformation field
-back to rest before insertion. A posed click the field cannot invert is rejected with a warning
-and a status message (“Cannot add pin: …”). Adding a pin selects it; it never changes the pose.
+Placement is inverse-mapped: a double-click while posed is mapped through the current deformation
+field back to rest before insertion. A posed double-click the field cannot invert is rejected
+with a warning and a status message (“Cannot add pin: …”). Double-clicks with `Space` held, with
+Shift/Alt held, on an empty artboard, or during a drag are ignored. Adding a pin selects it; it
+never changes the pose.
 
-**Selection lives on the canvas.** Pressing a pin selects it in any tool except Pan (and
-temporary pan); `Rename` and `F2` also select the pin and target the inspector editor. Clicking
-empty canvas deselects only in Select. Selecting a fixed pin shows its editor state; dragging it
-does not move it and the status message explains that it is fixed.
+**Selection lives on the canvas.** Pressing a pin selects it except during a pan gesture;
+`Rename` and `F2` also select the pin and target the inspector editor. Clicking empty canvas
+deselects. Selecting a fixed pin shows its editor state; dragging it does not move it and the
+status message explains that it is fixed.
 
-**Multi-selection.** `Shift`/`Ctrl`/`Cmd`+click a pin toggles it in or out of the selection
-without starting a drag. With the Select tool, `Shift`+drag on empty canvas draws a marquee and
-adds every pin whose centre falls inside it; `Escape` cancels the marquee. Dragging any selected
+**Multi-selection.** `Shift`+click a pin toggles it in or out of the selection without starting a
+drag. `Shift`+drag on empty canvas draws a marquee and adds every pin whose centre falls inside
+it; `Escape` cancels the marquee. Dragging any selected
 movable pin moves all selected movable pins by the same root-coordinate delta (fixed pins are
 skipped) as one undo step, and a press-and-release without movement collapses the group to that
 pin. `Escape` clears a multi-selection; arrow nudges move every selected movable pin.
@@ -183,28 +186,29 @@ vertex; that is deterministic and does not alter the rest mesh retroactively.
 
 | Group | Action | Shortcut |
 | --- | --- | --- |
-| Tools | Select / Add Pin / Pan | `V` / `P` / `H` |
-| Tools | Temporary pan | hold `Space` (outside text fields and buttons) |
-| Pins | Toggle pin in multi-selection | `Shift`/`Ctrl`/`Cmd`+click a pin |
-| Pins | Marquee multi-selection | `Shift`+drag on empty canvas (Select tool) |
+| Pins | Add pin | Double-click artwork |
+| Pins | Toggle pin in multi-selection | `Shift`+click a pin |
+| Pins | Marquee multi-selection | `Shift`+drag on empty canvas |
 | Pins | Select focused pin | `Enter` / `Space` |
 | Pins | Rename selected pin | `F2` (exactly one pin selected) |
 | Pins | Nudge selected pin | Arrows (1 unit), `Shift`+arrows (5 units) |
 | Pins | Lock / unlock selected pin | `L` |
 | Pins | Delete selected pin | `Delete` / `Backspace` |
-| Pins | Cancel drag, clear selection, or exit tool | `Escape` |
+| Pins | Cancel drag or clear selection | `Escape` |
 | View | Toggle mesh overlay | `M` |
+| View | Temporary pan | Hold `Space` while dragging |
+| View | Pan canvas | two-finger scroll, middle-drag, or right-drag |
 | View | Fit artwork | `0`, or `Cmd/Ctrl+0` |
 | View | Zoom in / out | `+`/`=` / `-`/`_` |
 | History | Undo / Redo | `Cmd/Ctrl+Z` / `Cmd/Ctrl+Shift+Z` |
 | History | Reset pose | `Cmd/Ctrl+Shift+R` |
 | Help | Keyboard shortcuts | `?` (or `Shift+/`) |
 
-**Selection lives on the canvas.** Click to select one pin, `Shift`/`Ctrl`/`Cmd`+click to toggle
-pins, or `Shift`+drag a marquee on empty canvas. Pins are focusable buttons: native `Tab` reaches
-them in canvas order, and `Enter`/`Space` selects the focused pin (add `Shift`/`Ctrl`/`Cmd` to
-toggle). The rest of the native `Tab` order reaches the tab list, inspector fields, and dialogs
-without interception; there is no pin row list and no custom `Tab` cycling.
+**Selection lives on the canvas.** Click to select one pin, `Shift`+click to toggle pins, or
+`Shift`+drag a marquee on empty canvas. Pins are focusable buttons: native `Tab` reaches them in
+canvas order, and `Enter`/`Space` selects the focused pin (add `Shift` to toggle). The rest of
+the native `Tab` order reaches the tab list, inspector fields, and dialogs without interception;
+there is no pin row list and no custom `Tab` cycling.
 
 **`F2`** opens the inline rename for the selected pin (only when exactly one pin is selected),
 switching to the Pins tab and reopening a collapsed inspector; pressing it while the field is
@@ -214,17 +218,16 @@ deleting a group uses its visible controls. `L` and `Delete`/`Backspace` act on 
 (last-selected) pin; arrow nudges move every selected movable pin and are no-ops without a
 selection.
 
-**Escape precedence** is dialog/popover → inline name field → active marquee or drag → pin
-selection → tool. An open inline pin or group name field consumes `Escape` first (after any
-dialog or popover), cancels the draft, and leaves the selection unchanged. With no modal surface
-or inline field open, the canvas precedence is:
+**Escape precedence** is dialog/popover → inline name field → active marquee or pin drag → pin
+selection. An open inline pin or group name field consumes `Escape` first (after any dialog or
+popover), cancels the draft, and leaves the selection unchanged. With no modal surface or inline
+field open, the canvas precedence is:
 
 1. An active marquee is cancelled and the selection is left unchanged.
 2. An active pin drag is cancelled: the drag-start pose is restored, the selection is kept, the
    pending history entry is dropped, and the live readout clears.
 3. Otherwise any pin selection (single or multi) is cleared.
-4. Otherwise Add Pin or Pan returns to Select, with the Select status message.
-5. Otherwise Escape is a no-op in Select with nothing selected.
+4. Otherwise `Select` stays active and Escape is a no-op with nothing selected.
 
 Open dialogs and popovers consume Escape first (they listen in the capture phase and stop
 propagation), close, and restore focus to their trigger. That includes the Details and
@@ -234,8 +237,12 @@ save-options popovers, so Escape never clears a pin selection while one of them 
 select, or contenteditable element, and while any dialog (including an open popover) is present;
 `F2` is the only exception, and only for an already-open pin-name field. Plain-key shortcuts are
 ignored while `Cmd`/`Ctrl`/`Alt` is held. The Help dialog renders `⌘` on macOS and `Ctrl`
-elsewhere. Over the artboard, two-finger scroll pans the canvas (including horizontal movement)
-while pinch or Ctrl/Cmd+wheel zooms around the pointer.
+elsewhere. Over the artboard, holding `Space` and left-dragging pans temporarily, two-finger
+scroll pans the canvas (including horizontal movement), middle- or right-drag pans, and pinch or
+Ctrl/Cmd+wheel zooms around the pointer; the artboard suppresses its context menu so a right-drag
+is never interrupted. `Space` arms pan whenever the pointer is over the artboard, even if a
+toolbar control still has focus; with the pointer elsewhere, `Space` activates the focused
+control as usual.
 
 ## Inspector
 
@@ -265,7 +272,7 @@ There is no pin row list; selection happens on the canvas.
   outside the mesh or viewBox; the UI invents no new warning. Unfocused fields follow store
   updates from drags and nudges without overwriting a draft in progress.
 - **Empty states.** No artwork: “Import an SVG to add pins” with `Import…`. No pins: “No pins
-  yet” with `Add Pin`. No selection: “No pin selected” plus a hint to select a pin on the canvas.
+  yet”. No selection: “No pin selected” plus a hint to select a pin on the canvas.
 
 **Groups section.** Below the selected-pin editor in the Pins tab, a `Groups (n)` heading sits
 beside a `New group…` action. The action is disabled without a pin selection; it opens a modal
@@ -359,8 +366,8 @@ removed silently.
 - **Source mismatch** is modal, lists the rig name, SVG name, and 12-character expected/actual
   hash prefixes, and offers `Load anyway` (danger) or `Cancel` (initial focus). Invalid rigs
   leave the current document untouched.
-- **Help** (rail `?` or the `?` key) opens a modal grouped reference — Tools, Pins, View,
-  History — with platform-aware modifier labels. `Close` is the initial focus; Escape closes and
+- **Help** (canvas-toolbar `?` button or the `?` key) opens a modal grouped reference — Pins,
+  View, History — with platform-aware modifier labels. `Close` is the initial focus; Escape closes and
   focus returns to the Help button. There is no permanent shortcut reference in the shell.
 
 ## Feedback and recovery
@@ -396,16 +403,17 @@ removed silently.
 
 ## Accessibility
 
-- **Landmarks and semantics.** `header` with an `h1`; `nav aria-label="Tools"`; `main
+- **Landmarks and semantics.** `header` with an `h1`; `main
   aria-label="Artboard"`; `aside aria-label="Inspector"` (with `aria-busy` and `inert` while
   collapsed); `footer aria-label="Status"`. The canvas toolbar is a labelled `toolbar`. Tabs,
   popovers, dialogs, and toasts use the roles described above; canvas pins are buttons with
   descriptive names and `aria-pressed`; form controls have labels and the strength slider has an
   `aria-valuetext` percentage.
-- **Keyboard operation.** Every command has a visible control; shortcuts are supplementary. Pin
-  selection, rename, lock, strength, position, nudge, delete, undo/redo, tabs, Details, save
-  options, Help, and dialogs are keyboard-operable. Canvas pin placement remains a pointer
-  surface; selection, nudge, rename, and delete are the keyboard follow-ups.
+- **Keyboard operation.** Every shell command has a visible control; shortcuts and canvas
+  gestures are supplementary. Pin selection, rename, lock, strength, position, nudge, delete,
+  undo/redo, tabs, Details, save options, Help, and dialogs are keyboard-operable. Canvas pin
+  placement remains a pointer surface (double-click); selection, nudge, rename, and delete are
+  the keyboard follow-ups.
 - **Focus.** Visible on every interactive control, never removed. Dialogs trap focus and restore
   it on close; popovers restore focus to their trigger without trapping. Collapsing/expanding
   the inspector deliberately moves focus to the restore button or the active tab.

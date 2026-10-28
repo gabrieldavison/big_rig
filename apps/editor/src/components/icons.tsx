@@ -34,32 +34,6 @@ function IconBase({ size = 18, children, ...props }: IconBaseProps) {
   );
 }
 
-export function SelectIcon(props: IconProps) {
-  return (
-    <IconBase {...props}>
-      <path d="M4 3.5 15 11l-5 1.2L7.6 17 4 3.5Z" />
-    </IconBase>
-  );
-}
-
-export function AddPinIcon(props: IconProps) {
-  return (
-    <IconBase {...props}>
-      <circle cx="10" cy="10" r="5.5" />
-    </IconBase>
-  );
-}
-
-export function PanIcon(props: IconProps) {
-  return (
-    <IconBase {...props}>
-      <path d="M10 3v14M3 10h14" />
-      <path d="m10 3-2 2M10 3l2 2M17 10l-2-2M17 10l-2 2" />
-      <path d="m10 17-2-2M10 17l2-2M3 10l2-2M3 10l2 2" />
-    </IconBase>
-  );
-}
-
 export function UndoIcon(props: IconProps) {
   return (
     <IconBase {...props}>
@@ -177,17 +151,14 @@ export function CloseIcon(props: IconProps) {
 
 /** Contract-name aliases (the `…Icon` names above remain the canonical exports). */
 export {
-  AddPinIcon as AddPin,
   CloseIcon as Close,
   DetailsIcon as Details,
   FitIcon as Fit,
   HelpIcon as Help,
   MeshIcon as Mesh,
-  PanIcon as Pan,
   RedoIcon as Redo,
   ResetIcon as Reset,
   SaveCaretIcon as SaveCaret,
-  SelectIcon as Select,
   UndoIcon as Undo,
   WarningIcon as Warning,
   Zoom100Icon as Zoom100,

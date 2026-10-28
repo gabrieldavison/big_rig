@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 
@@ -12,7 +13,6 @@ import type { Pin, Vec2 } from '@big-rig/core';
 import { meshWireframePath } from '../artboard/meshPath';
 import { clearArtwork, mountArtwork } from '../import/mountArtwork';
 import type {
-  EditorTool,
   ImportPhase,
   ImportedArtwork,
   RigEditorState,
@@ -30,7 +30,6 @@ export interface ArtboardProps {
   artwork: ImportedArtwork | null;
   phase: ImportPhase;
   errorMessage: string | null;
-  tool: EditorTool;
   meshVisible: boolean;
   viewport: ViewportState;
   rig: RigEditorState | null;
@@ -109,11 +108,18 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
+/** Text entry keeps every keystroke; Space belongs to the caret there. */
+function isTextEntryTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    target.closest('input, textarea, select, [contenteditable="true"]') !== null
+  );
+}
+
 export function Artboard({
   artwork,
   phase,
   errorMessage,
-  tool,
   meshVisible,
   viewport,
   rig,
@@ -145,7 +151,13 @@ export function Artboard({
   const [dragging, setDragging] = useState(false);
   const [pinDragging, setPinDragging] = useState<string | null>(null);
   const [marqueeVisible, setMarqueeVisible] = useState(false);
+  /**
+   * Space held: the artboard is in temporary pan mode (grab cursor, pin layer
+   * non-interactive) so a Space+left-drag pans instead of editing pins.
+   */
   const [spacePan, setSpacePan] = useState(false);
+  /** True while the pointer is over the artboard, so Space can mean pan there. */
+  const pointerOverRef = useRef(false);
 
   useEffect(() => {
     const element = mainRef.current;
@@ -163,7 +175,12 @@ export function Artboard({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.code !== 'Space' || isEditableTarget(event.target)) return;
+      if (event.code !== 'Space') return;
+      // Text fields keep Space for the caret. A focused button/link keeps Space
+      // too, unless the pointer is over the artboard: then the user is aiming at
+      // the canvas, so Space arms pan instead of re-activating that control.
+      if (isTextEntryTarget(event.target)) return;
+      if (!pointerOverRef.current && isEditableTarget(event.target)) return;
       event.preventDefault();
       setSpacePan(true);
     };
@@ -363,7 +380,7 @@ export function Artboard({
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.shiftKey || event.ctrlKey || event.metaKey) {
+    if (event.shiftKey) {
       onTogglePinSelection(pin.id);
       return;
     }
@@ -374,15 +391,16 @@ export function Artboard({
     event: ReactPointerEvent<SVGGElement>,
     pin: Pin,
   ): void => {
-    if (event.button !== 0 || tool === 'pan' || spacePan) return;
+    // Temporary pan: let the event bubble to the surface so the gesture pans
+    // the artboard instead of grabbing the pin.
+    if (event.button !== 0 || spacePan) return;
     event.preventDefault();
     event.stopPropagation();
 
-    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
     const selectedIds = rig?.selectedPinIds ?? [];
-    // Shift/Ctrl/Meta click toggles the pin in/out of the selection; it never
-    // starts a drag.
-    if (additive) {
+    // Shift+click toggles the pin in/out of the selection; it never starts a
+    // drag.
+    if (event.shiftKey) {
       onTogglePinSelection(pin.id);
       return;
     }
@@ -616,9 +634,17 @@ export function Artboard({
     return true;
   };
 
+  /**
+   * One predicate for pan intent: middle-drag, right-drag, or a left-drag with
+   * Space held for temporary pan.
+   */
+  const wantsPanGesture = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): boolean =>
+    event.button === 1 || event.button === 2 || (event.button === 0 && spacePan);
+
   const beginPan = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    const wantsPan = event.button === 1 || (event.button === 0 && (tool === 'pan' || spacePan));
-    if (artwork === null || !wantsPan) return;
+    if (artwork === null || !wantsPanGesture(event)) return;
 
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -632,29 +658,78 @@ export function Artboard({
   };
 
   const onSurfacePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    const wantsPan = event.button === 1 || (event.button === 0 && (tool === 'pan' || spacePan));
-    if (wantsPan) {
+    // Space is the temporary-pan key, but it also activates a focused button.
+    // Pressing the artwork is an explicit move to the canvas, so drop focus from
+    // a focused control first; text fields keep their focus and caret.
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest('button, a') !== null) {
+      active.blur();
+    }
+    if (wantsPanGesture(event)) {
       beginPan(event);
       return;
     }
     if (event.button !== 0 || artwork === null) return;
+    // A second button pressed during an active pan must not deselect or start a
+    // marquee (`buttons` counts every button still held, not just this one).
+    if (event.buttons !== 1) return;
 
-    if (tool === 'add-pin') {
-      event.preventDefault();
-      const point = screenToRoot(event.clientX, event.clientY);
-      if (point !== null) onAddPin(point.x, point.y);
+    // Shift+drag on empty canvas draws a marquee that adds to the selection.
+    if (event.shiftKey) {
+      beginMarquee(event);
       return;
     }
-
-    if (tool === 'select') {
-      // Shift+drag on empty canvas draws a marquee that adds to the selection.
-      if (event.shiftKey) {
-        beginMarquee(event);
-        return;
-      }
-      onSelectPin(null);
-    }
+    onSelectPin(null);
   };
+
+  /**
+   * Double-clicking the artwork inserts a pin at the inverse-mapped root point,
+   * so a posed insertion still preserves the current pose. A double-click on an
+   * existing pin, while Space arms temporary pan, with a modifier held, with no
+   * artwork, or during any drag is ignored.
+   */
+  const onSurfaceDoubleClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    if (artwork === null || spacePan) return;
+    if (event.altKey || event.shiftKey) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest('[data-pin-id]') !== null
+    ) {
+      return;
+    }
+    if (
+      dragRef.current !== null ||
+      marqueeRef.current !== null ||
+      pinDragRef.current !== null
+    ) {
+      return;
+    }
+    const point = screenToRoot(event.clientX, event.clientY);
+    if (point === null) return;
+    onAddPin(point.x, point.y);
+  };
+
+  /**
+   * Suppress the surface context menu so right-drag panning stays usable;
+   * artwork is loaded only while this surface exists.
+   */
+  const onSurfaceContextMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    event.preventDefault();
+  };
+
+  /**
+   * A right-drag is also a context-menu trigger. Cancel that menu at the
+   * document level while a pan is active or temporary pan is armed, so it
+   * cannot interrupt the drag even when the event is retargeted away from the
+   * surface.
+   */
+  useEffect(() => {
+    const onContextMenu = (event: MouseEvent): void => {
+      if (spacePan || dragRef.current !== null) event.preventDefault();
+    };
+    document.addEventListener('contextmenu', onContextMenu, true);
+    return () => document.removeEventListener('contextmenu', onContextMenu, true);
+  }, [spacePan]);
 
   const onSurfacePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (updateMarquee(event)) return;
@@ -683,6 +758,8 @@ export function Artboard({
   const endPan = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const drag = dragRef.current;
     if (drag === null || drag.pointerId !== event.pointerId) return;
+    // Keep panning while another button is still held; the final release ends it.
+    if (event.buttons !== 0) return;
     dragRef.current = null;
     setDragging(false);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -690,11 +767,10 @@ export function Artboard({
     }
   };
 
-  const panMode = artwork !== null && (tool === 'pan' || spacePan);
+  const panMode = spacePan;
   const surfaceClass = [
     'artboard-surface',
     panMode ? 'artboard-surface--pan' : '',
-    tool === 'add-pin' && !panMode ? 'artboard-surface--add-pin' : '',
     dragging ? 'artboard-surface--dragging' : '',
   ]
     .filter(Boolean)
@@ -760,7 +836,15 @@ export function Artboard({
           className={surfaceClass}
           data-testid="artboard-surface"
           ref={surfaceRef}
+          onPointerEnter={() => {
+            pointerOverRef.current = true;
+          }}
+          onPointerLeave={() => {
+            pointerOverRef.current = false;
+          }}
           onPointerDown={onSurfacePointerDown}
+          onDoubleClick={onSurfaceDoubleClick}
+          onContextMenu={onSurfaceContextMenu}
           onPointerMove={onSurfacePointerMove}
           onPointerUp={onSurfacePointerUp}
           onPointerCancel={onSurfacePointerCancel}
@@ -795,7 +879,7 @@ export function Artboard({
                 pins={rig.session.pins}
                 selectedPinIds={rig.selectedPinIds}
                 zoom={effectiveViewport.zoom}
-                interactive={!panMode}
+                interactive={!spacePan && !dragging}
                 draggingPinId={pinDragging}
                 onPinPointerDown={beginPinDrag}
                 onPinPointerMove={movePinDrag}

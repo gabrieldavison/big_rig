@@ -67,7 +67,7 @@ async function solveDuration(page: Page): Promise<number> {
   return match === null ? Number.NaN : Number(match[1]);
 }
 
-test('Add Pin inserts a pin on the artwork and selects it', async ({ page }) => {
+test('double-clicking the artwork inserts a pin and selects it', async ({ page }) => {
   const consoleCapture = captureConsoleErrors(page);
   await importFixture(page);
 
@@ -88,6 +88,35 @@ test('Add Pin inserts a pin on the artwork and selects it', async ({ page }) => 
   const paths = await allPathData(page);
   await page.getByTestId('reset-pose').click();
   expect(await allPathData(page)).toEqual(paths);
+
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+test('Space+double-click on the artwork does not add a pin', async ({ page }) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+
+  const centers = await twoSeparatedCenters(page);
+  expect(centers).not.toBeNull();
+  if (centers === null) return;
+  const [first, second] = centers;
+  await addPinAt(page, first, { expectPin: 'pin-pin-1' });
+  await expect(page.getByTestId('status-pins')).toHaveText('1');
+
+  // Temporary pan guards the add gesture: a Space+double-click on empty
+  // artwork must neither add a pin nor disturb the existing one.
+  await page.keyboard.down('Space');
+  await page.mouse.dblclick(second.x, second.y);
+  await page.keyboard.up('Space');
+  await expect(page.getByTestId('status-pins')).toHaveText('1');
+  await expect(page.getByTestId('pin-pin-2')).toHaveCount(0);
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
+
+  // The same point does add a pin once Space is released, so the guard is what
+  // rejected the gesture rather than the point being outside the mesh.
+  await page.mouse.dblclick(second.x, second.y);
+  await expect(page.getByTestId('pin-pin-2')).toBeVisible();
+  await expect(page.getByTestId('status-pins')).toHaveText('2');
 
   expect(consoleCapture.errors).toEqual([]);
 });
@@ -122,6 +151,65 @@ test('dragging a movable pin deforms the path data and reports a finite solve ti
   const duration = await solveDuration(page);
   expect(Number.isFinite(duration)).toBe(true);
   expect(duration).toBeGreaterThanOrEqual(0);
+  expect(consoleCapture.errors).toEqual([]);
+});
+
+test('Space+drag over a movable pin pans the artboard instead of moving the pin', async ({
+  page,
+}) => {
+  const consoleCapture = captureConsoleErrors(page);
+  await importFixture(page);
+
+  const [center] = await meshCenters(page, 1);
+  expect(center).toBeDefined();
+  if (center === undefined) return;
+  await addPinAt(page, center, { expectPin: 'pin-pin-1' });
+
+  const pin = page.getByTestId('pin-pin-1');
+  await expect(pin).toHaveAttribute('data-pin-selected', 'true');
+  const pinTransformBefore = await pin.getAttribute('transform');
+  expect(pinTransformBefore).not.toBeNull();
+  const xInput = page.getByTestId('inspector-pin-x');
+  const yInput = page.getByTestId('inspector-pin-y');
+  const xBefore = await xInput.inputValue();
+  const yBefore = await yInput.inputValue();
+
+  const artwork = page.getByTestId('artwork-root');
+  const boxBefore = await artwork.boundingBox();
+  expect(boxBefore).not.toBeNull();
+
+  const pinBox = await pin.boundingBox();
+  expect(pinBox).not.toBeNull();
+  if (pinBox === null) return;
+  const startX = pinBox.x + pinBox.width / 2;
+  const startY = pinBox.y + pinBox.height / 2;
+
+  // Holding Space makes the pointer-down on the pin pan the canvas (the pin
+  // layer is non-interactive), so the pin never starts dragging.
+  await page.keyboard.down('Space');
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 130, startY + 80, { steps: 6 });
+  await expect(pin).not.toHaveClass(/pin--dragging/);
+  await page.mouse.up();
+  await page.keyboard.up('Space');
+
+  // The artwork moved with the pan.
+  const boxAfter = await artwork.boundingBox();
+  expect(boxAfter).not.toBeNull();
+  if (boxBefore !== null && boxAfter !== null) {
+    const deltaX = Math.abs(boxAfter.x - boxBefore.x);
+    const deltaY = Math.abs(boxAfter.y - boxBefore.y);
+    expect(Math.max(deltaX, deltaY)).toBeGreaterThan(20);
+  }
+
+  // ...while the pin kept its root position, its fields, and its selection.
+  await expect(pin).toHaveAttribute('transform', pinTransformBefore ?? '');
+  await expect(pin).not.toHaveClass(/pin--dragging/);
+  await expect(pin).toHaveAttribute('data-pin-selected', 'true');
+  await expect(xInput).toHaveValue(xBefore);
+  await expect(yInput).toHaveValue(yBefore);
+  await expect(page.getByTestId('status-pins')).toHaveText('1');
   expect(consoleCapture.errors).toEqual([]);
 });
 
@@ -283,8 +371,8 @@ test('adding a pin while posed preserves the pose without a jump', async ({ page
   const posedPoint = await posedArtworkPoint(page);
   expect(posedPoint).not.toBeNull();
   if (posedPoint === null) return;
-  await page.getByTestId('tool-add-pin').click();
-  await page.mouse.click(posedPoint.x, posedPoint.y);
+  // Double-clicking the posed artwork inverse-maps the insertion point.
+  await page.mouse.dblclick(posedPoint.x, posedPoint.y);
   await expect(page.getByTestId('pin-pin-2')).toBeVisible();
   await expect(page.getByTestId('status-pins')).toHaveText('2');
   await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'true');
@@ -305,7 +393,6 @@ test('arrow keys nudge the selected pin and Escape cancels a drag or selection',
   expect(center).toBeDefined();
   if (center === undefined) return;
   await addPinAt(page, center);
-  await page.getByTestId('tool-select').click();
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'true');
 
   const beforeNudge = await page.getByTestId('pin-pin-1').boundingBox();
@@ -344,15 +431,12 @@ test('arrow keys nudge the selected pin and Escape cancels a drag or selection',
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'false');
   expect(await detailsText(page, 'status-selected-pin')).toBe('—');
 
-  // With nothing selected, Escape exits a non-Select tool.
-  await page.keyboard.press('p');
-  await expect(page.getByTestId('tool-add-pin')).toHaveAttribute('aria-pressed', 'true');
+  // With nothing selected, Escape is a no-op: the status message and the
+  // (already empty) selection are unchanged.
+  const statusBefore = await page.getByTestId('status-message').textContent();
   await page.keyboard.press('Escape');
-  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('tool-add-pin')).toHaveAttribute('aria-pressed', 'false');
-  await expect(page.getByTestId('status-message')).toHaveText(
-    'Select: click a pin to select or drag a movable pin.',
-  );
+  await expect(page.getByTestId('status-message')).toHaveText(statusBefore ?? '');
+  await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'false');
   expect(consoleCapture.errors).toEqual([]);
 });
 
@@ -360,13 +444,12 @@ test('clicking outside the mesh is rejected with a warning', async ({ page }) =>
   const consoleCapture = captureConsoleErrors(page);
   await importFixture(page);
 
-  await page.getByTestId('tool-add-pin').click();
   const surface = await page.getByTestId('artboard-surface').boundingBox();
   expect(surface).not.toBeNull();
   if (surface === null) return;
 
   // The top-left corner of the surrounding artboard is outside the drawing.
-  await page.mouse.click(surface.x + 6, surface.y + 6);
+  await page.mouse.dblclick(surface.x + 6, surface.y + 6);
   await expect(page.getByTestId('pin-layer').locator('[data-testid^="pin-"]')).toHaveCount(0);
   await expect(page.getByTestId('status-message')).toContainText(/Cannot add pin|outside/i);
   await expect(page.getByTestId('status-warnings')).toHaveText(/^Warnings: [1-9]\d*$/);
@@ -421,9 +504,8 @@ test('shift-click selects two pins and dragging one moves the group as one undo 
   expect(beforeSecond).not.toBeNull();
   if (beforeFirst === null || beforeSecond === null) return;
 
-  // Shift-click leaves both pins on the tool's select path; a plain drag on an
-  // already-selected pin now drags the whole selection.
-  await page.getByTestId('tool-select').click();
+  // Shift-click leaves both pins selected; a plain drag on an already-selected
+  // pin drags the whole selection.
   await dragPin(page, 'pin-pin-1', 44, 26);
   await waitForPose(page, original);
 
@@ -481,7 +563,6 @@ test('cancelling a group drag keeps the original primary selected pin', async ({
   if (box === null) return;
   const startX = box.x + box.width / 2;
   const startY = box.y + box.height / 2;
-  await page.getByTestId('tool-select').click();
   await page.mouse.move(startX, startY);
   await page.mouse.down();
   await page.mouse.move(startX + 28, startY + 16, { steps: 3 });
@@ -512,10 +593,9 @@ test('shift-drag on empty canvas draws a marquee and selects the enclosed pins',
   await addPinAt(page, first, { expectPin: 'pin-pin-1' });
   await addPinAt(page, second, { expectPin: 'pin-pin-2' });
 
-  // Clear the newest pin's selection and return to Select.
+  // Clear the newest pin's selection.
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
-  await expect(page.getByTestId('tool-select')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('pin-pin-1')).toHaveAttribute('data-pin-selected', 'false');
   await expect(page.getByTestId('pin-pin-2')).toHaveAttribute('data-pin-selected', 'false');
   await expect(page.getByTestId('inspector-selected-empty')).toContainText(
