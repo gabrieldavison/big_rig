@@ -23,7 +23,6 @@ import type { Vec2 } from '../geometry/point.js';
 import {
   dilateMask,
   dilationInPixels,
-  normalizeResolution,
   rasterPathFromRecord,
   rasterizePaths,
   type RasterMask,
@@ -32,30 +31,18 @@ import type { ParsedSvg } from '../svg/document.js';
 import type { Warning } from '../types.js';
 import { filterHoles, groupContours } from './classify.js';
 import { extractContours } from './contours.js';
+import {
+  AUTO_COARSEN_RETRY_LIMIT,
+  AUTO_MESH_VERTEX_BUDGET,
+  autoCoarsenWarning,
+  autoDerivedFields,
+  coarsenAutoMeshOptions,
+  resolveMeshOptionsForDocument,
+  type MeshOptions,
+} from './options.js';
 import { meshBounds, validateMesh, type BBox, type Triangle } from './quality.js';
 import { simplifyContours } from './simplify.js';
 import { cleanTriangulationLoop, defaultTriangulator } from './triangulate.js';
-
-/** Working mesh options from the plan; tune only with measured evidence. */
-export interface MeshOptions {
-  /** Longest-side raster resolution in pixels; default 2048 (capped at 4096). */
-  rasterResolution?: number;
-  /** Silhouette expansion in viewBox units; default 0.5. Zero is a no-op. */
-  dilation?: number;
-  /** RDP tolerance in viewBox units; default 0.08. */
-  simplifyTolerance?: number;
-  /**
-   * Interior refinement target edge length in viewBox units. Defaults to 3.0
-   * for `'outer'` and 1.0 for `'ink'`; explicit values always win.
-   */
-  targetEdgeLength?: number;
-  /** Holes below this absolute area (viewBox units²) are removed; `'ink'` only. */
-  minHoleArea?: number;
-  /** Safety limit on silhouette components; default 128. */
-  maxComponents?: number;
-  /** Cage construction. `outer` ignores holes; `ink` keeps the legacy hole-aware mesh. */
-  cage?: 'ink' | 'outer';
-}
 
 /** Mesh generator metadata persisted with a rig. */
 export interface MeshGenerator {
@@ -86,23 +73,6 @@ export const MESH_GENERATOR_NAME = 'silhouette-cdt';
 /** Generator behavior version; bump when the pipeline changes output. */
 export const MESH_GENERATOR_VERSION = 2;
 
-/** Legacy hole-aware cage density; only used when `cage` is `'ink'`. */
-export const INK_CAGE_TARGET_EDGE_LENGTH = 1.0;
-
-/** Safety limit for disconnected silhouette components at default settings. */
-export const DEFAULT_MAX_COMPONENTS = 128;
-
-/** Working public defaults; all values are recorded in `MeshData.generator`. */
-export const DEFAULT_MESH_OPTIONS: Readonly<Required<MeshOptions>> = Object.freeze({
-  rasterResolution: 2048,
-  dilation: 0.5,
-  simplifyTolerance: 0.08,
-  targetEdgeLength: 3.0,
-  minHoleArea: 0.02,
-  maxComponents: DEFAULT_MAX_COMPONENTS,
-  cage: 'outer',
-});
-
 /** Interior points are kept at least this fraction of the grid spacing away from constraints. */
 const STEINER_CONSTRAINT_MARGIN = 0.3;
 /** Bound the candidate grid for pathological tiny target edge lengths. */
@@ -110,62 +80,14 @@ const MAX_GRID_CANDIDATES = 250_000;
 /** Hard cap on accepted interior points across all components. */
 const MAX_STEINER_POINTS = 100_000;
 
-function assertFiniteNonNegative(value: number, name: string): void {
-  if (!Number.isFinite(value) || value < 0) {
-    throw new RangeError(`${name} must be a finite, non-negative number.`);
-  }
-}
-
-function assertFinitePositive(value: number, name: string): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite, positive number.`);
-  }
-}
-
-/**
- * Resolve user options against the plan defaults.
- *
- * Invalid numeric options throw `RangeError`; omitted values use the documented
- * defaults. `targetEdgeLength` defaults per cage mode (`'outer'` 3.0,
- * `'ink'` 1.0); explicit caller values always win. The effective raster
- * resolution is clamped by the raster module's safety cap and the recorded
- * options reflect the value actually used.
- */
-export function resolveMeshOptions(options: MeshOptions = {}): Required<MeshOptions> {
-  const cage = options.cage ?? DEFAULT_MESH_OPTIONS.cage;
-  if (cage !== 'ink' && cage !== 'outer') {
-    throw new RangeError(`cage must be "ink" or "outer", received "${String(cage)}".`);
-  }
-
-  const rasterResolution = normalizeResolution(
-    options.rasterResolution ?? DEFAULT_MESH_OPTIONS.rasterResolution,
-  );
-  const dilation = options.dilation ?? DEFAULT_MESH_OPTIONS.dilation;
-  const simplifyTolerance = options.simplifyTolerance ?? DEFAULT_MESH_OPTIONS.simplifyTolerance;
-  const targetEdgeLength =
-    options.targetEdgeLength ??
-    (cage === 'ink' ? INK_CAGE_TARGET_EDGE_LENGTH : DEFAULT_MESH_OPTIONS.targetEdgeLength);
-  const minHoleArea = options.minHoleArea ?? DEFAULT_MESH_OPTIONS.minHoleArea;
-  const maxComponentsRaw = options.maxComponents ?? DEFAULT_MESH_OPTIONS.maxComponents;
-
-  assertFiniteNonNegative(dilation, 'dilation');
-  assertFiniteNonNegative(simplifyTolerance, 'simplifyTolerance');
-  assertFinitePositive(targetEdgeLength, 'targetEdgeLength');
-  assertFiniteNonNegative(minHoleArea, 'minHoleArea');
-  if (!Number.isFinite(maxComponentsRaw) || maxComponentsRaw < 1) {
-    throw new RangeError('maxComponents must be a finite number of at least 1.');
-  }
-
-  return {
-    rasterResolution,
-    dilation,
-    simplifyTolerance,
-    targetEdgeLength,
-    minHoleArea,
-    maxComponents: Math.floor(maxComponentsRaw),
-    cage,
-  };
-}
+export {
+  DEFAULT_MAX_COMPONENTS,
+  DEFAULT_MESH_OPTIONS,
+  INK_CAGE_TARGET_EDGE_LENGTH,
+  resolveMeshOptions,
+  resolveMeshOptionsForDocument,
+} from './options.js';
+export type { MeshOptions } from './options.js';
 
 function emptyMesh(options: Required<MeshOptions>, warnings: Warning[]): MeshData {
   return {
@@ -501,7 +423,7 @@ function warning(code: string, message: string): Warning {
 }
 
 /**
- * Generate a validated mesh from parsed SVG geometry.
+ * Generate one validated mesh from parsed SVG geometry with concrete options.
  *
  * The mesh follows the dilated ink silhouette (all filled path elements, each
  * with its own fill rule) and adds interior Steiner points at roughly
@@ -512,10 +434,10 @@ function warning(code: string, message: string): Warning {
  *
  * `components` counts successfully triangulated silhouette groups after the
  * `maxComponents` safety limit. Fatal geometry problems are reported as warnings
- * and skipped; only invalid options throw `RangeError`.
+ * and skipped. Options are already resolved here; this function neither
+ * re-resolves them nor applies the vertex guard.
  */
-export function generateMesh(parsed: ParsedSvg, options: MeshOptions = {}): MeshData {
-  const resolved = resolveMeshOptions(options);
+function generateMeshOnce(parsed: ParsedSvg, resolved: Required<MeshOptions>): MeshData {
   const warnings: Warning[] = [...parsed.warnings];
 
   if (parsed.paths.length === 0) {
@@ -713,5 +635,61 @@ export function generateMesh(parsed: ParsedSvg, options: MeshOptions = {}): Mesh
       components,
     },
     warnings,
+  };
+}
+
+/**
+ * Generate a validated mesh from parsed SVG geometry.
+ *
+ * Omitted density fields (`dilation`, `simplifyTolerance`, `targetEdgeLength`)
+ * are derived from the document's viewBox scale and raster pixel size; explicit
+ * caller values always win and are never rounded (plan §3.1).
+ *
+ * When at least one density field was auto-derived, a conservative vertex guard
+ * coarsens only those auto fields and regenerates while the mesh exceeds
+ * `AUTO_MESH_VERTEX_BUDGET`, for at most `AUTO_COARSEN_RETRY_LIMIT` extra
+ * generations (plan §3.3). If coarsening happened, exactly one
+ * `mesh-auto-coarsened` warning reports the final values and the budget outcome.
+ * Fully explicit calls never coarsen and never warn.
+ *
+ * Deterministic: identical input and options produce identical options, mesh
+ * arrays, and warning text. Only invalid options throw `RangeError`.
+ */
+export function generateMesh(parsed: ParsedSvg, options: MeshOptions = {}): MeshData {
+  const auto = autoDerivedFields(options);
+  let resolved = resolveMeshOptionsForDocument(parsed, options);
+  let mesh = generateMeshOnce(parsed, resolved);
+
+  if (!auto.dilation && !auto.simplifyTolerance && !auto.targetEdgeLength) {
+    return mesh;
+  }
+
+  let retries = 0;
+  while (
+    mesh.stats.vertexCount > AUTO_MESH_VERTEX_BUDGET &&
+    retries < AUTO_COARSEN_RETRY_LIMIT
+  ) {
+    const attempt = coarsenAutoMeshOptions(resolved, auto);
+    const next = generateMeshOnce(parsed, attempt);
+    retries += 1;
+    // A coarser attempt that loses all triangles is not an improvement: keep
+    // the previous valid mesh (and its options) and stop retrying. A coarser
+    // attempt that still adds vertices is kept only if it triangulated; the
+    // loop is a coarse net, not a monotonic bisection.
+    if (next.triangles.length === 0) break;
+    resolved = attempt;
+    mesh = next;
+  }
+
+  if (retries === 0) return mesh;
+
+  return {
+    ...mesh,
+    warnings: [
+      ...mesh.warnings,
+      // Report the options the returned mesh actually carries, not a discarded
+      // coarsening attempt.
+      autoCoarsenWarning(mesh.generator.options, mesh.stats.vertexCount, retries),
+    ],
   };
 }

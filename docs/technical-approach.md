@@ -81,14 +81,15 @@ the final polygon point unless the flattened polyline already ends there.
 - The default raster is **2048 px on the longest side** (cap 4096), so the fixture mask is
   `1404 × 2048` with pixel size `0.039879` units.
 - Dilation is a two-pass chamfer distance transform (orthogonal `1`, diagonal `sqrt(2)`), an
-  approximate Euclidean offset. The default is **0.5 viewBox units** (12.538 px on the
-  fixture); `0` is a no-op.
+  approximate Euclidean offset. The resolved default is scale-aware (see
+  [Scale-aware mesh defaults](#scale-aware-mesh-defaults)); on the reference fixture it resolves
+  to **0.5 viewBox units** (12.538 px). `0` is a no-op.
 - The raster is only a temporary analysis artifact. It is never embedded in an export and is
   not a fallback rendering path.
 
 On the fixture at defaults, raw ink coverage is 10.73% with 42 eight-connected components at
-2048 px; 0.5-unit dilation raises coverage to 20.21% and joins them into **one** dominant
-component. (Connectivity counts are resolution-sensitive; the investigation's 1120 px analysis
+2048 px; its resolved 0.5-unit dilation raises coverage to 20.21% and joins them into **one**
+dominant component. (Connectivity counts are resolution-sensitive; the investigation's 1120 px analysis
 reported 168 components.)
 
 ### 3. Contours, simplification, and cage modes
@@ -97,7 +98,8 @@ reported 168 components.)
   padding so every loop closes. Diagonal ink corners are split into two segments: ink is
   treated as 4-connected and background as 8-connected, so loops never pinch or self-cross.
 - Outer loops are clockwise (positive shoelace area in y-down space); holes are counter-clockwise.
-- RDP simplification uses the default **0.08-unit** tolerance. If simplification would drop
+- RDP simplification uses the resolved simplify tolerance (scale-aware, with an absolute floor of
+  **0.08 units**; see [Scale-aware mesh defaults](#scale-aware-mesh-defaults)). If simplification would drop
   below three points, flip orientation, or self-intersect, the original loop is kept. Sliver
   holes thinner than the tolerance can therefore stay dense.
 - Nesting depth sampled just outside each loop decides outer vs hole; each filtered hole is
@@ -110,16 +112,69 @@ reported 168 components.)
   with `holes: []`. The cage deliberately spans holes and gaps; each outer group becomes one
   component in the single `MeshData`. `minHoleArea` is not consulted.
 - **`'ink'` (legacy)** keeps the previous hole-aware behaviour: filtered holes are attached to
-  their containing outer and become constraint edges. Its output is byte-identical to the
-  pre-feature mesh, which remains the regression gate.
-- Dilation stays **0.5 viewBox units** in both modes. The per-mode density is **3.0** units for
-  `'outer'` and **1.0** for `'ink'`; an explicit caller value wins. The editor's Cage control is
-  an explicit caller: it re-applies the new mode's default (`outer` 3.0 / `ink` 1.0) in the same
+  their containing outer and become constraint edges. Its output is unchanged by the scale-aware
+  defaults on the reference fixture and remains the regression reference.
+- Dilation and simplify are shared by both modes; only the target-edge floor differs. The
+  absolute floors are **0.5** units dilation, **0.08** units simplify, and **3.0** units density
+  for `'outer'` / **1.0** for `'ink'`. Fresh imports derive the actual values from the document
+  scale (see below); an explicit caller value always wins. The editor's Cage control is an
+  explicit caller: it re-applies the new mode's floor (`outer` 3.0 / `ink` 1.0) in the same
   rebuild, so a custom density is discarded when the cage is switched.
 
 Fixture contour evidence is unchanged: **41 contours = 1 outer + 40 holes**, of which **27
 holes** survive `minHoleArea`; contour points **16,823 → 719** after simplification (dominant
 outer 9,710 → 257). In outer mode those holes are deliberately not subtracted.
+
+#### Scale-aware mesh defaults
+
+Fresh `generateMesh`, `createSession`, and `createSessionFromParsed` calls that generate a mesh
+resolve the omitted density fields from the document's viewBox scale and raster pixel size
+instead of using fixed absolute units everywhere. The resolver
+(`resolveMeshOptionsForDocument`) computes, after resolving `rasterResolution` (caller value,
+else 2048, clamped by the 4096 cap):
+
+```text
+pixel      = max(viewBox.width, viewBox.height) / rasterResolution
+shortSide  = min(viewBox.width, viewBox.height)
+dilation          = max(0.5,  6 × pixel)                          round to 3 decimals
+simplifyTolerance = max(0.08, 2 × pixel)                          round to 3 decimals
+targetEdgeLength  = max(3.0 outer | 1.0 ink, shortSide / 60)      round to 3 decimals
+```
+
+- Explicit caller values for `dilation`, `simplifyTolerance`, and `targetEdgeLength` always win:
+  they are never rounded and never coarsened. `DEFAULT_MESH_OPTIONS` and the pure absolute
+  `resolveMeshOptions` resolver keep the floor values `0.5 / 0.08 / 3.0` (and `1.0` for `ink`).
+- Bounds fallback: a valid root `viewBox` is used first, then finite positive root `width` and
+  `height`, then the absolute floors. Path-extent bounds are deliberately not estimated during
+  option resolution, so a document with neither a usable viewBox nor numeric size gets the
+  floors.
+- The vertex guard applies only to calls with at least one auto-derived density field: if the
+  final mesh exceeds a **12,000-vertex budget**, only the auto fields are coarsened (target edge
+  ×1.5, dilation ×1.25, simplify ×1.25) and the mesh is regenerated, for the initial generation
+  plus at most **three** regenerations. A coarsened result carries exactly one
+  `mesh-auto-coarsened` warning with the final values and whether the budget was met; the same
+  warning reports when the budget is still exceeded after three retries. The solver error
+  `linear-system-too-large` remains authoritative: the guard is a conservative gross net, not a
+  feasibility proof.
+- Calibration is **import-only**. `rebuildMesh`, loaded rigs, and prebuilt meshes pass concrete
+  options and never re-derive or re-guard. Changing Raster after import does not re-derive
+  dilation/simplify; the import-time concrete values persist. The existing Cage switch still
+  resets Target edge to the new mode's floor (`outer` 3.0 / `ink` 1.0).
+
+Resolved fixture values and measured output:
+
+- `ink-gesture.svg` resolves to `0.5 / 0.08 / 3.0` and `1.0` target edge for the ink cage; output
+  stays **357 vertices / 455 triangles** (outer) and **1,371 / 2,142** (ink).
+- `sketch.svg` resolves to `0.5 / 0.081 / 3.0`: `2 × 82.967… / 2048 = 0.08102…`, so its auto
+  simplify is `0.081`, not the `0.08` floor. Its meshes stay valid and deterministic, but their
+  counts are diagnostics rather than a byte-identity gate.
+- `fixtures/big_test.svg` (2427 × 3501) resolves to `10.257 / 3.419 / 40.45` at the default
+  2048 px raster.
+- The shared synthetic 2427 × 3501 probe (four rectangles, same geometry as the bench and test
+  document) measured **3,112 vertices / 6,184 triangles / 4 components**, valid, no warnings,
+  and `prepareArap` succeeds with two pins.
+- Fixture meshes must stay valid and deterministic for identical inputs, but their hashes and
+  counts are diagnostics, not an acceptance gate.
 
 ### 4. Triangulation and refinement
 
@@ -151,7 +206,8 @@ and triangles hash to `3932f5f9dd5bea2e5e8b9a72d6f352ecafa8dd154e2639f63851318a4
 
 - No random IDs, unordered iteration, or nondeterministic triangulation is used.
 - `MESH_GENERATOR_VERSION` is **2** because the default output changed; the rig format version
-  is unchanged. The legacy ink path remains byte-identical to the pre-change hash above.
+  is unchanged. The legacy ink path still produces the pre-change hash above; fixture hashes and
+  counts are diagnostics, not an acceptance gate.
 - Repeated generation on identical input produced byte-identical output in the task-06,
   task-21, and feature-003 checks.
 - Grid/CSR construction, contour ordering, and triangle ordering are deterministic.
@@ -490,7 +546,8 @@ are not duplicated here.
 Feature-003/004 figures are from the fixture at the new defaults on **Apple M1 Pro, macOS
 (Darwin 27.0.0), Node 24.18.0, npm 11.16.0, Chromium from Playwright 1.64.1**; they are
 headless measurements, not a guarantee for other machines or artworks. The final task-05 bench
-run is recorded here. The earlier M2/M3 figures are
+run is recorded here. The scale-aware (feature-008) bench sample was measured on the same
+machine with vitest 5.0.5 and `npm run bench`. The earlier M2/M3 figures are
 retained only where they describe historical comparisons. Render-layer paint timings are
 measured separately by `packages/view/bench/paths.bench.ts` and recorded in
 `md/features/005_render_api/reviews/performance.md` (task 11); the table below remains
@@ -499,6 +556,7 @@ core/editor measurements.
 | Measurement | Result | Notes |
 | --- | --- | --- |
 | Outer-cage mesh generation | **~101 ms mean** (95–118 ms, 5 samples); bench ~101 ms | 357 vertices / 455 triangles / 1 component. |
+| Large-viewBox synthetic mesh generation (calibrated defaults) | **~88–94 ms mean** (86.5–101.5 ms across three bench runs) | 2427 × 3501 four-rectangle probe resolving `10.257 / 3.419 / 40.45`; 3,112 vertices / 6,184 triangles / 4 components, no `mesh-auto-coarsened`. |
 | Ink-cage mesh generation (legacy) | **~109 ms mean** (108–111 ms); bench ~109 ms | 1,371 / 2,142 regression output. |
 | Prepared ARAP `prepareArap` (region restricted, incl. factor probe) | **~0.85 ms mean** in the bench (0.75–1.22 ms) | Built once per region/pin-set revision; the unrestricted measurement on the same pose was ~1.56 ms (one run). |
 | One warm-started ARAP step (region restricted) | **~0.18 ms mean** in the bench (0.13–0.24 ms) | One local/global iteration with the exact back-substitution. |

@@ -63,7 +63,11 @@ Related: [README](../README.md) · [Technical approach](technical-approach.md) �
 | `triangles` | array of `[i, j, k]` | Non-negative integer vertex indices; each triangle must use distinct in-range vertices and pass mesh validation. |
 
 The generator options are **provenance**, not a regeneration recipe. The mesh itself is what a
-load uses. `MESH_GENERATOR_VERSION` is `2`; `cage` remains additive and optional in the v2 rig format. The committed example rig deliberately stores `cage: "ink"` and
+load uses. Fresh sessions resolve omitted density fields (`dilation`, `simplifyTolerance`,
+`targetEdgeLength`) from the document's viewBox scale and raster resolution, and
+`generator.options` records those resolved numeric values; nothing auto-derived is serialized as a
+flag. Loading reuses the stored mesh and never re-runs calibration or the vertex guard.
+`MESH_GENERATOR_VERSION` is `2` and the schema is unchanged; `cage` remains additive and optional in the v2 rig format. The committed example rig deliberately stores `cage: "ink"` and
 `targetEdgeLength: 1.0` as the old-rig compatibility proof.
 
 ### `pins[]`
@@ -85,7 +89,7 @@ load uses. `MESH_GENERATOR_VERSION` is `2`; `cage` remains additive and optional
 | `options.maxIterations` | integer | Positive; default `400`. It is the ARAP local/global iteration cap, and the committed example stores `400`. |
 | `options.tolerance` | number | Finite, `> 0`; default `1e-4`. In v2 this is a fraction of the rest-mesh bbox diagonal; the effective viewBox-unit bound is `tolerance × diagonal`. v1 stored the absolute viewBox-unit value and is migrated to the equivalent relative value. |
 | `options.weights` | `"uniform"` | Only uniform weights are supported; default `"uniform"`. |
-| `options.influenceRadius` | `"auto"` \| number | Optional; default `"auto"`, which resolves per mesh to `4 × generator.options.targetEdgeLength` (12 units on the 3.0-unit outer cage, 4 on the 1.0-unit ink cage). An explicit value is a finite, positive length in viewBox units. It applies to the ARAP local mode only; whole-layer ARAP ignores it (the resolved value is diagnostics). |
+| `options.influenceRadius` | `"auto"` \| number | Optional; default `"auto"`, which resolves per mesh to `4 × generator.options.targetEdgeLength` (12 units with the 3.0-unit outer target-edge floor, 4 with the 1.0-unit ink floor, and scale-derived for calibrated large documents). An explicit value is a finite, positive length in viewBox units. It applies to the ARAP local mode only; whole-layer ARAP ignores it (the resolved value is diagnostics). |
 | `options.influence` | `"local"` \| `"layer"` | Optional; default `"layer"`. `"layer"` solves the whole layer mesh globally with no region freeze (Photopea-style) and is what the committed example stores. `"local"` is the opt-in mode that applies the ARAP radius/band region and freezes the rest of the mesh. |
 
 `big-rig` v2 stores exactly one deformation solver, ARAP, so there is no solver-selection field:

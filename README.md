@@ -197,9 +197,13 @@ For a minimal animation example, run `npm run dev:simple-animation` and open
     shortcut dialog.
 
 Cage, mesh density/dilation, and solver settings live in the **Document** tab; advanced sections
-are collapsed by default. A fresh import uses the outer cage at 3.0 units, ARAP, and the
-whole-layer influence default; the committed example rig keeps its stored ink cage, 1.0-unit
-density, whole-layer default provenance, and the default ARAP options. Switching
+are collapsed by default. A fresh import derives Dilation, Target edge, and Simplify from the
+document's viewBox and raster resolution (scale-aware defaults with absolute floors of 0.5 units
+dilation, 0.08 simplify, and 3.0 outer / 1.0 ink target edge); the resolved numbers are visible and
+editable in **Document → Mesh**, and explicit edits always win. A fresh import uses the outer cage,
+ARAP, and the whole-layer influence default; the committed example rig keeps its stored ink cage,
+1.0-unit density, whole-layer default provenance, and the default ARAP options, because a stored
+rig keeps the concrete values recorded with its mesh. Switching
 cage re-defaults the target edge to the new mode's value (outer 3.0 / ink 1.0), replacing any
 custom density. Undo/redo covers pin, mesh, and solver edits; loads start a fresh history.
 The layout is reviewed at 1440px and supports down to 1024px with no horizontal overflow;
@@ -313,9 +317,11 @@ Planning and review artifacts:
 
 These are documented in detail in the technical approach and reviews:
 
-- **Thin bridges and ARAP inversion.** The default 0.5-unit dilation joins the fixture into one
-  deformable component, and the outer cage reduces slivers (2 sub-5° triangles versus 173 in
-  the ink cage). Thin regions can still invert under ARAP on aggressive poses; the solver keeps
+- **Thin bridges and ARAP inversion.** On the 82-unit reference fixture the 0.5-unit dilation
+  floor joins the ink into one deformable component, and the outer cage reduces slivers (2
+  sub-5° triangles versus 173 in the ink cage); large documents get a larger, scale-derived
+  dilation instead of the 0.5 floor. Thin regions can still invert under ARAP on aggressive
+  poses; the solver keeps
   that finite folded ARAP result and surfaces `arap-inverted-triangles`. The committed example
   pose is the documented case: 5 inverted triangles under the default whole-layer solve.
   Non-finite output is never rendered as geometry — it throws a `SolveError`
@@ -324,7 +330,11 @@ These are documented in detail in the technical approach and reviews:
   documented band-memory budget (`SPARSE_CHOLESKY_MAX_BAND_VALUES = 4_194_304` values, ~32 MB)
   and no iterative fallback. A rest mesh whose reduced system would exceed that budget raises a
   `SolveError` (`linear-system-too-large`); rebuild the mesh at a coarser Target edge length (or
-  lower the mesh density) to solve it. The editor surfaces the failure as `solver-failed` and
+  lower the mesh density) to solve it. Fresh imports are additionally protected by a conservative
+  12,000-vertex auto-coarsening guard, but that guard is a gross safety net, not a feasibility
+  proof: a mesh under the vertex budget can still produce a system the band-memory ceiling
+  rejects, so `linear-system-too-large` remains possible and authoritative. The editor surfaces
+  the failure as `solver-failed` and
   keeps the previous pose instead of throwing out of the event handler.
 - **Whole-layer ARAP is global by default.** Whole layer is the Photopea-style default: it avoids
   the local region freeze and spikes, but distant marks move with the pose (measured mean 9.324
