@@ -76,7 +76,8 @@ Run all commands from the repository root.
 | `npm run dev:editor` | Start the editor with Vite at <http://localhost:24780>. |
 | `npm run dev:bridge` | Start the local remote-control bridge at <http://127.0.0.1:4789>. |
 | `npm run dev:simple-animation` | Start the simple-animation example with Vite at <http://localhost:4783>. |
-| `npm run build` | Build core (`tsc`), then the view package (`tsc`), then the editor and simple-animation (Vite). |
+| `npm run dev:live-coding` | Start the live-coding sketch IDE with Vite at <http://localhost:4784> (see [Live coding](apps/live-coding/README.md)). |
+| `npm run build` | Build core (`tsc`), then the view package (`tsc`), then the editor, simple-animation, and live-coding (Vite). |
 | `npm run typecheck` | TypeScript check for the root configs and every workspace. |
 | `npm test` | Run Vitest unit, fixture, rig, and read-only visual tests. |
 | `npm run test:e2e` | Run the editor Playwright project; starts the editor dev server (24780) and test bridge (24781). |
@@ -86,9 +87,9 @@ Run all commands from the repository root.
 
 Notes:
 
-- The dev servers use strict ports **24780** (editor), **4783** (simple-animation), and **4789**
-  (bridge). Playwright starts the editor and a test bridge on port **24781**. Set
-  `BIG_RIG_EDITOR_PORT` or `BIG_RIG_BRIDGE_TEST_PORT` to override test ports.
+- The dev servers use strict ports **24780** (editor), **4783** (simple-animation), **4784**
+  (live-coding), and **4789** (bridge). Playwright starts the editor and a test bridge on port
+  **24781**. Set `BIG_RIG_EDITOR_PORT` or `BIG_RIG_BRIDGE_TEST_PORT` to override test ports.
 - `npm test` is read-only by default. M3 visual evidence can be regenerated explicitly with
   `M3_WRITE_EVIDENCE=1` (see the M3 review); ordinary test runs do not rewrite evidence.
 - Playwright needs its Chromium download once per environment; browser installation is not
@@ -177,7 +178,9 @@ npm run dev:bridge
 ```
 
 `?bridge=off` disables the connection. The editor shows `Bridge: off|connecting|connected|error`
-in the status bar and pushes project state to the bridge.
+in the status bar and pushes project state to the bridge. For a browser-based way to drive the
+editor, run `npm run dev:live-coding` and write a sketch that sends commands through the same bridge
+(see [Live coding](apps/live-coding/README.md)).
 
 Commands move pins/groups on a layer. `translate` uses current positions; `setOffset` uses rest
 positions and is drift-free. `reset` resets a layer; `selectLayer` changes the batch target for
@@ -270,6 +273,7 @@ big_rig/
 ├── packages/view/          # @big-rig/view: browser mount/paint render layer
 ├── apps/editor/            # @big-rig/editor: React + Vite document-first editor
 ├── apps/simple-animation/  # @big-rig/simple-animation: minimal vanilla TS + Vite example
+├── apps/live-coding/       # @big-rig/live-coding: CodeMirror sketch IDE driving the bridge
 ├── fixtures/               # source SVGs, v3 projects, combined posed export, fixture README
 ├── docs/                   # technical approach, rig format, UI guidelines
 ├── scripts/                # fixture generator, bridge, remote demo, bridge tests
@@ -296,6 +300,9 @@ Package boundaries:
 - **`apps/simple-animation`** — a minimal vanilla TypeScript/Vite consumer that loads two v3
   projects, mounts every visible layer through `@big-rig/view` inside a placement group, and
   animates named groups. It reimplements no mesh, solver, or export logic.
+- **`apps/live-coding`** — a vanilla TypeScript/Vite + CodeMirror sketch IDE and pure bridge HTTP
+  client. It sends the four remote ops to a running editor; it imports no `@big-rig/*` package,
+  keeps no local render engine, and duplicates its small wire-type/client layer.
 - **`fixtures`** — canonical source artwork plus generated v3 projects and a combined posed SVG.
   They are generated through the public core pipeline, not hand-authored; see
   [`fixtures/README.md`](fixtures/README.md).
@@ -315,6 +322,8 @@ Package boundaries:
 - [Fixture guide](fixtures/README.md) — v3 project pins/groups, generation, and loading.
 - [Simple animation](apps/simple-animation/README.md) — a minimal `requestAnimationFrame`
   animation example driving the view render API.
+- [Live coding](apps/live-coding/README.md) — the CodeMirror sketch IDE, its `draw(t)`/builder API,
+  and how it drives the editor through the remote bridge.
 
 Planning and review artifacts:
 

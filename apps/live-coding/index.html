@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Live-coding sketch IDE that drives the big_rig editor through the local bridge."
+    />
+    <title>big_rig live coding</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+
+      body {
+        background: #17181c;
+        color: #e6e1d8;
+        font:
+          13px/1.5 system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
+      }
+
+      #app {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(20rem, 26rem);
+        height: 100%;
+        overflow: hidden;
+      }
+
+      #editor {
+        min-width: 0;
+        overflow: hidden;
+        background: #17181c;
+        border-right: 1px solid #2a2d35;
+      }
+
+      #editor .cm-editor {
+        height: 100%;
+      }
+
+      #sidebar {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        min-width: 0;
+        background: #131417;
+      }
+
+      #controls {
+        display: grid;
+        gap: 0.75rem;
+        padding: 1rem;
+        border-bottom: 1px solid #2a2d35;
+      }
+
+      .controls-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+
+      button {
+        padding: 0.4rem 0.7rem;
+        border: 1px solid #3a3f4b;
+        border-radius: 4px;
+        background: #22252d;
+        color: #e6e1d8;
+        font: inherit;
+        cursor: pointer;
+      }
+
+      button:hover:not(:disabled) {
+        background: #2b2f39;
+        border-color: #555c6b;
+      }
+
+      button:disabled {
+        cursor: not-allowed;
+        opacity: 0.4;
+      }
+
+      .auto-run {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        color: #b9bdc7;
+        cursor: pointer;
+      }
+
+      .auto-run input {
+        accent-color: #f5c56b;
+      }
+
+      .bridge-url {
+        margin: 0;
+        color: #8b909c;
+        overflow-wrap: anywhere;
+      }
+
+      #bridge-url {
+        color: #f5c56b;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      .stats {
+        margin: 0;
+        color: #8b909c;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 11px;
+      }
+
+      #status {
+        min-height: 0;
+        padding: 0.75rem 1rem;
+        overflow-y: auto;
+        background: #111216;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+      }
+
+      .status-line {
+        padding: 0.125rem 0;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
+
+      .status-info {
+        color: #c8ccd4;
+      }
+
+      .status-warn {
+        color: #e5c07b;
+      }
+
+      .status-error {
+        color: #e06c75;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <main id="editor" aria-label="Sketch editor"></main>
+      <aside id="sidebar">
+        <section id="controls">
+          <div class="controls-row">
+            <button id="run-button" type="button">Run</button>
+            <button id="stop-button" type="button">Stop</button>
+            <button id="reset-button" type="button">Reset pose</button>
+          </div>
+          <label class="auto-run">
+            <input id="auto-run" type="checkbox" />
+            Auto-run on edit
+          </label>
+          <p class="bridge-url">Bridge: <code id="bridge-url">...</code></p>
+          <p id="stats" class="stats">Idle</p>
+        </section>
+        <section id="status" aria-label="Status log" aria-live="polite"></section>
+      </aside>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

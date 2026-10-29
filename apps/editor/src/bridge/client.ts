@@ -8,6 +8,11 @@ import type {
 const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:4789';
 const PROBE_TIMEOUT_MS = 1500;
 const RETRY_MS = 3000;
+/**
+ * Cap the paint wait so a hidden or occluded tab (where rAF is throttled or
+ * paused) still acks before the bridge's 2 s ack timeout.
+ */
+const PAINT_BARRIER_TIMEOUT_MS = 250;
 
 function trimUrl(url: string): string {
   return url.replace(/\/+$/, '');
@@ -15,12 +20,35 @@ function trimUrl(url: string): string {
 
 /** Wait for the browser to paint after a remote batch, when available. */
 function paintBarrier(): Promise<void> {
-  if (typeof requestAnimationFrame === 'function') {
-    return new Promise((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    });
+  if (typeof requestAnimationFrame !== 'function') {
+    return new Promise((resolve) => setTimeout(resolve, 0));
   }
-  return new Promise((resolve) => setTimeout(resolve, 0));
+  // A hidden document produces no paint; ack immediately so the bridge's
+  // single-flight queue keeps moving instead of timing out every batch.
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const handles: number[] = [];
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      if (typeof cancelAnimationFrame === 'function') {
+        for (const handle of handles) cancelAnimationFrame(handle);
+      }
+      resolve();
+    };
+    timer = setTimeout(finish, PAINT_BARRIER_TIMEOUT_MS);
+    handles.push(
+      requestAnimationFrame(() => {
+        if (settled) return;
+        handles.push(requestAnimationFrame(finish));
+      }),
+    );
+  });
 }
 
 /** Resolve the bridge URL from `?bridge=`, then VITE_BIG_RIG_BRIDGE, then default. */

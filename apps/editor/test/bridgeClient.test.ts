@@ -195,4 +195,72 @@ describe('bridge client', () => {
     client.dispose();
     expect(FakeEventSource.instances[0]?.closed).toBe(true);
   });
+
+  it('16. acks without waiting for paint while the document is hidden', async () => {
+    const statuses: BridgeStatus[] = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/health')) return new Response('{}', { status: 200 });
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('EventSource', FakeEventSource);
+    vi.stubGlobal('document', { visibilityState: 'hidden' });
+    // A hidden tab may have rAF paused; the ack must not depend on it firing.
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+
+    const client = connectBridge({
+      url: 'http://bridge:9',
+      onCommands: () => ({ ok: true, seq: 11, results: [] }),
+      getState: () => STATE,
+      onStatus: (status) => statuses.push(status),
+    });
+
+    await flush();
+    const source = FakeEventSource.instances[0]!;
+    source.open();
+    await flush();
+    fetchMock.mockClear();
+
+    source.emitCommands({ seq: 11, commands: [{ op: 'reset' }] });
+    await flush();
+
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/ack'))).toBe(true);
+    expect(statuses.at(-1)?.state).toBe('connected');
+
+    client.dispose();
+  });
+
+  it('17. caps the paint wait when rAF is throttled in a visible document', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/health')) return new Response('{}', { status: 200 });
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('EventSource', FakeEventSource);
+    vi.stubGlobal('document', { visibilityState: 'visible' });
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+
+    const client = connectBridge({
+      url: 'http://bridge:9',
+      onCommands: () => ({ ok: true, seq: 12, results: [] }),
+      getState: () => STATE,
+      onStatus: () => undefined,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    const source = FakeEventSource.instances[0]!;
+    source.open();
+    await vi.advanceTimersByTimeAsync(0);
+    fetchMock.mockClear();
+
+    source.emitCommands({ seq: 12, commands: [{ op: 'reset' }] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/ack'))).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(300);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/ack'))).toBe(true);
+
+    client.dispose();
+  });
 });
