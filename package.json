@@ -22,7 +22,8 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:editor": "playwright test --project=editor",
-    "bench": "vitest bench"
+    "bench": "vitest bench",
+    "svg:prepare": "node scripts/svg-prepare.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
@@ -31,6 +32,8 @@
     "@types/pngjs": "^6.0.5",
     "pixelmatch": "^8.0.0",
     "pngjs": "^7.0.0",
+    "svgo": "^4.1.0",
+    "svgpath": "^2.6.0",
     "typescript": "^7.0.2",
     "vitest": "^5.0.5"
   }
