@@ -8,6 +8,14 @@
  * wide/tall pose), falling back to the layer's working viewBox, so layer-local
  * coordinates map 1:1 into artboard space.
  *
+ * The root viewBox starts from the project artboard and grows to the union of
+ * every exported layer's placed bounds. Each layer contributes both its placed
+ * viewBox and the placed bounds of its actual painted content (paths, shapes,
+ * and images, including stroke width), so artwork drawn outside the layer
+ * viewBox is not cropped. The artboard is set from the first imported layer and
+ * is not recomputed as layers are added, so a layer that is placed or posed
+ * outside it would otherwise be cropped on export.
+ *
  * Export never solves, converges, or mutates a session: it reads the current
  * deformation field and the exported XML only. Hidden layers are skipped unless
  * `includeHidden` is set, and their export problems never throw.
@@ -16,11 +24,9 @@
 import type { Document, Node } from '@xmldom/xmldom';
 
 import type { Warning } from '../types.js';
-import {
-  exportSvg,
-  SvgExportValidationError,
-  type ExportResult,
-} from '../svg/export.js';
+import type { Bounds } from '../geometry/bezier.js';
+import { exportSvg, SvgExportValidationError, type ExportResult } from '../svg/export.js';
+import { svgContentBounds } from '../svg/contentBounds.js';
 import { parseViewBox, type ViewBox } from '../svg/units.js';
 import {
   parseXmlDocument,
@@ -55,6 +61,88 @@ function isValidViewBox(viewBox: ViewBox | null): viewBox is ViewBox {
 
 function formatViewBox(viewBox: ViewBox): string {
   return `${viewBox.x} ${viewBox.y} ${viewBox.width} ${viewBox.height}`;
+}
+
+interface ExportBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+function viewBoxBounds(viewBox: ViewBox): ExportBounds {
+  return {
+    minX: viewBox.x,
+    minY: viewBox.y,
+    maxX: viewBox.x + viewBox.width,
+    maxY: viewBox.y + viewBox.height,
+  };
+}
+
+/** Bounds of a layer-local viewBox after its placement transform. */
+function placedViewBoxBounds(
+  viewBox: ViewBox,
+  placement: ProjectLayer['placement'],
+): ExportBounds {
+  const minX = placement.x + viewBox.x * placement.scale;
+  const minY = placement.y + viewBox.y * placement.scale;
+  return {
+    minX,
+    minY,
+    maxX: minX + viewBox.width * placement.scale,
+    maxY: minY + viewBox.height * placement.scale,
+  };
+}
+
+/** Bounds of layer-local painted content after the same placement transform. */
+function placedContentBounds(
+  bounds: Bounds,
+  placement: ProjectLayer['placement'],
+): ExportBounds {
+  const minX = placement.x + bounds.minX * placement.scale;
+  const minY = placement.y + bounds.minY * placement.scale;
+  return {
+    minX,
+    minY,
+    maxX: placement.x + bounds.maxX * placement.scale,
+    maxY: placement.y + bounds.maxY * placement.scale,
+  };
+}
+
+function isFiniteExportBounds(bounds: ExportBounds): boolean {
+  return (
+    Number.isFinite(bounds.minX) &&
+    Number.isFinite(bounds.minY) &&
+    Number.isFinite(bounds.maxX) &&
+    Number.isFinite(bounds.maxY)
+  );
+}
+
+function includeBounds(target: ExportBounds, source: ExportBounds): void {
+  if (source.minX < target.minX) target.minX = source.minX;
+  if (source.minY < target.minY) target.minY = source.minY;
+  if (source.maxX > target.maxX) target.maxX = source.maxX;
+  if (source.maxY > target.maxY) target.maxY = source.maxY;
+}
+
+function boundsViewBox(bounds: ExportBounds, fallback: ViewBox): ViewBox {
+  // Keep the exact artboard values when nothing expanded it; subtracting the
+  // union edges can otherwise shave a floating-point bit off width/height.
+  if (
+    bounds.minX === fallback.x &&
+    bounds.minY === fallback.y &&
+    bounds.maxX === fallback.x + fallback.width &&
+    bounds.maxY === fallback.y + fallback.height
+  ) {
+    return fallback;
+  }
+
+  return {
+    x: bounds.minX,
+    y: bounds.minY,
+    width: bounds.maxX - bounds.minX,
+    height: bounds.maxY - bounds.minY,
+  };
 }
 
 function warningKey(warning: Warning): string {
@@ -124,11 +212,7 @@ export function exportProjectSVG(
     );
   }
 
-  const { x, y, width, height } = project.artboard;
-  outputRoot.setAttribute(
-    'viewBox',
-    formatViewBox({ x, y, width, height }),
-  );
+  const exportBounds = viewBoxBounds(project.artboard);
 
   const warnings: Warning[] = [];
   const seenWarnings = new Set<string>();
@@ -148,6 +232,17 @@ export function exportProjectSVG(
       );
     }
     const viewBox = resolveExportedViewBox(layer, exportedRoot);
+    includeBounds(exportBounds, placedViewBoxBounds(viewBox, layer.placement));
+
+    // The viewBox union preserves padding; painted content may still sit
+    // outside it, so union its placed bounds as well.
+    const contentBounds = svgContentBounds(exportedRoot);
+    if (contentBounds !== null) {
+      const placedContent = placedContentBounds(contentBounds, layer.placement);
+      if (isFiniteExportBounds(placedContent)) {
+        includeBounds(exportBounds, placedContent);
+      }
+    }
 
     const group = outputDocument.createElementNS(SVG_NS, 'g');
     group.setAttribute('data-layer-id', layer.id);
@@ -177,6 +272,10 @@ export function exportProjectSVG(
       'preserveAspectRatio',
       'overflow',
       'id',
+      // The app's CTMs/bounds deliberately treat the outer root transform as
+      // outside the root viewBox coordinate system. Copying it onto the nested
+      // SVG would apply it without bounds accounting and could crop the layer.
+      'transform',
     ]);
     for (const attribute of Array.from(exportedRoot.attributes)) {
       const name = attribute.name;
@@ -193,6 +292,11 @@ export function exportProjectSVG(
     group.appendChild(nested);
     outputRoot.appendChild(group);
   }
+
+  outputRoot.setAttribute(
+    'viewBox',
+    formatViewBox(boundsViewBox(exportBounds, project.artboard)),
+  );
 
   return {
     svg: serializeXmlDocument(outputDocument),

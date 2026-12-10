@@ -6,3 +6,4 @@ export * from './units.js';
 export * from './reconstruct.js';
 export * from './preview.js';
 export * from './export.js';
+export * from './contentBounds.js';

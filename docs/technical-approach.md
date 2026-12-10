@@ -55,12 +55,17 @@ re-center the layer. The artboard is a project property and is not recomputed wh
 
 ## Project export mapping
 
-`exportProjectSVG` writes one root `<svg>` with the artboard viewBox and one
+`exportProjectSVG` writes one root `<svg>` and one
 `<g data-layer-id data-layer-name transform="translate(x y) scale(s)">` per visible layer. Inside
 each group is the layer's single-layer `exportSvg` result as a nested
 `<svg x="vx" y="vy" width="vw" height="vh" viewBox="vx vy vw vh" overflow="visible">`. The nested
 viewBox comes from the exported layer root, so a pose-driven viewBox expansion moves with it and
-layer-local coordinates map 1:1 into artboard space. Hidden layers are omitted by default. The
+layer-local coordinates map 1:1 into artboard space. The root viewBox starts at the project
+artboard and grows to the union of every exported layer's placed viewBox and its actual placed
+painted content — paths, shapes, and images, with stroke width included — so artwork drawn outside
+a layer's viewBox is never cropped. `<text>` and `<use>` are not measured directly; their content is
+covered only by the layer viewBox union (opacity, filters, markers, and clip/mask effects are also
+not measured). Hidden layers are omitted by default. The
 editor preview uses the same placement-group plus nested-SVG nesting, which is why export is
 WYSIWYG.
 

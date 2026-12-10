@@ -117,6 +117,18 @@ describe('exportProjectSVG', () => {
     expect(paths[0]!.getAttribute('d')).toBe(parsed.paths[0]!.originalPathData);
   });
 
+  it('does not copy a source root transform onto the nested SVG', () => {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" ' +
+      'transform="translate(100 0)">' +
+      '<path d="M0 0 H10 V10 H0 Z" fill="#000"/></svg>';
+    const project = makeProject([layer('layer-1', 'body', sessionFrom(svg, 'body.svg'))]);
+
+    const root = parseRoot(exportProjectSVG(project).svg);
+    const nested = nestedSvg(childGroups(root)[0]!);
+    expect(nested.getAttribute('transform')).toBeNull();
+  });
+
   it('exports two layers in project order with their placements', () => {
     const project = makeProject([
       layer('layer-1', 'body', sessionFrom(SQUARE_SVG, 'body.svg')),
@@ -168,6 +180,62 @@ describe('exportProjectSVG', () => {
     expect(nested.getAttribute('viewBox')).toBe(
       `${exportedViewBox!.x} ${exportedViewBox!.y} ${exportedViewBox!.width} ${exportedViewBox!.height}`,
     );
+  });
+
+  it('expands the root viewBox to include a layer placed outside the artboard', () => {
+    const project = makeProject([
+      layer('layer-1', 'body', sessionFrom(SQUARE_SVG, 'body.svg'), {
+        placement: { x: 20, y: -5, scale: 2 },
+      }),
+    ]);
+
+    const root = parseRoot(exportProjectSVG(project).svg);
+    expect(root.getAttribute('viewBox')).toBe('0 -5 40 20');
+  });
+
+  it('expands the root viewBox when a pose expands a layer viewBox', () => {
+    const session = sessionFrom(SQUARE_SVG, 'body.svg');
+    const pin = session.addPin({ x: 10, y: 10, name: 'corner' });
+    session.setPinPosition(pin.id, 30, 30);
+
+    const project = makeProject([layer('layer-1', 'body', session)]);
+    const layerExport = exportSvg(session.parsed, session.getDeformationField());
+    const layerViewBox = parseViewBox(
+      parseRoot(layerExport.svg).getAttribute('viewBox'),
+    );
+    expect(layerViewBox).not.toBeNull();
+
+    const rootViewBox = parseViewBox(
+      parseRoot(exportProjectSVG(project).svg).getAttribute('viewBox'),
+    );
+    expect(rootViewBox).not.toBeNull();
+    expect(rootViewBox!.x).toBeLessThanOrEqual(layerViewBox!.x);
+    expect(rootViewBox!.y).toBeLessThanOrEqual(layerViewBox!.y);
+    expect(rootViewBox!.x + rootViewBox!.width).toBeGreaterThanOrEqual(
+      layerViewBox!.x + layerViewBox!.width,
+    );
+    expect(rootViewBox!.y + rootViewBox!.height).toBeGreaterThanOrEqual(
+      layerViewBox!.y + layerViewBox!.height,
+    );
+  });
+
+  it('does not expand the root viewBox for hidden layers unless included', () => {
+    const project = makeProject([
+      layer('layer-1', 'body', sessionFrom(SQUARE_SVG, 'body.svg')),
+      layer('layer-2', 'face', sessionFrom(SQUARE_SVG, 'face.svg'), {
+        visible: false,
+        placement: { x: 50, y: 50, scale: 2 },
+      }),
+    ]);
+
+    expect(
+      parseRoot(exportProjectSVG(project).svg).getAttribute('viewBox'),
+    ).toBe('0 0 10 10');
+    expect(
+      parseRoot(exportProjectSVG(project, { includeHidden: true }).svg).getAttribute(
+        'viewBox',
+      ),
+    ).toBe('0 0 70 70');
   });
 
   it('skips hidden layers by default and includes them with includeHidden', () => {
@@ -300,5 +368,131 @@ describe('exportProjectSVG', () => {
 
     const codes = new Set(exportProjectSVG(project).warnings.map((warning) => warning.code));
     expect(codes).toEqual(new Set(['unsupported-content']));
+  });
+
+  it('expands the root viewBox for painted paths outside the layer viewBox', () => {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+      '<path d="M0 0 H20 V20 H0 Z" fill="#000"/></svg>';
+    const project = makeProject([layer('layer-1', 'body', sessionFrom(svg, 'body.svg'))]);
+
+    expect(parseRoot(exportProjectSVG(project).svg).getAttribute('viewBox')).toBe(
+      '0 0 20 20',
+    );
+  });
+
+  it('expands the root viewBox when a stroke leaves the layer viewBox', () => {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+      '<path d="M0 0 H10" fill="none" stroke="#000" stroke-width="4" ' +
+      'stroke-linejoin="round"/></svg>';
+    const project = makeProject([layer('layer-1', 'body', sessionFrom(svg, 'body.svg'))]);
+
+    expect(parseRoot(exportProjectSVG(project).svg).getAttribute('viewBox')).toBe(
+      '-2 -2 14 12',
+    );
+  });
+
+  it('expands a default-miter stroke by the stroke width, not the miter limit', () => {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+      '<path d="M0 0 H10" fill="none" stroke="#000" stroke-width="4"/></svg>';
+    const project = makeProject([layer('layer-1', 'body', sessionFrom(svg, 'body.svg'))]);
+
+    expect(parseRoot(exportProjectSVG(project).svg).getAttribute('viewBox')).toBe(
+      '-2 -2 14 12',
+    );
+  });
+
+  it('includes sharp miter tips but caps them at stroke-miterlimit', () => {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+      '<path d="M0 0 L10 0 L0 1" fill="none" stroke="#000" stroke-width="4"/></svg>';
+    const project = makeProject([layer('layer-1', 'body', sessionFrom(svg, 'body.svg'))]);
+
+    const viewBox = parseViewBox(
+      parseRoot(exportProjectSVG(project).svg).getAttribute('viewBox'),
+    );
+    expect(viewBox).not.toBeNull();
+    const maxX = viewBox!.x + viewBox!.width;
+    // The join at (10, 0) caps at 10 + (4 / 2) * 4 = 18.
+    expect(maxX).toBeGreaterThan(12);
+    expect(maxX).toBeLessThanOrEqual(18);
+  });
+
+  it('expands the root viewBox for rect and circle geometry outside the layer viewBox', () => {
+    const rectSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+      '<rect x="15" width="5" height="5" fill="red"/></svg>';
+    const rectProject = makeProject([
+      layer('layer-1', 'body', sessionFrom(rectSvg, 'rect.svg')),
+    ]);
+    expect(parseRoot(exportProjectSVG(rectProject).svg).getAttribute('viewBox')).toBe(
+      '0 0 20 10',
+    );
+
+    const circleSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+      '<circle cx="5" cy="20" r="5" fill="red"/></svg>';
+    const circleProject = makeProject([
+      layer('layer-1', 'body', sessionFrom(circleSvg, 'circle.svg')),
+    ]);
+    expect(parseRoot(exportProjectSVG(circleProject).svg).getAttribute('viewBox')).toBe(
+      '0 0 10 25',
+    );
+
+    const polylineSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+      '<polyline points="15,0 20,0 20,5" fill="red"/></svg>';
+    const polylineProject = makeProject([
+      layer('layer-1', 'body', sessionFrom(polylineSvg, 'polyline.svg')),
+    ]);
+    expect(
+      parseRoot(exportProjectSVG(polylineProject).svg).getAttribute('viewBox'),
+    ).toBe('0 0 20 10');
+  });
+
+  it('ignores unpainted and display:none content but includes hidden layers on request', () => {
+    const unpainted =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+      '<path d="M0 0 H30 V30 H0 Z" fill="none"/></svg>';
+    const displayNone =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+      '<path d="M0 0 H40 V40 H0 Z" fill="#000" display="none"/></svg>';
+    const hiddenPainted =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+      '<path d="M0 0 H50 V50 H0 Z" fill="#000"/></svg>';
+
+    const project = makeProject([
+      layer('layer-1', 'unpainted', sessionFrom(unpainted, 'unpainted.svg')),
+      layer('layer-2', 'display-none', sessionFrom(displayNone, 'display-none.svg')),
+      layer('layer-3', 'hidden', sessionFrom(hiddenPainted, 'hidden.svg'), {
+        visible: false,
+      }),
+    ]);
+
+    expect(parseRoot(exportProjectSVG(project).svg).getAttribute('viewBox')).toBe(
+      '0 0 10 10',
+    );
+    expect(
+      parseRoot(exportProjectSVG(project, { includeHidden: true }).svg).getAttribute(
+        'viewBox',
+      ),
+    ).toBe('0 0 50 50');
+  });
+
+  it('applies placement and scale to painted content bounds', () => {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+      '<path d="M0 0 H20 V20 H0 Z" fill="#000"/></svg>';
+    const project = makeProject([
+      layer('layer-1', 'body', sessionFrom(svg, 'body.svg'), {
+        placement: { x: 100, y: 200, scale: 2 },
+      }),
+    ]);
+
+    expect(parseRoot(exportProjectSVG(project).svg).getAttribute('viewBox')).toBe(
+      '0 0 140 240',
+    );
   });
 });

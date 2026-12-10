@@ -383,9 +383,11 @@ removed silently.
   dirty on success, and adds no history. The unsaved-changes prompt offers **Save Project**
   (initial focus), **Discard**, and **Cancel**; a successful save continues the deferred
   import/load.
-- **Export SVG** writes one combined document with the project artboard and one placement group
-  per visible layer; hidden layers are excluded. The status message reports the file name and
-  size.
+- **Export SVG** writes one combined document with one placement group per visible layer; hidden
+  layers are excluded. The root viewBox starts at the project artboard and expands to include every
+  exported layer's placed viewBox and actual placed painted content (paths, shapes, and images;
+  strokes included), so artwork outside a layer viewBox is not cropped. The status message reports
+  the file name and size.
 - **Help** (canvas-toolbar `?` button or the `?` key) opens a modal grouped reference — Pins,
   View, History — with platform-aware modifier labels. `Close` is the initial focus; Escape closes
   and focus returns to the Help button. There is no permanent shortcut reference in the shell.

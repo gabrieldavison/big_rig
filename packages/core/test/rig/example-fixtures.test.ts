@@ -247,8 +247,10 @@ describe('committed example fixtures', () => {
     expect(posedSvg).not.toMatch(/\b(?:NaN|Infinity)\b/i);
 
     const root = parseRoot(posedSvg);
+    // The saved pose grows the layer viewBox beyond the project artboard, so
+    // the combined root grows with it instead of cropping the posed artwork.
     expect(root.getAttribute('viewBox')).toBe(
-      `${SOURCE_VIEWBOX[0]} ${SOURCE_VIEWBOX[1]} ${SOURCE_VIEWBOX[2]} ${SOURCE_VIEWBOX[3]}`,
+      `${POSED_VIEWBOX[0]} ${POSED_VIEWBOX[1]} ${POSED_VIEWBOX[2]} ${POSED_VIEWBOX[3]}`,
     );
     const group = layerGroup(root);
     expect(group.getAttribute('data-layer-id')).toBe('layer-1');
