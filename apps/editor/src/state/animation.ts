@@ -23,6 +23,11 @@ export interface AnimationState {
   playing: boolean;
   /** Wrap playback from the last frame back to the first. */
   loop: boolean;
+  /**
+   * Write a moved pin's absolute position into every later frame (session-only,
+   * on by default). The active frame itself is captured on frame switch.
+   */
+  propagateEdits: boolean;
 }
 
 export const initialAnimationState: AnimationState = {
@@ -31,6 +36,7 @@ export const initialAnimationState: AnimationState = {
   fps: 12,
   playing: false,
   loop: false,
+  propagateEdits: true,
 };
 
 /** Snapshot every layer's pin positions, keyed by layer id then pin id. */
@@ -52,6 +58,120 @@ export function setFramePose(project: RigProject, pose: FramePose): void {
     layer.session.resetPose();
     layer.session.setPins(pose[layer.id] ?? {});
   }
+}
+
+/**
+ * Whether a stored frame pose still matches the live project pose.
+ *
+ * Compares layer/pin keys and coordinates without allocating, including extra
+ * keys in either direction. Used to keep the frame list reference stable while
+ * playback re-applies an unchanged pose.
+ */
+export function framePoseMatchesProject(
+  project: RigProject,
+  pose: FramePose,
+): boolean {
+  if (Object.keys(pose).length !== project.layers.length) return false;
+  for (const layer of project.layers) {
+    const pins = pose[layer.id];
+    if (pins === undefined) return false;
+    if (Object.keys(pins).length !== layer.session.pins.length) return false;
+    for (const pin of layer.session.pins) {
+      const position = pins[pin.id];
+      if (position === undefined) return false;
+      if (position[0] !== pin.position.x || position[1] !== pin.position.y) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/** One pin whose live position should be written into later frames. */
+export interface PinPoseChange {
+  layerId: string;
+  pinId: string;
+  position: [number, number];
+}
+
+/**
+ * Pins in `current` whose position is new or different from `previous`.
+ *
+ * Only layers/pins present in `current` are considered; removed pins do not
+ * produce a change. Returned positions are fresh tuples.
+ */
+export function framePoseChanges(
+  previous: FramePose,
+  current: FramePose,
+): PinPoseChange[] {
+  const changes: PinPoseChange[] = [];
+  for (const [layerId, pins] of Object.entries(current)) {
+    const previousPins = previous[layerId];
+    for (const [pinId, position] of Object.entries(pins)) {
+      const before = previousPins?.[pinId];
+      if (
+        before !== undefined &&
+        before[0] === position[0] &&
+        before[1] === position[1]
+      ) {
+        continue;
+      }
+      changes.push({ layerId, pinId, position: [position[0], position[1]] });
+    }
+  }
+  return changes;
+}
+
+function clonePose(pose: FramePose): FramePose {
+  const copy: FramePose = {};
+  for (const [layerId, pins] of Object.entries(pose)) {
+    const layerPins: Record<string, [number, number]> = {};
+    for (const [pinId, position] of Object.entries(pins)) {
+      layerPins[pinId] = [position[0], position[1]];
+    }
+    copy[layerId] = layerPins;
+  }
+  return copy;
+}
+
+/**
+ * Overwrite `changes` in every frame with index greater than `fromIndex`.
+ *
+ * Returns a new array only when something changed, else the same array. Never
+ * mutates the inputs: each written pose is copied and each written tuple is a
+ * fresh array, so frames never share position arrays.
+ */
+export function propagatePinChanges(
+  frames: readonly AnimationFrame[],
+  fromIndex: number,
+  changes: readonly PinPoseChange[],
+): AnimationFrame[] {
+  if (changes.length === 0) return frames as AnimationFrame[];
+  let result: AnimationFrame[] | null = null;
+  for (let index = fromIndex + 1; index < frames.length; index += 1) {
+    const frame = frames[index];
+    if (frame === undefined) continue;
+    let pose: FramePose | null = null;
+    for (const change of changes) {
+      const current =
+        pose?.[change.layerId]?.[change.pinId] ??
+        frame.pose[change.layerId]?.[change.pinId];
+      if (
+        current !== undefined &&
+        current[0] === change.position[0] &&
+        current[1] === change.position[1]
+      ) {
+        continue;
+      }
+      if (pose === null) pose = clonePose(frame.pose);
+      const layerPins = pose[change.layerId] ?? (pose[change.layerId] = {});
+      layerPins[change.pinId] = [change.position[0], change.position[1]];
+    }
+    if (pose === null) continue;
+    if (result === null) result = frames.slice();
+    result[index] = { ...frame, pose };
+  }
+  return result ?? (frames as AnimationFrame[]);
 }
 
 /** Set and fully converge every layer to `pose` (deterministic frame apply). */

@@ -34,8 +34,9 @@ project and combined posed export are included beside it.
   both the editor and the simple-animation example;
 - session-only stop-motion: the Animation inspector tab captures frames of whole-scene pin poses,
   previews the previous frame as an onion-skin ghost, plays them back at 1–60 fps (with an optional
-  session-only Loop), and exports every frame as a numbered SVG inside one ZIP; frames are never
-  written to the project;
+  session-only Loop), and exports every frame as a numbered SVG inside one ZIP; moving a pin while
+  a frame is selected writes that pin into every later frame (on by default, toggleable), and frames
+  are never written to the project;
 - deterministic: the same source, mesh options, pins, starting pose, and edit sequence produce the same geometry. A pointer-up that follows a live drag continues the preview with a small bounded budget; a commit with no continuation source (fresh load, reset, or a mesh change) runs the full convergence solve from rest. A warm-start pose survives pin-set and solver-option changes because it is just `x, y` per vertex, and full convergence still reaches the configured tolerance; a bare solver call with no warm start remains cold from rest. Export is **WYSIWYG**: it serializes exactly the visible pose, and a full-convergence refine is an explicit `session.solve({ converge: true })` call rather than a hidden export side effect.
 
 **It is not**

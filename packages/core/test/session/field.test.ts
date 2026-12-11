@@ -16,6 +16,8 @@ import {
   meshBounds,
   nearestTrianglePoint,
   parseSvg,
+  prepareArap,
+  stepArap,
   triangleBarycentric,
   triangleSignedArea,
   validateMesh,
@@ -733,6 +735,43 @@ describe('session deformation field', () => {
     expect(session.pins).toHaveLength(1);
     expect(session.warnings).toHaveLength(warningCount + 1);
     expect(session.warnings.at(-1)?.code).toBe('pin-outside-posed-mesh');
+  });
+});
+
+describe('adoptDeformationField', () => {
+  it('installs a cached field without solving and adopts its warm start', () => {
+    const session = sessionFrom(gridMesh(4, 4));
+    const pin = session.addPin({ x: 2, y: 2 });
+    session.setPinPosition(pin.id, 3.5, 2.5);
+    const solved = session.solve({ converge: true });
+    expect(solved.isIdentity).toBe(false);
+
+    // Leave the cached field stale: reset and re-pose to a different target.
+    session.resetPose();
+    session.setPinPosition(pin.id, 1, 1);
+    expect(session.getDeformationField()).not.toBe(solved);
+
+    session.adoptDeformationField(solved);
+    expect(session.getDeformationField()).toBe(solved);
+    expect(session.isIdentity).toBe(solved.isIdentity);
+
+    // The adopted positions warm-start the next interactive step exactly.
+    const expected = stepArap(
+      prepareArap(session.mesh, session.pins, session.solver),
+      session.pins,
+      session.solver,
+      { previous: solved.positions },
+    );
+    const warmed = session.solve({ interactive: true });
+    expect(Array.from(warmed.positions)).toEqual(Array.from(expected.positions));
+  });
+
+  it('rejects a field built from a different rest mesh', () => {
+    const session = sessionFrom(gridMesh(4, 4));
+    const foreignMesh = gridMesh(3, 3);
+    const foreign = createDeformationField(foreignMesh, restPositions(foreignMesh));
+
+    expect(() => session.adoptDeformationField(foreign)).toThrow(RangeError);
   });
 });
 

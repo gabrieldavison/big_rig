@@ -541,16 +541,21 @@ then calls `setFramePose` for the target: `session.resetPose()` followed by
 `session.setPins(pose[layerId] ?? {})` on every layer, and finally
 `session.solve({ converge: true })`. Resetting first makes the result depend only on the captured
 pin coordinates, not on the pose left behind by a drag; the full convergence solve reproduces the
-same geometry on replay and export. Playback uses the same path on an interval, without pushing
-history or bumping `rig.revision`, and it skips a tick while a layer is unready. When the
+same geometry on replay and export. Solved renders are cached per frame/layer, keyed by the frame
+pose object and `rig.revision`; a cache hit adopts the solved field via
+`session.adoptDeformationField()` without re-running ARAP. The cache invalidates on rig revision
+changes (pin edits, solver/mesh changes, undo/redo), frame pose capture changes, project load, and
+frame deletion. Playback uses the same path on an interval, without pushing history or bumping
+`rig.revision`, and it skips a tick while a layer is unready. Unchanged outgoing frames keep the
+existing frame list reference, so ordinary ticks no longer rewrite `animation.frames`. When the
 session-only **Loop** setting is enabled, playback optionally wraps from the last frame to frame 0
 over that same frame-apply path instead of stopping.
 
-**Onion skin.** The ghost is the previous frame's pose, solved without disturbing the live
-session: for each layer, `session.snapshot()`, reset/set/solve from the ghost pose,
-`deformedPathData(..., { tolerance: PREVIEW_CURVE_TOLERANCE })`, then `session.restore(snapshot)`
-in a `finally`. The result is a separate, faint, pointer-transparent mount behind the active
-artwork; it is recomputed only when the timeline or layer set changes.
+**Onion skin.** The ghost is the previous frame's pose, reusing that frame's cached per-layer render
+instead of running a separate solve. On a cache miss it is computed offline under a
+`snapshot()`/`restore()` with the live field re-adopted afterwards, then cached for later frame
+applies. The result is a separate, faint, pointer-transparent mount behind the active artwork; it
+is recomputed only when the timeline, layer set, or a layer revision changes.
 
 **Frame export.** `buildFrameEntries` snapshots every layer session first, applies each frame pose,
 serializes it through the ordinary `exportProjectSVG` WYSIWYG pipeline, and restores every snapshot

@@ -10,6 +10,7 @@ interface AnimationPanelProps {
   onStep(delta: -1 | 1): void;
   onSetFps(fps: number): void;
   onSetLoop(loop: boolean): void;
+  onSetPropagate(propagate: boolean): void;
   onTogglePlay(): void;
   onExportFrames(): void;
 }
@@ -28,10 +29,11 @@ export function AnimationPanel({
   onStep,
   onSetFps,
   onSetLoop,
+  onSetPropagate,
   onTogglePlay,
   onExportFrames,
 }: AnimationPanelProps) {
-  const { frames, activeIndex, fps, playing, loop } = animation;
+  const { frames, activeIndex, fps, playing, loop, propagateEdits } = animation;
   const empty = frames.length === 0;
 
   return (
@@ -199,6 +201,16 @@ export function AnimationPanel({
             data-testid="animation-loop"
           />
           Loop
+        </label>
+
+        <label className="checkbox-row">
+          <input
+            type="checkbox"
+            checked={propagateEdits}
+            onChange={(event) => onSetPropagate(event.currentTarget.checked)}
+            data-testid="animation-propagate"
+          />
+          Propagate edits forward
         </label>
 
         <button

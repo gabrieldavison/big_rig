@@ -297,6 +297,17 @@ export interface RigSession {
   solve(options?: SolveOptions): DeformationField;
   /** The current deformation field; solves on demand when the cached one is stale. */
   getDeformationField(): DeformationField;
+  /**
+   * Install an already-solved deformation field without running ARAP.
+   *
+   * Intended for deterministic render caches: the caller solves a pose once,
+   * then reinstalls the exact field on later visits. The caller is responsible
+   * for matching the pin pose to the field; the field's positions are treated
+   * as immutable and are also adopted as the warm start for the next solve.
+   * Throws when the field was built for a different rest mesh or has the wrong
+   * number of positions.
+   */
+  adoptDeformationField(field: DeformationField): void;
   /** True when the current pose leaves every rest vertex exactly unchanged. */
   readonly isIdentity: boolean;
   /**
@@ -1012,6 +1023,26 @@ class RigSessionImpl implements RigSession {
 
   getDeformationField(): DeformationField {
     return this._field ?? this.solve();
+  }
+
+  adoptDeformationField(field: DeformationField): void {
+    if (field.restMesh !== this._mesh && !sameMeshData(field.restMesh, this._mesh)) {
+      throw new RangeError(
+        'Cannot adopt a deformation field built for a different rest mesh.',
+      );
+    }
+    const expectedLength = this._mesh.vertices.length * 2;
+    if (field.positions.length !== expectedLength) {
+      throw new RangeError(
+        `Cannot adopt a deformation field with ${field.positions.length} positions; expected ${expectedLength} (2 per rest vertex).`,
+      );
+    }
+
+    // The caller owns field construction and guarantees the pin pose matches.
+    // Treat its positions as immutable: no clone, no mutation.
+    this._field = field;
+    this._lastPositions = field.positions;
+    this._fieldIsCommitted = true;
   }
 
   addPinAtCurrent(x: number, y: number): Pin {

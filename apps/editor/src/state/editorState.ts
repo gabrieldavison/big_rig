@@ -44,12 +44,17 @@ import {
 import {
   buildFrameEntries,
   captureFramePose,
+  framePoseChanges,
+  framePoseMatchesProject,
   ghostPoseFor,
   initialAnimationState,
   nextFrameId,
+  propagatePinChanges,
   setFramePose,
+  type AnimationFrame,
   type AnimationState,
   type FramePose,
+  type PinPoseChange,
 } from './animation';
 import {
   mergeEditorWarnings,
@@ -284,12 +289,20 @@ export interface EditorStore {
   animationSetFps(fps: number): void;
   /** Enable or disable looping playback (session-only). */
   animationSetLoop(loop: boolean): void;
+  /** Write moved pins into every later frame (session-only). */
+  animationSetPropagate(propagate: boolean): void;
   /** Start or pause stop-motion playback. */
   animationTogglePlay(): void;
   /** Stop playback and clear the pending timer. */
   animationPause(): void;
   /** Pose for the onion-skin ghost (the previous frame), or `null`. */
   animationGhostPose(): FramePose | null;
+  /**
+   * Preview paths for the onion-skin ghost, reusing the previous frame's cached
+   * render per ready layer. Returns `null` at frame 0 or when there is no
+   * previous frame.
+   */
+  animationGhostPaths(): Record<string, (string | null)[]> | null;
   /** Download every frame as numbered SVGs in a single ZIP. */
   animationExportFrames(): Promise<void>;
 }
@@ -588,6 +601,15 @@ export function createEditorStore(
   let undoStack: HistoryEntry[] = [];
   let redoStack: HistoryEntry[] = [];
   let transaction: PendingTransaction | null = null;
+  /** Pins moved during the current pointer drag and their start positions. */
+  const dragStartPositions = new Map<string, [number, number]>();
+  /**
+   * Deterministic render cache keyed by `frame id \u0000 layer id`. Entries are
+   * valid only while the frame pose reference and layer revision match.
+   */
+  const frameRenderCache = new Map<string, FrameRenderCacheEntry>();
+  /** Frame ids with a prefetch callback already scheduled. */
+  const pendingPrefetches = new Set<string>();
 
   const setState = (next: EditorState): void => {
     state = next;
@@ -671,6 +693,9 @@ export function createEditorStore(
     markDirty = false,
     activeLayerId: string | null = state.activeLayerId,
   ): void => {
+    // Any revision bump (pin edits, solver/mesh changes, undo/redo) invalidates
+    // every cached frame render for every layer.
+    frameRenderCache.clear();
     const nextRig: RigEditorState = { ...rig, revision: rig.revision + 1 };
     const layers = state.layers.map((layer) =>
       layer.id === layerId ? { ...layer, rig: nextRig } : layer,
@@ -771,6 +796,84 @@ export function createEditorStore(
     error: string | null;
   }
 
+  interface FrameRenderCacheEntry {
+    /** The frame pose object the entry was rendered for. */
+    pose: FramePose;
+    /** Layer revision at render time. */
+    revision: number;
+    rendered: RenderedPose;
+    /** Session warnings captured immediately after the solve. */
+    warnings: Warning[];
+  }
+
+  const frameRenderKey = (frameId: string, layerId: string): string =>
+    `${frameId}\u0000${layerId}`;
+
+  const deleteFrameRenderEntries = (frameId: string): void => {
+    const prefix = `${frameId}\u0000`;
+    for (const key of frameRenderCache.keys()) {
+      if (key.startsWith(prefix)) frameRenderCache.delete(key);
+    }
+  };
+
+  /**
+   * Write the given pin positions into every frame after the active one.
+   *
+   * Called with the pins the user actually moved, so a drag that returns a pin
+   * to the active frame's stored position still propagates (future frames
+   * mirror the current frame, not just the difference from capture time). The
+   * active frame itself stays as stored until `applyFrameIndex` captures it.
+   */
+  const propagatePinPositionsToFutureFrames = (
+    changes: readonly PinPoseChange[],
+  ): void => {
+    const { animation } = state;
+    if (!animation.propagateEdits || changes.length === 0) return;
+    const index = animation.activeIndex;
+    if (animation.frames[index] === undefined) return;
+    const frames = propagatePinChanges(animation.frames, index, changes);
+    if (frames === animation.frames) return;
+    for (let next = index + 1; next < frames.length; next += 1) {
+      const frame = frames[next];
+      if (frame !== undefined && frame !== animation.frames[next]) {
+        deleteFrameRenderEntries(frame.id);
+      }
+    }
+    setState({
+      ...state,
+      animation: { ...animation, frames },
+    });
+  };
+
+  /** Absolute change for a live pin on the active layer, or `null`. */
+  const livePinChange = (
+    rig: RigEditorState,
+    id: string,
+  ): PinPoseChange | null => {
+    const layer = activeLayer(state);
+    const pin = rig.session.pins.find((candidate) => candidate.id === id);
+    if (layer === null || pin === undefined) return null;
+    return {
+      layerId: layer.id,
+      pinId: id,
+      position: [pin.position.x, pin.position.y],
+    };
+  };
+
+  const cachedFrameRender = (
+    frame: AnimationFrame,
+    layer: LayerEditorState & { artwork: ImportedArtwork; rig: RigEditorState },
+  ): FrameRenderCacheEntry | null => {
+    const key = frameRenderKey(frame.id, layer.id);
+    const entry = frameRenderCache.get(key);
+    if (entry === undefined) return null;
+    if (entry.pose === frame.pose && entry.revision === layer.rig.revision) {
+      return entry;
+    }
+    frameRenderCache.delete(key);
+    return null;
+  };
+
   /**
    * Solve once and regenerate all preview paths.
    *
@@ -845,6 +948,7 @@ export function createEditorStore(
   const applyRenderedPose = (
     rig: RigEditorState,
     rendered: RenderedPose,
+    warnings: readonly Warning[] = rig.session.warnings,
   ): RigEditorState => ({
     ...rig,
     field: rendered.field,
@@ -852,8 +956,76 @@ export function createEditorStore(
     solveMs: rendered.solveMs,
     previewMs: rendered.previewMs,
     posed: rendered.posed,
-    warnings: [...rig.session.warnings],
+    warnings: [...warnings],
   });
+
+  /**
+   * Render one frame for one layer into the cache without leaving the live
+   * session changed: snapshot, reset/set/converge, then restore the snapshot and
+   * re-adopt the live field (or clear the warm start at rest).
+   */
+  const renderFrameOffline = (
+    frame: AnimationFrame,
+    layer: LayerEditorState & { artwork: ImportedArtwork; rig: RigEditorState },
+  ): FrameRenderCacheEntry => {
+    const session = layer.rig.session;
+    const snapshot = session.snapshot();
+    const liveField =
+      layer.rig.field ??
+      (pinPoseChanged(session.pins) ? session.getDeformationField() : null);
+    try {
+      session.resetPose();
+      session.setPins(frame.pose[layer.id] ?? {});
+      const rendered = renderPose(layer.rig, 'converge');
+      const entry: FrameRenderCacheEntry = {
+        pose: frame.pose,
+        revision: layer.rig.revision,
+        rendered,
+        warnings: [...session.warnings],
+      };
+      frameRenderCache.set(frameRenderKey(frame.id, layer.id), entry);
+      return entry;
+    } finally {
+      session.restore(snapshot);
+      if (liveField !== null) {
+        session.adoptDeformationField(liveField);
+      } else {
+        // Restore keeps a same-mesh warm start; the offline solve overwrote it.
+        session.resetPose();
+      }
+    }
+  };
+
+  /** Warm the render cache for a freshly added frame after the current task. */
+  const scheduleFramePrefetch = (frame: AnimationFrame): void => {
+    if (typeof setTimeout !== 'function') return;
+    if (pendingPrefetches.has(frame.id)) return;
+    pendingPrefetches.add(frame.id);
+    setTimeout(() => {
+      pendingPrefetches.delete(frame.id);
+      if (
+        state.animation.playing ||
+        state.busy !== null ||
+        transaction !== null
+      ) {
+        return;
+      }
+      const current = state.animation.frames.find(
+        (candidate) => candidate.id === frame.id,
+      );
+      // A replaced or deleted frame means the captured pose is no longer current.
+      if (current !== frame) return;
+      for (const layer of state.layers) {
+        if (!layerIsReady(layer)) continue;
+        if (cachedFrameRender(frame, layer) !== null) continue;
+        try {
+          renderFrameOffline(frame, layer);
+        } catch {
+          // Prefetch is best-effort; the normal frame apply still renders.
+        }
+      }
+    }, 0);
+  };
 
   const clearPlaybackTimer = (): void => {
     if (playbackTimer === null) return;
@@ -873,30 +1045,75 @@ export function createEditorStore(
   /**
    * Load a frame pose into every ready layer in one non-history commit. The
    * outgoing active frame is refreshed from the live session first so pin edits
-   * made while it was selected become part of that frame.
+   * made while it was selected become part of that frame. Solved renders are
+   * cached per frame/layer, so revisiting a frame adopts its solved field
+   * instead of re-running ARAP.
    */
   const applyFrameIndex = (index: number, playing: boolean): boolean => {
     if (state.layers.length === 0 || state.layers.some((layer) => !layerIsReady(layer))) {
       return false;
     }
-    const target = state.animation.frames[index];
-    if (target === undefined) return false;
     const project = projectFromState(state);
-    const frames = state.animation.frames.map((frame) => ({ ...frame }));
     const outgoing = state.animation.activeIndex;
+    let frames = state.animation.frames;
     if (outgoing >= 0 && outgoing < frames.length) {
       const previous = frames[outgoing];
       if (previous !== undefined) {
-        frames[outgoing] = { ...previous, pose: captureFramePose(project) };
+        const captured = captureFramePose(project);
+        if (!framePoseMatchesProject(project, previous.pose)) {
+          // Pins absent from the outgoing frame (added after it was captured)
+          // are stored at rest when a frame is applied; treating them as edits
+          // would overwrite real poses in later frames.
+          const changes = state.animation.propagateEdits
+            ? framePoseChanges(previous.pose, captured).filter(
+                (change) =>
+                  previous.pose[change.layerId]?.[change.pinId] !== undefined,
+              )
+            : [];
+          frames = frames.slice();
+          frames[outgoing] = { ...previous, pose: captured };
+          deleteFrameRenderEntries(previous.id);
+          if (changes.length > 0) {
+            const propagated = propagatePinChanges(frames, outgoing, changes);
+            for (let next = outgoing + 1; next < propagated.length; next += 1) {
+              const frame = propagated[next];
+              if (frame !== undefined && frame !== frames[next]) {
+                deleteFrameRenderEntries(frame.id);
+              }
+            }
+            frames = propagated;
+          }
+        }
       }
     }
+    const target = frames[index];
+    if (target === undefined) return false;
+
     setFramePose(project, target.pose);
     const nextLayers = state.layers.map((layer) => {
-      const rig = layer.rig;
-      if (rig === null) return layer;
+      if (!layerIsReady(layer)) return layer;
+      const cached = cachedFrameRender(target, layer);
+      let rendered: RenderedPose;
+      let warnings: Warning[];
+      if (cached !== null) {
+        if (cached.rendered.field !== null) {
+          layer.rig.session.adoptDeformationField(cached.rendered.field);
+        }
+        rendered = cached.rendered;
+        warnings = cached.warnings;
+      } else {
+        rendered = renderPose(layer.rig, 'converge');
+        warnings = [...layer.rig.session.warnings];
+        frameRenderCache.set(frameRenderKey(target.id, layer.id), {
+          pose: target.pose,
+          revision: layer.rig.revision,
+          rendered,
+          warnings,
+        });
+      }
       return {
         ...layer,
-        rig: applyRenderedPose(rig, renderPose(rig, 'converge')),
+        rig: applyRenderedPose(layer.rig, rendered, warnings),
       };
     });
     setState(
@@ -1849,6 +2066,9 @@ export function createEditorStore(
     async loadProject(input) {
       try {
         const project = await loadCoreProject({ rig: input.text });
+        // Layer ids and revisions can repeat across projects; cached renders
+        // from the previous project must never be adopted.
+        frameRenderCache.clear();
         clearStructuralHistory();
         operationWarnings = [];
         dismissedWarningKeys.clear();
@@ -1917,7 +2137,8 @@ export function createEditorStore(
       if (!rig.session.pins.some((pin) => pin.id === id)) return;
       // Pointer-down already set the selection. Capture the current primary so
       // dragging a secondary pin cannot silently re-primary the group.
-      beginTransaction('pose');
+      if (!beginTransaction('pose')) return;
+      dragStartPositions.clear();
     },
 
     endPinDrag() {
@@ -1926,12 +2147,33 @@ export function createEditorStore(
       // drag-time frame is still pending.
       const rig = activeRig(state);
       if (rig !== null && pinPoseChanged(rig.session.pins)) flushPreviewNow();
+      // Only pins that ended somewhere other than where the drag began are
+      // forward edits; a wiggle that returns to the start does not clobber
+      // later frames.
+      const changes: PinPoseChange[] = [];
+      const currentRig = activeRig(state);
+      if (currentRig !== null) {
+        for (const [id, start] of dragStartPositions) {
+          const pin = currentRig.session.pins.find(
+            (candidate) => candidate.id === id,
+          );
+          if (pin === undefined) continue;
+          if (pin.position.x === start[0] && pin.position.y === start[1]) {
+            continue;
+          }
+          const change = livePinChange(currentRig, id);
+          if (change !== null) changes.push(change);
+        }
+      }
+      dragStartPositions.clear();
+      propagatePinPositionsToFutureFrames(changes);
     },
 
     cancelPinDrag() {
       const pending = transaction;
       if (pending === null) return;
       transaction = null;
+      dragStartPositions.clear();
       const rig = activeRig(state);
       if (rig === null) return;
       cancelScheduledPreview();
@@ -2053,6 +2295,9 @@ export function createEditorStore(
       }
 
       const entry = captureBeforeEdit();
+      if (transaction !== null && !dragStartPositions.has(id)) {
+        dragStartPositions.set(id, [pin.position.x, pin.position.y]);
+      }
       rig.session.setPinPosition(id, x, y);
       commitEdit(entry);
       publishPinEdit(
@@ -2062,6 +2307,10 @@ export function createEditorStore(
         true,
         selection.selectedPinIds,
       );
+      if (transaction === null) {
+        const change = livePinChange(rig, id);
+        if (change !== null) propagatePinPositionsToFutureFrames([change]);
+      }
       return true;
     },
 
@@ -2076,9 +2325,24 @@ export function createEditorStore(
       if (Object.keys(movable).length === 0) return;
 
       const entry = captureBeforeEdit();
+      if (transaction !== null) {
+        for (const id of Object.keys(movable)) {
+          if (dragStartPositions.has(id)) continue;
+          const pin = rig.session.pins.find((candidate) => candidate.id === id);
+          if (pin !== undefined) {
+            dragStartPositions.set(id, [pin.position.x, pin.position.y]);
+          }
+        }
+      }
       rig.session.setPins(movable);
       commitEdit(entry);
       publishPinEdit(rig, rig.selectedPinId, undefined, true);
+      if (transaction === null) {
+        const changes = Object.keys(movable)
+          .map((id) => livePinChange(rig, id))
+          .filter((change): change is PinPoseChange => change !== null);
+        propagatePinPositionsToFutureFrames(changes);
+      }
     },
 
     setPinFixed(id, fixed) {
@@ -2575,7 +2839,8 @@ export function createEditorStore(
       const frames = [...state.animation.frames];
       const insertAt =
         state.animation.activeIndex < 0 ? 0 : state.animation.activeIndex + 1;
-      frames.splice(insertAt, 0, { id: nextFrameId(frames), pose });
+      const added: AnimationFrame = { id: nextFrameId(frames), pose };
+      frames.splice(insertAt, 0, added);
       clearPlaybackTimer();
       setState({
         ...state,
@@ -2586,17 +2851,26 @@ export function createEditorStore(
           playing: false,
         },
       });
+      scheduleFramePrefetch(added);
     },
 
     animationDuplicateFrame() {
       const source = state.animation.frames[state.animation.activeIndex];
       if (source === undefined) return;
+      // Duplicate the displayed pose, not the stored snapshot: the active frame
+      // can have uncommitted pin edits. Fall back to the snapshot when layers
+      // are not ready to be captured.
+      const pose =
+        state.layers.length > 0 && state.layers.every(layerIsReady)
+          ? captureFramePose(projectFromState(state))
+          : cloneFramePose(source.pose);
       const frames = [...state.animation.frames];
       const insertAt = state.animation.activeIndex + 1;
-      frames.splice(insertAt, 0, {
+      const added: AnimationFrame = {
         id: nextFrameId(frames),
-        pose: cloneFramePose(source.pose),
-      });
+        pose,
+      };
+      frames.splice(insertAt, 0, added);
       clearPlaybackTimer();
       setState({
         ...state,
@@ -2607,11 +2881,14 @@ export function createEditorStore(
           playing: false,
         },
       });
+      scheduleFramePrefetch(added);
     },
 
     animationDeleteFrame(index) {
       const frames = state.animation.frames;
       if (index < 0 || index >= frames.length) return;
+      const deleted = frames[index];
+      if (deleted !== undefined) deleteFrameRenderEntries(deleted.id);
       const remaining = frames.filter((_, frameIndex) => frameIndex !== index);
       let activeIndex = state.animation.activeIndex;
       if (remaining.length === 0) {
@@ -2668,6 +2945,14 @@ export function createEditorStore(
       });
     },
 
+    animationSetPropagate(propagate) {
+      if (propagate === state.animation.propagateEdits) return;
+      setState({
+        ...state,
+        animation: { ...state.animation, propagateEdits: propagate },
+      });
+    },
+
     animationTogglePlay() {
       if (state.animation.playing) {
         pausePlayback();
@@ -2701,6 +2986,22 @@ export function createEditorStore(
         state.animation.frames,
         state.animation.activeIndex,
       );
+    },
+
+    animationGhostPaths() {
+      const previous = state.animation.frames[state.animation.activeIndex - 1];
+      if (previous === undefined) return null;
+      const result: Record<string, (string | null)[]> = {};
+      for (const layer of state.layers) {
+        if (!layerIsReady(layer)) continue;
+        const cached = cachedFrameRender(previous, layer);
+        if (cached !== null) {
+          result[layer.id] = cached.rendered.previewPaths;
+          continue;
+        }
+        result[layer.id] = renderFrameOffline(previous, layer).rendered.previewPaths;
+      }
+      return result;
     },
 
     async animationExportFrames() {

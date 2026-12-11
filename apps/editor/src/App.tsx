@@ -21,7 +21,6 @@ import { StatusBar } from './components/StatusBar';
 import { Toast } from './components/Toast';
 import { describeImportError, importSvgFile } from './import/importSvg';
 import { readProjectFile, type ProjectFileInput } from './import/rigIO';
-import { computeGhostPreviewPaths } from './state/animation';
 import {
   activeArtwork,
   activeLayer,
@@ -90,14 +89,16 @@ export function App() {
       ? null
       : (rig.session.pins.find((pin) => pin.id === rig.selectedPinId) ?? null);
   const selectedPinCount = rig?.selectedPinIds.length ?? 0;
-  // The ghost is recomputed only when the timeline or layer set changes, not on
-  // every pin-drag state update; its solve is snapshotted/restored internally.
-  const ghostLayerKey = state.layers.map((layer) => layer.id).join('|');
+  // The ghost reuses the previous frame's cached render; it is recomputed only
+  // when the timeline, layer set, or a layer revision changes, not on every
+  // pin-drag state update.
+  const ghostLayerKey = state.layers
+    .map((layer) => `${layer.id}:${layer.rig?.revision ?? 0}`)
+    .join('|');
   const ghostPaths = useMemo(() => {
-    const pose = store.animationGhostPose();
-    return pose === null ? null : computeGhostPreviewPaths(state, pose);
+    return store.animationGhostPaths();
     // Dependencies intentionally exclude the whole state: only the timeline and
-    // layer set should trigger a re-solve, not every pin-drag render.
+    // layer revisions should trigger a re-solve, not every pin-drag render.
   }, [store, state.animation.frames, state.animation.activeIndex, ghostLayerKey]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rigFileInputRef = useRef<HTMLInputElement>(null);
@@ -904,6 +905,7 @@ export function App() {
             onStep={(delta) => store.animationStep(delta)}
             onSetFps={(fps) => store.animationSetFps(fps)}
             onSetLoop={(loop) => store.animationSetLoop(loop)}
+            onSetPropagate={(propagate) => store.animationSetPropagate(propagate)}
             onTogglePlay={() => store.animationTogglePlay()}
             onExportFrames={() => {
               void store.animationExportFrames();

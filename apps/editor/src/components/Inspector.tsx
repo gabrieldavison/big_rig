@@ -83,6 +83,7 @@ interface InspectorProps {
   onStep: (delta: -1 | 1) => void;
   onSetFps: (fps: number) => void;
   onSetLoop: (loop: boolean) => void;
+  onSetPropagate: (propagate: boolean) => void;
   onTogglePlay: () => void;
   onExportFrames: () => void;
 }
@@ -152,6 +153,7 @@ export function Inspector({
   onStep,
   onSetFps,
   onSetLoop,
+  onSetPropagate,
   onTogglePlay,
   onExportFrames,
 }: InspectorProps) {
@@ -282,6 +284,7 @@ export function Inspector({
         onStep={onStep}
         onSetFps={onSetFps}
         onSetLoop={onSetLoop}
+        onSetPropagate={onSetPropagate}
         onTogglePlay={onTogglePlay}
         onExportFrames={onExportFrames}
       />

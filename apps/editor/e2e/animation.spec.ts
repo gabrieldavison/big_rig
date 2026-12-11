@@ -85,6 +85,9 @@ test('stop-motion frames apply poses, show onion skin, and export a ZIP', async 
   await loop.check();
   await expect(loop).toBeChecked();
 
+  // Forward propagation is session-only and on by default.
+  await expect(page.getByTestId('animation-propagate')).toBeChecked();
+
   // 3. Onion skin: frame index 1 has a previous frame, frame index 0 does not.
   await page.getByTestId('animation-select-1').click();
   await expectPinAt(page, 'pin-1', poseA);
