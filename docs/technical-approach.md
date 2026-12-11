@@ -529,6 +529,35 @@ The editor intentionally uses `curveTolerance: 0.05` while dragging and flushes 
 pointer-up and at the end of a strength edit. Final preview and export use the same
 reconstruction, so they agree.
 
+## Stop-motion animation (session-only)
+
+The editor keeps a timeline in its own animation slice: an ordered list of frames, each holding a
+whole-scene pose (`layer id → pin id → [x, y]` in layer-local viewBox units), plus the active
+index, a 1–60 fps rate, and a playing flag. None of it is part of `big-rig` v3, a save, an import,
+or undo history; reloading clears it.
+
+**Frame apply is deterministic.** Selecting a frame captures the outgoing frame's current pose,
+then calls `setFramePose` for the target: `session.resetPose()` followed by
+`session.setPins(pose[layerId] ?? {})` on every layer, and finally
+`session.solve({ converge: true })`. Resetting first makes the result depend only on the captured
+pin coordinates, not on the pose left behind by a drag; the full convergence solve reproduces the
+same geometry on replay and export. Playback uses the same path on an interval, without pushing
+history or bumping `rig.revision`, and it skips a tick while a layer is unready. When the
+session-only **Loop** setting is enabled, playback optionally wraps from the last frame to frame 0
+over that same frame-apply path instead of stopping.
+
+**Onion skin.** The ghost is the previous frame's pose, solved without disturbing the live
+session: for each layer, `session.snapshot()`, reset/set/solve from the ghost pose,
+`deformedPathData(..., { tolerance: PREVIEW_CURVE_TOLERANCE })`, then `session.restore(snapshot)`
+in a `finally`. The result is a separate, faint, pointer-transparent mount behind the active
+artwork; it is recomputed only when the timeline or layer set changes.
+
+**Frame export.** `buildFrameEntries` snapshots every layer session first, applies each frame pose,
+serializes it through the ordinary `exportProjectSVG` WYSIWYG pipeline, and restores every snapshot
+in a `finally` so a mid-loop failure cannot leave the editor posed. The editor packs the numbered
+SVGs (`frame-001.svg`, …) with `fflate` into one ZIP. Export is synchronous over the rendered scene,
+so hidden layers are excluded exactly as in **Export SVG**.
+
 ## Export structure preservation
 
 `exportSvg` deep-clones one layer's sanitized document, deforms rendered `<path>` records through the

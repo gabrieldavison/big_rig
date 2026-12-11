@@ -32,12 +32,17 @@ project and combined posed export are included beside it.
   only when the pose would otherwise be cropped);
 - a portable engine: `@big-rig/core` has no React or editor-state dependency and is used by
   both the editor and the simple-animation example;
+- session-only stop-motion: the Animation inspector tab captures frames of whole-scene pin poses,
+  previews the previous frame as an onion-skin ghost, plays them back at 1–60 fps (with an optional
+  session-only Loop), and exports every frame as a numbered SVG inside one ZIP; frames are never
+  written to the project;
 - deterministic: the same source, mesh options, pins, starting pose, and edit sequence produce the same geometry. A pointer-up that follows a live drag continues the preview with a small bounded budget; a commit with no continuation source (fresh load, reset, or a mesh change) runs the full convergence solve from rest. A warm-start pose survives pin-set and solver-option changes because it is just `x, y` per vertex, and full convergence still reaches the configured tolerance; a bare solver call with no warm start remains cold from rest. Export is **WYSIWYG**: it serializes exactly the visible pose, and a full-convergence refine is an explicit `session.solve({ converge: true })` call rather than a hidden export side effect.
 
 **It is not**
 
-- an animation tool with a timeline — there are no keyframes, playback UI, or video export; the
-  bridge is the external animation interface;
+- an animation tool with keyframes, easing, or video export — the Animation tab offers a
+  session-only stop-motion frame list (capture, step, scrub, play, onion skin, ZIP frame export)
+  and nothing is saved; the bridge remains the external real-time animation interface;
 - a general-purpose SVG editor, illustration tool, or brush engine;
 - automatic rigging or character recognition;
 - a raster-to-vector converter — there is **no raster fallback**; temporary rasterization is
@@ -131,8 +136,8 @@ group, and animates named groups; see [`apps/simple-animation/README.md`](apps/s
 1. **Shell** — the header shows the project name, layer count, `Clean`/`Unsaved` state, and
    project commands (**Add layer…**, **Load Project…**, **Save Project**, **Export SVG**). The
    artboard has a floating toolbar (**Undo**, **Redo**, **Reset Pose**, **Mesh**, **Fit**,
-   **100%**, **Help**, **Hide editor UI**). The inspector has **Pins**, **Layers**, and
-   **Document** tabs and can be collapsed/restored; its state is not persisted.
+   **100%**, **Help**, **Hide editor UI**). The inspector has **Pins**, **Layers**,
+   **Document**, and **Animation** tabs and can be collapsed/restored; its state is not persisted.
 2. **Layers** — importing adds a layer; the first import defines the artboard. The Layers tab lists
    rows top-first with visibility, active selection, inline rename, placement `x`/`y`/`scale`,
    up/down reorder, delete (with confirmation), and **Add layer…**. Structural layer changes
@@ -150,15 +155,23 @@ group, and animates named groups; see [`apps/simple-animation/README.md`](apps/s
    warned (`arap-inverted-triangles`); a non-finite result throws a `SolveError` instead of
    rendering NaN. Arrow keys nudge selected pins; `Escape` cancels a marquee/drag or clears the
    selection.
-6. **Hidden UI** — press `H` or the toolbar hide button to hide the header, inspector, status bar,
+6. **Animation** — the Animation tab captures the whole scene's pin poses as frames (session-only;
+   never saved). Add, duplicate, delete, step, and scrub frames; play/pause at 1–60 fps, with a
+   session-only **Loop** checkbox that wraps playback from the last frame back to the first when
+   enabled (playback stops at the last frame when off); the previous frame renders as a faint
+   onion-skin ghost behind the artwork. **Export Frames…** writes `frame-001.svg` … into one
+   `<project-base>-frames.zip`. Applying a frame is a full convergence solve, so playback and export
+   reproduce the captured pose deterministically. Press `K` to add a frame, and `[` / `]` to step to
+   the previous or next frame.
+7. **Hidden UI** — press `H` or the toolbar hide button to hide the header, inspector, status bar,
    toolbar, pins, and mesh, leaving only the artwork and a floating **Show UI** button. `H` or the
    button restores the UI. Pan/zoom remain active; pin editing and marquee are disabled. Hidden mode
    is local-only and never saved.
-7. **Save, load, export** — **Save Project** writes `<project-base>.rig.json` with every layer
+8. **Save, load, export** — **Save Project** writes `<project-base>.rig.json` with every layer
    embedded and marks the project clean. **Load Project…** accepts exactly one v3 project JSON and
    leaves the current project untouched on failure. **Export SVG** writes the combined visible-layer
    document; hidden layers are excluded by default. See [Rig format](docs/rig-format.md).
-8. **Diagnostics and help** — the status bar shows the active layer, layer count, active pin count,
+9. **Diagnostics and help** — the status bar shows the active layer, layer count, active pin count,
    bridge state, zoom, solver, dirty state, warnings, and a Details popover. A warnings badge opens
    the Document tab. Press `?` or use **Help** for shortcuts.
 
@@ -293,10 +306,11 @@ Package boundaries:
 - **`packages/view`** — the browser render layer and the only workspace package with DOM libs,
   DOMPurify, and a mount lifecycle. It mounts a session's sanitized SVG once, pairs path
   records, and patches only `d`; it owns no mesh, solver, or deformation logic.
-- **`apps/editor`** — owns the UI, viewport/camera, selection, history, and file I/O. It uses the
+- **`apps/editor`** — owns the UI, viewport/camera, selection, history, file I/O, and the
+  session-only animation timeline; it uses `fflate` to ZIP exported frame SVGs. It uses the
   shared view sanitizer and artwork-path policy, but keeps its own nested mount, working viewBox,
-  ordinal map, and React paint. Editor-only state (zoom/pan, selection, mesh visibility) is not
-  serialized into projects.
+  ordinal map, and React paint. Editor-only state (zoom/pan, selection, mesh visibility, animation
+  frames) is not serialized into projects.
 - **`apps/simple-animation`** — a minimal vanilla TypeScript/Vite consumer that loads two v3
   projects, mounts every visible layer through `@big-rig/view` inside a placement group, and
   animates named groups. It reimplements no mesh, solver, or export logic.
@@ -384,6 +398,10 @@ These are documented in detail in the technical approach and reviews:
   only remote operations; layer structure and UI toggles stay local.
 - **Structural layer operations clear history.** Import, rename, visibility, placement, reorder,
   and delete are not undoable; pin/mesh/solver edits are per-layer undoable.
+- **Stop-motion animation is session-only.** Frames, the active frame, playback rate, the loop
+  setting, and playback state live in editor memory, are not written to `.rig.json`, and are cleared
+  on reload. Frame
+  application adds no undo entry, and there is no video, GIF, or sprite-sheet export.
 - **Hidden mode hides errors.** The error banner lives in the header, so while the UI is hidden
   errors are still recorded in state but not visible until the UI is restored.
 - **No v2 migration.** v1/v2 rigs are rejected with an actionable version error; re-save them with

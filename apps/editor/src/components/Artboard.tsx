@@ -40,6 +40,8 @@ export interface ArtboardProps {
   artboard: ViewBox;
   layers: readonly ArtboardLayer[];
   activeLayerId: string | null;
+  /** Previous frame's preview paths per layer, or `null` without a ghost. */
+  ghostPaths: Record<string, (string | null)[]> | null;
   meshVisible: boolean;
   uiHidden: boolean;
   viewport: ViewportState;
@@ -129,6 +131,7 @@ export function Artboard({
   artboard,
   layers,
   activeLayerId,
+  ghostPaths,
   meshVisible,
   uiHidden,
   viewport,
@@ -865,6 +868,7 @@ export function Artboard({
                   key={layer.id}
                   layer={layer}
                   isActive={layer.id === activeLayerId}
+                  ghostPaths={ghostPaths?.[layer.id] ?? null}
                   meshVisible={meshVisible}
                   uiHidden={uiHidden}
                   pinZoom={pinZoom}

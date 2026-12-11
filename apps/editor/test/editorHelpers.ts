@@ -411,7 +411,7 @@ export async function detailsAttribute(
  */
 export async function showInspectorTab(
   page: Page,
-  tab: 'pins' | 'layers' | 'document',
+  tab: 'pins' | 'layers' | 'document' | 'animation',
 ): Promise<void> {
   const button = page.getByTestId(`${tab}-tab`);
   if ((await button.getAttribute('aria-selected')) !== 'true') await button.click();

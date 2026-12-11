@@ -15,6 +15,8 @@ import { PinLayer } from './PinLayer';
 interface LayerCanvasProps {
   layer: ArtboardLayer;
   isActive: boolean;
+  /** Previous frame's preview paths for this layer, or `null` without a ghost. */
+  ghostPaths: readonly (string | null)[] | null;
   meshVisible: boolean;
   uiHidden: boolean;
   pinZoom: number;
@@ -36,6 +38,7 @@ interface LayerCanvasProps {
 export function LayerCanvas({
   layer,
   isActive,
+  ghostPaths,
   meshVisible,
   uiHidden,
   pinZoom,
@@ -51,6 +54,9 @@ export function LayerCanvas({
   const hostRef = useRef<SVGGElement>(null);
   const mountedRootRef = useRef<SVGSVGElement | null>(null);
   const mountedPathsRef = useRef<SVGPathElement[]>([]);
+  const ghostHostRef = useRef<SVGGElement>(null);
+  const ghostMountedPathsRef = useRef<SVGPathElement[]>([]);
+  const hasGhost = ghostPaths !== null;
 
   const displayMesh = layer.rig?.session.mesh ?? layer.artwork?.mesh ?? null;
   const wireframePath = useMemo(
@@ -94,6 +100,32 @@ export function LayerCanvas({
     mountedRootRef.current?.setAttribute('data-active', String(isActive));
   }, [isActive]);
 
+  // A second, faint copy of the artwork renders the previous frame's pose. It is
+  // mounted only while a ghost exists and is never interactive.
+  useEffect(() => {
+    const host = ghostHostRef.current;
+    if (!hasGhost || layer.artwork === null || host === null) {
+      ghostMountedPathsRef.current = [];
+      return;
+    }
+    try {
+      const mounted = mountArtwork(host, layer.artwork, {
+        testId: `ghost-artwork-root-${layer.id}`,
+      });
+      ghostMountedPathsRef.current = Array.from(
+        mounted.querySelectorAll<SVGPathElement>('path'),
+      );
+    } catch {
+      ghostMountedPathsRef.current = [];
+      return;
+    }
+
+    return () => {
+      ghostMountedPathsRef.current = [];
+      clearArtwork(host);
+    };
+  }, [hasGhost, layer.artwork, layer.id]);
+
   // Preview `d` is written onto the already-mounted DOM paths (not through
   // React) because the imported artwork is a nested SVG tree.
   useEffect(() => {
@@ -111,6 +143,22 @@ export function LayerCanvas({
     });
   }, [layer.artwork, layer.rig?.previewPaths]);
 
+  useEffect(() => {
+    const records = layer.artwork?.parsed.paths;
+    const paths = ghostMountedPathsRef.current;
+    if (ghostPaths === null || layer.artwork === null || records === undefined) return;
+    if (paths.length === 0) return;
+
+    records.forEach((record, index) => {
+      const ordinal = layer.artwork?.pathOrdinals[index];
+      if (ordinal === undefined || ordinal < 0) return;
+      const element = paths[ordinal];
+      if (element === undefined) return;
+      const next = ghostPaths[index] ?? record.originalPathData;
+      if (element.getAttribute('d') !== next) element.setAttribute('d', next);
+    });
+  }, [ghostPaths, layer.artwork]);
+
   return (
     <g
       data-layer-id={layer.id}
@@ -122,6 +170,16 @@ export function LayerCanvas({
       style={{ pointerEvents: isActive ? undefined : 'none' }}
       ref={registerGroup}
     >
+      {hasGhost && (
+        <g
+          ref={ghostHostRef}
+          className="ghost-layer"
+          data-testid={`ghost-layer-${layer.id}`}
+          aria-hidden="true"
+          opacity="0.3"
+          style={{ pointerEvents: 'none' }}
+        />
+      )}
       <g
         className="artwork-layer"
         data-testid={`artwork-layer-${layer.id}`}

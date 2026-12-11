@@ -40,6 +40,15 @@ function shortcutGroups(modifier: string): readonly ShortcutGroup[] {
       ],
     },
     {
+      id: 'animation',
+      title: 'Animation',
+      items: [
+        { action: 'Add frame', keys: ['K'] },
+        { action: 'Previous frame', keys: ['['] },
+        { action: 'Next frame', keys: [']'] },
+      ],
+    },
+    {
       id: 'view',
       title: 'View',
       items: [

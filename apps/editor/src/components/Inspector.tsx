@@ -1,5 +1,6 @@
 import type { MeshOptions, Pin, PinGroup, Placement, SolverOptions } from '@big-rig/core';
 
+import type { AnimationState } from '../state/animation';
 import type {
   EditorWarning,
   ImportedArtwork,
@@ -7,18 +8,20 @@ import type {
   NameMutationResult,
   RigEditorState,
 } from '../state/editorState';
+import { AnimationPanel } from './AnimationPanel';
 import { DocumentPanel } from './DocumentPanel';
 import { CollapseIcon } from './icons';
 import { LayersPanel } from './LayersPanel';
 import { PinsPanel } from './PinsPanel';
 import { TabBar } from './TabBar';
 
-export type InspectorTabId = 'pins' | 'layers' | 'document';
+export type InspectorTabId = 'pins' | 'layers' | 'document' | 'animation';
 
 const INSPECTOR_TABS = [
   { id: 'pins', label: 'Pins' },
   { id: 'layers', label: 'Layers' },
   { id: 'document', label: 'Document' },
+  { id: 'animation', label: 'Animation' },
 ] as const;
 
 interface InspectorProps {
@@ -39,6 +42,7 @@ interface InspectorProps {
   activeLayerId: string | null;
   editingLayerId: string | null;
   layerRenameRequest: number;
+  animation: AnimationState;
   onTabChange: (tab: InspectorTabId) => void;
   onCollapse: () => void;
   onBeginPinRename: (id: string) => void;
@@ -72,13 +76,22 @@ interface InspectorProps {
   onMoveLayer: (id: string, direction: 'up' | 'down') => void;
   onRequestDeleteLayer: (id: string) => void;
   onAddLayer: () => void;
+  onAddFrame: () => void;
+  onDuplicateFrame: () => void;
+  onDeleteFrame: (index: number) => void;
+  onSelectFrame: (index: number) => void;
+  onStep: (delta: -1 | 1) => void;
+  onSetFps: (fps: number) => void;
+  onSetLoop: (loop: boolean) => void;
+  onTogglePlay: () => void;
+  onExportFrames: () => void;
 }
 
 /**
- * Inspector landmark: heading, busy notice, `Pins` / `Layers` / `Document` tabs,
- * and all three tab panels. Panels stay mounted (decision D13); inactive ones are
- * `hidden`, so inline drafts survive a tab switch and warnings focus stays
- * deterministic.
+ * Inspector landmark: heading, busy notice, `Pins` / `Layers` / `Document` /
+ * `Animation` tabs, and all four tab panels. Panels stay mounted (decision
+ * D13); inactive ones are `hidden`, so inline drafts survive a tab switch and
+ * warnings focus stays deterministic.
  */
 export function Inspector({
   artwork,
@@ -98,6 +111,7 @@ export function Inspector({
   activeLayerId,
   editingLayerId,
   layerRenameRequest,
+  animation,
   onTabChange,
   onCollapse,
   onBeginPinRename,
@@ -131,6 +145,15 @@ export function Inspector({
   onMoveLayer,
   onRequestDeleteLayer,
   onAddLayer,
+  onAddFrame,
+  onDuplicateFrame,
+  onDeleteFrame,
+  onSelectFrame,
+  onStep,
+  onSetFps,
+  onSetLoop,
+  onTogglePlay,
+  onExportFrames,
 }: InspectorProps) {
   const pins = rig?.session.pins ?? [];
   const groups = rig?.session.groups ?? [];
@@ -170,7 +193,14 @@ export function Inspector({
           items={INSPECTOR_TABS}
           activeId={activeTab}
           onChange={(id) => {
-            if (id === 'pins' || id === 'layers' || id === 'document') onTabChange(id);
+            if (
+              id === 'pins' ||
+              id === 'layers' ||
+              id === 'document' ||
+              id === 'animation'
+            ) {
+              onTabChange(id);
+            }
           }}
           ariaLabel="Inspector sections"
           testIdPrefix="inspector"
@@ -240,6 +270,20 @@ export function Inspector({
         onWarningsFocusExit={onWarningsFocusExit}
         onMeshOptionChange={onMeshOptionChange}
         onSolverChange={onSolverChange}
+      />
+
+      <AnimationPanel
+        active={activeTab === 'animation'}
+        animation={animation}
+        onAddFrame={onAddFrame}
+        onDuplicateFrame={onDuplicateFrame}
+        onDeleteFrame={onDeleteFrame}
+        onSelectFrame={onSelectFrame}
+        onStep={onStep}
+        onSetFps={onSetFps}
+        onSetLoop={onSetLoop}
+        onTogglePlay={onTogglePlay}
+        onExportFrames={onExportFrames}
       />
     </aside>
   );

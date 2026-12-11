@@ -1352,6 +1352,88 @@ input[type="checkbox"] {
   border-top: 0;
 }
 
+/* Animation panel --------------------------------------------------------- */
+.animation-frame-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 220px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.animation-frame-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+
+.animation-frame-row--active {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.animation-frame-row__name {
+  flex: 1 1 72px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: none;
+  color: var(--text-1);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.animation-frame-row__name:hover,
+.animation-frame-row__name:focus-visible {
+  text-decoration: underline;
+}
+
+.animation-frame-row__name[aria-current="true"] {
+  color: var(--accent);
+}
+
+.animation-frame-row__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.animation-transport {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.animation-transport .ui-button {
+  flex: 1 1 0;
+}
+
+.animation-fps {
+  flex-direction: row;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.animation-fps .field-row__label {
+  color: var(--text-2);
+}
+
+.animation-fps .number-input {
+  flex: 0 0 auto;
+}
+
 .tab {
   min-height: var(--control-h);
   padding: 0 var(--space-2);

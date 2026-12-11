@@ -195,6 +195,8 @@ vertex; that is deterministic and does not alter the rest mesh retroactively.
 | Pins | Lock / unlock selected pin | `L` |
 | Pins | Delete selected pin | `Delete` / `Backspace` |
 | Pins | Cancel drag or clear selection | `Escape` |
+| Animation | Add frame | `K` |
+| Animation | Previous / next frame | `[` / `]` |
 | View | Toggle mesh overlay | `M` |
 | View | Hide / show editor UI | `H` |
 | View | Temporary pan | Hold `Space` while dragging |
@@ -248,12 +250,12 @@ control as usual.
 
 ## Inspector
 
-Three tabs share one docked inspector: `Pins` (default), `Layers`, and `Document`. Tabs use
-`role="tablist"`/`role="tab"`/`role="tabpanel"` with `aria-selected` and `aria-controls`; arrow
-keys, `Home`, and `End` move between them. All panels stay mounted and inactive ones are `hidden`,
-so an in-progress draft and scroll position survive a switch. The Document tab remains the target
-for the warnings badge; importing selects Pins, while adding a layer from the Layers tab keeps the
-user in Layers for the new layer.
+Four tabs share one docked inspector: `Pins` (default), `Layers`, `Document`, and `Animation`.
+Tabs use `role="tablist"`/`role="tab"`/`role="tabpanel"` with `aria-selected` and `aria-controls`;
+arrow keys, `Home`, and `End` move between them. All panels stay mounted and inactive ones are
+`hidden`, so an in-progress draft and scroll position survive a switch. The Document tab remains
+the target for the warnings badge; importing selects Pins, while adding a layer from the Layers
+tab keeps the user in Layers for the new layer.
 
 **Layers tab.** A `Layers` heading, a `N layers` count, and `Add layer…` (plus a
 `No layers yet. Import an SVG to add one.` empty state with `Add layer…`). Rows are ordered
@@ -335,6 +337,30 @@ with `group-new` and `group-create-dialog`/`group-create-name` for creation and
   `Dismiss`. The empty case reads “No warnings.” The list is programmatically focusable but is
   not auto-focused when the tab is opened normally.
 
+**Animation tab.** A session-only stop-motion workflow; a hint states “Animation is not saved with
+the project.” The tab contains:
+
+- a frame list (empty state “No frames yet.”) with one row per frame. The row label is the
+  monotonic frame id (`frame-1`, …); selecting it re-poses every layer. The active row is
+  highlighted and carries `aria-current="true"`, and each row offers `Duplicate` and `Delete`
+  (duplicate copies the active frame after itself). There is no reordering;
+- **Add frame**, which captures the current whole-scene pin pose after the active frame and
+  selects it. Duplicate/delete/step are disabled with an empty timeline;
+- transport **Prev** / **Play–Pause** / **Next**, a scrub range input, and a `Frames per second`
+  number input clamped to 1–60. Playback applies frames on an interval and stops at the last
+  frame or when paused. A session-only **Loop** checkbox wraps playback from the last frame back to
+  the first when enabled; when off, playback stops at the last frame; the setting is never saved;
+- **Export Frames…**, disabled without frames, which downloads `<project-base>-frames.zip` with
+  `frame-001.svg` … entries (one per frame, zero-padded to at least three digits).
+
+The same frame actions are available from the canvas: `K` adds a frame, and `[` / `]` step to the
+previous or next frame. These shortcuts are ignored in text fields, open dialogs, and hidden UI.
+
+With a frame after the first active, the previous frame is drawn behind the active artwork as a
+faint, non-interactive **onion-skin ghost** (`ghost-layer-<layer-id>`); the first frame shows no
+ghost. Frame apply is a full convergence solve, keeps the next live edits, and adds no undo
+history; the timeline itself is never persisted in `.rig.json`.
+
 ## Status, Details, and warnings
 
 Always visible in the 30px status bar:
@@ -388,6 +414,10 @@ removed silently.
   exported layer's placed viewBox and actual placed painted content (paths, shapes, and images;
   strokes included), so artwork outside a layer viewBox is not cropped. The status message reports
   the file name and size.
+- **Export Frames…** (Animation tab) writes each frame's combined visible-layer SVG through the
+  same WYSIWYG export pipeline into one ZIP named `<project-base>-frames.zip`; entries are
+  `frame-001.svg` onwards. It restores the pre-export pose, adds no history, and does not mark the
+  project dirty. The status message reports the entry count and file name.
 - **Help** (canvas-toolbar `?` button or the `?` key) opens a modal grouped reference — Pins,
   View, History — with platform-aware modifier labels. `Close` is the initial focus; Escape closes
   and focus returns to the Help button. There is no permanent shortcut reference in the shell.

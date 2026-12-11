@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from 'react';
 
 import type { PinGroup } from '@big-rig/core';
 
@@ -14,6 +21,7 @@ import { StatusBar } from './components/StatusBar';
 import { Toast } from './components/Toast';
 import { describeImportError, importSvgFile } from './import/importSvg';
 import { readProjectFile, type ProjectFileInput } from './import/rigIO';
+import { computeGhostPreviewPaths } from './state/animation';
 import {
   activeArtwork,
   activeLayer,
@@ -82,6 +90,15 @@ export function App() {
       ? null
       : (rig.session.pins.find((pin) => pin.id === rig.selectedPinId) ?? null);
   const selectedPinCount = rig?.selectedPinIds.length ?? 0;
+  // The ghost is recomputed only when the timeline or layer set changes, not on
+  // every pin-drag state update; its solve is snapshotted/restored internally.
+  const ghostLayerKey = state.layers.map((layer) => layer.id).join('|');
+  const ghostPaths = useMemo(() => {
+    const pose = store.animationGhostPose();
+    return pose === null ? null : computeGhostPreviewPaths(state, pose);
+    // Dependencies intentionally exclude the whole state: only the timeline and
+    // layer set should trigger a re-solve, not every pin-drag render.
+  }, [store, state.animation.frames, state.animation.activeIndex, ghostLayerKey]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rigFileInputRef = useRef<HTMLInputElement>(null);
   const importTokenRef = useRef(0);
@@ -677,6 +694,9 @@ export function App() {
           key.startsWith('arrow') ||
           key === 'l' ||
           key === 'm' ||
+          key === 'k' ||
+          event.key === '[' ||
+          event.key === ']' ||
           event.key === '?' ||
           (event.shiftKey && event.key === '/'))
       ) {
@@ -703,6 +723,23 @@ export function App() {
           event.preventDefault();
           store.nudgeSelectedPin(dx, dy);
         }
+        return;
+      }
+
+      if (key === 'k') {
+        event.preventDefault();
+        setInspectorTab('animation');
+        store.animationAddFrame();
+        return;
+      }
+      if (event.key === '[') {
+        event.preventDefault();
+        store.animationStep(-1);
+        return;
+      }
+      if (event.key === ']') {
+        event.preventDefault();
+        store.animationStep(1);
         return;
       }
 
@@ -763,6 +800,7 @@ export function App() {
             artboard={state.artboard}
             layers={state.layers}
             activeLayerId={state.activeLayerId}
+            ghostPaths={ghostPaths}
             meshVisible={state.meshVisible}
             uiHidden={state.uiHidden}
             busy={state.busy}
@@ -820,6 +858,7 @@ export function App() {
             editingGroupId={editingGroupId}
             groupRenameRequest={groupRenameRequest}
             warningsFocusRequest={warningsFocusRequest}
+            animation={state.animation}
             onTabChange={setInspectorTab}
             collapsed={inspectorCollapsed}
             onCollapse={collapseInspector}
@@ -858,6 +897,17 @@ export function App() {
             onMoveLayer={(id, direction) => store.moveLayer(id, direction)}
             onRequestDeleteLayer={(id) => setPendingLayerDelete(id)}
             onAddLayer={onAddLayer}
+            onAddFrame={() => store.animationAddFrame()}
+            onDuplicateFrame={() => store.animationDuplicateFrame()}
+            onDeleteFrame={(index) => store.animationDeleteFrame(index)}
+            onSelectFrame={(index) => store.animationSelectFrame(index)}
+            onStep={(delta) => store.animationStep(delta)}
+            onSetFps={(fps) => store.animationSetFps(fps)}
+            onSetLoop={(loop) => store.animationSetLoop(loop)}
+            onTogglePlay={() => store.animationTogglePlay()}
+            onExportFrames={() => {
+              void store.animationExportFrames();
+            }}
             />
           )}
         </div>

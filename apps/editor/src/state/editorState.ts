@@ -23,6 +23,7 @@ import {
   type Warning,
 } from '@big-rig/core';
 import { deformedPathData, PREVIEW_CURVE_TOLERANCE } from '@big-rig/view';
+import { strToU8, zipSync } from 'fflate';
 
 import type {
   BridgeStatus,
@@ -32,6 +33,7 @@ import type {
   RemoteState,
 } from '../bridge/protocol';
 import type { ViewBoxDecision } from '../import/viewBox';
+import { downloadBlob } from '../export/downloadBlob';
 import { downloadProjectText } from '../export/downloadProject';
 import { downloadSvgText } from '../export/downloadSvg';
 import {
@@ -39,6 +41,16 @@ import {
   rigFileNameFor,
   type ProjectFileInput,
 } from '../import/rigIO';
+import {
+  buildFrameEntries,
+  captureFramePose,
+  ghostPoseFor,
+  initialAnimationState,
+  nextFrameId,
+  setFramePose,
+  type AnimationState,
+  type FramePose,
+} from './animation';
 import {
   mergeEditorWarnings,
   toEditorWarnings,
@@ -153,6 +165,8 @@ export interface EditorState {
   /** Editor-only presentation mode; never serialized or undoable. */
   readonly uiHidden: boolean;
   readonly bridge: BridgeStatus;
+  /** Session-only stop-motion timeline; never serialized or undoable. */
+  readonly animation: AnimationState;
 }
 
 /** How a loaded/saved project relates to the current session. */
@@ -256,6 +270,28 @@ export interface EditorStore {
   flushPreview(): void;
   /** Export the current pose as vector SVG and download it as a .svg file. */
   exportSvg(): void;
+  /** Append a frame that captures the current multi-layer pose. */
+  animationAddFrame(): void;
+  /** Insert a deep copy of the active frame after it and select the copy. */
+  animationDuplicateFrame(): void;
+  /** Delete the frame at `index` and repair the active index. */
+  animationDeleteFrame(index: number): void;
+  /** Apply a frame's pose to every layer without touching undo history. */
+  animationSelectFrame(index: number): void;
+  /** Select the frame before/after the active one, clamped to the timeline. */
+  animationStep(delta: -1 | 1): void;
+  /** Set the playback rate, clamped to 1–60 fps. */
+  animationSetFps(fps: number): void;
+  /** Enable or disable looping playback (session-only). */
+  animationSetLoop(loop: boolean): void;
+  /** Start or pause stop-motion playback. */
+  animationTogglePlay(): void;
+  /** Stop playback and clear the pending timer. */
+  animationPause(): void;
+  /** Pose for the onion-skin ghost (the previous frame), or `null`. */
+  animationGhostPose(): FramePose | null;
+  /** Download every frame as numbered SVGs in a single ZIP. */
+  animationExportFrames(): Promise<void>;
 }
 
 /** Result of a project load attempt. */
@@ -313,6 +349,7 @@ export const initialEditorState: EditorState = {
   projectFileName: null,
   uiHidden: false,
   bridge: { state: 'off' },
+  animation: initialAnimationState,
 };
 
 /** Active layer, or `null` for an empty project. */
@@ -393,6 +430,21 @@ export function exportedSvgFileName(state: EditorState): string {
   return 'artwork-posed.svg';
 }
 
+/** Frame-export download name: project base, then first layer base, then artwork. */
+export function animationFramesZipFileName(state: EditorState): string {
+  const projectBase = state.projectFileName
+    ?.replace(/(?:\.rig)?\.json$/i, '')
+    .trim();
+  if (projectBase !== undefined && projectBase !== '') {
+    return `${projectBase}-frames.zip`;
+  }
+  const first = state.layers[0]?.artwork?.fileName;
+  if (first !== undefined) {
+    return `${fileBaseName(first)}-frames.zip`;
+  }
+  return 'artwork-frames.zip';
+}
+
 function now(): number {
   return globalThis.performance.now();
 }
@@ -442,6 +494,19 @@ function pinPoseChanged(pins: readonly Pin[]): boolean {
 
 function restPreviewPaths(rig: RigEditorState): (string | null)[] {
   return rig.pathRecords.map(() => null);
+}
+
+/** Deep copy a frame pose so duplicated frames never share pin tuples. */
+function cloneFramePose(pose: FramePose): FramePose {
+  const copy: FramePose = {};
+  for (const [layerId, pins] of Object.entries(pose)) {
+    const layerPins: Record<string, [number, number]> = {};
+    for (const [pinId, position] of Object.entries(pins)) {
+      layerPins[pinId] = [position[0], position[1]];
+    }
+    copy[layerId] = layerPins;
+  }
+  return copy;
 }
 
 /**
@@ -519,6 +584,7 @@ export function createEditorStore(
   let operationWarningSequence = 0;
   const dismissedWarningKeys = new Set<string>();
   let previewFrame: number | null = null;
+  let playbackTimer: ReturnType<typeof setTimeout> | null = null;
   let undoStack: HistoryEntry[] = [];
   let redoStack: HistoryEntry[] = [];
   let transaction: PendingTransaction | null = null;
@@ -788,6 +854,98 @@ export function createEditorStore(
     posed: rendered.posed,
     warnings: [...rig.session.warnings],
   });
+
+  const clearPlaybackTimer = (): void => {
+    if (playbackTimer === null) return;
+    clearTimeout(playbackTimer);
+    playbackTimer = null;
+  };
+
+  const pausePlayback = (): void => {
+    clearPlaybackTimer();
+    if (!state.animation.playing) return;
+    setState({
+      ...state,
+      animation: { ...state.animation, playing: false },
+    });
+  };
+
+  /**
+   * Load a frame pose into every ready layer in one non-history commit. The
+   * outgoing active frame is refreshed from the live session first so pin edits
+   * made while it was selected become part of that frame.
+   */
+  const applyFrameIndex = (index: number, playing: boolean): boolean => {
+    if (state.layers.length === 0 || state.layers.some((layer) => !layerIsReady(layer))) {
+      return false;
+    }
+    const target = state.animation.frames[index];
+    if (target === undefined) return false;
+    const project = projectFromState(state);
+    const frames = state.animation.frames.map((frame) => ({ ...frame }));
+    const outgoing = state.animation.activeIndex;
+    if (outgoing >= 0 && outgoing < frames.length) {
+      const previous = frames[outgoing];
+      if (previous !== undefined) {
+        frames[outgoing] = { ...previous, pose: captureFramePose(project) };
+      }
+    }
+    setFramePose(project, target.pose);
+    const nextLayers = state.layers.map((layer) => {
+      const rig = layer.rig;
+      if (rig === null) return layer;
+      return {
+        ...layer,
+        rig: applyRenderedPose(rig, renderPose(rig, 'converge')),
+      };
+    });
+    setState(
+      withHistory({
+        ...state,
+        layers: nextLayers,
+        animation: { ...state.animation, frames, activeIndex: index, playing },
+        dirty: true,
+        warnings: allWarnings(nextLayers),
+        statusMessage: `Frame ${index + 1} of ${frames.length}.`,
+      }),
+    );
+    return true;
+  };
+
+  const schedulePlaybackTick = (): void => {
+    clearPlaybackTimer();
+    if (typeof setTimeout !== 'function') return;
+    playbackTimer = setTimeout(playbackTick, 1000 / state.animation.fps);
+  };
+
+  const playbackTick = (): void => {
+    playbackTimer = null;
+    if (!state.animation.playing) return;
+    if (transaction !== null || state.busy !== null) {
+      pausePlayback();
+      return;
+    }
+    const next = state.animation.activeIndex + 1;
+    if (next >= state.animation.frames.length) {
+      if (state.animation.loop && state.animation.frames.length > 1) {
+        if (!applyFrameIndex(0, true)) {
+          pausePlayback();
+          return;
+        }
+        schedulePlaybackTick();
+        return;
+      }
+      pausePlayback();
+      return;
+    }
+    const last = next === state.animation.frames.length - 1;
+    const keepPlaying = !last || (state.animation.loop && state.animation.frames.length > 1);
+    if (!applyFrameIndex(next, keepPlaying)) {
+      pausePlayback();
+      return;
+    }
+    if (keepPlaying) schedulePlaybackTick();
+  };
 
   const flushPreviewNow = (
     statusMessage?: string,
@@ -2404,6 +2562,198 @@ export function createEditorStore(
 
     flushPreview() {
       flushPreviewNow();
+    },
+
+    animationAddFrame() {
+      if (
+        state.layers.length === 0 ||
+        state.layers.some((layer) => !layerIsReady(layer))
+      ) {
+        return;
+      }
+      const pose = captureFramePose(projectFromState(state));
+      const frames = [...state.animation.frames];
+      const insertAt =
+        state.animation.activeIndex < 0 ? 0 : state.animation.activeIndex + 1;
+      frames.splice(insertAt, 0, { id: nextFrameId(frames), pose });
+      clearPlaybackTimer();
+      setState({
+        ...state,
+        animation: {
+          ...state.animation,
+          frames,
+          activeIndex: insertAt,
+          playing: false,
+        },
+      });
+    },
+
+    animationDuplicateFrame() {
+      const source = state.animation.frames[state.animation.activeIndex];
+      if (source === undefined) return;
+      const frames = [...state.animation.frames];
+      const insertAt = state.animation.activeIndex + 1;
+      frames.splice(insertAt, 0, {
+        id: nextFrameId(frames),
+        pose: cloneFramePose(source.pose),
+      });
+      clearPlaybackTimer();
+      setState({
+        ...state,
+        animation: {
+          ...state.animation,
+          frames,
+          activeIndex: insertAt,
+          playing: false,
+        },
+      });
+    },
+
+    animationDeleteFrame(index) {
+      const frames = state.animation.frames;
+      if (index < 0 || index >= frames.length) return;
+      const remaining = frames.filter((_, frameIndex) => frameIndex !== index);
+      let activeIndex = state.animation.activeIndex;
+      if (remaining.length === 0) {
+        activeIndex = -1;
+      } else if (index === activeIndex) {
+        activeIndex = Math.min(index, remaining.length - 1);
+      } else if (index < activeIndex) {
+        activeIndex -= 1;
+      }
+      clearPlaybackTimer();
+      setState({
+        ...state,
+        animation: {
+          ...state.animation,
+          frames: remaining,
+          activeIndex,
+          playing: false,
+        },
+      });
+    },
+
+    animationSelectFrame(index) {
+      if (transaction !== null || state.busy !== null) return;
+      if (index < 0 || index >= state.animation.frames.length) return;
+      clearPlaybackTimer();
+      applyFrameIndex(index, false);
+    },
+
+    animationStep(delta) {
+      const frames = state.animation.frames;
+      if (frames.length === 0) return;
+      const next = Math.min(
+        Math.max(state.animation.activeIndex + delta, 0),
+        frames.length - 1,
+      );
+      store.animationSelectFrame(next);
+    },
+
+    animationSetFps(fps) {
+      if (!Number.isFinite(fps)) return;
+      const clamped = Math.min(60, Math.max(1, fps));
+      if (clamped === state.animation.fps) return;
+      setState({
+        ...state,
+        animation: { ...state.animation, fps: clamped },
+      });
+    },
+
+    animationSetLoop(loop) {
+      if (loop === state.animation.loop) return;
+      setState({
+        ...state,
+        animation: { ...state.animation, loop },
+      });
+    },
+
+    animationTogglePlay() {
+      if (state.animation.playing) {
+        pausePlayback();
+        return;
+      }
+      const frames = state.animation.frames;
+      if (frames.length === 0 || state.busy !== null || transaction !== null) {
+        return;
+      }
+      if (state.animation.activeIndex >= frames.length - 1) {
+        if (!applyFrameIndex(0, frames.length > 1)) {
+          pausePlayback();
+          return;
+        }
+        if (frames.length > 1) schedulePlaybackTick();
+        return;
+      }
+      setState({
+        ...state,
+        animation: { ...state.animation, playing: true },
+      });
+      schedulePlaybackTick();
+    },
+
+    animationPause() {
+      pausePlayback();
+    },
+
+    animationGhostPose() {
+      return ghostPoseFor(
+        state.animation.frames,
+        state.animation.activeIndex,
+      );
+    },
+
+    async animationExportFrames() {
+      if (state.animation.frames.length === 0) {
+        store.notify('Add a frame before exporting.');
+        return;
+      }
+
+      const notReady = notReadyMessage('Export');
+      if (notReady !== null) {
+        appendOperationWarning('export-failed', notReady, 'error');
+        setState(
+          withHistory({
+            ...state,
+            statusMessage: notReady,
+            errorMessage: notReady,
+            warnings: allWarnings(),
+          }),
+        );
+        return;
+      }
+
+      try {
+        const project = projectFromState(state);
+        const entries = buildFrameEntries(project, state.animation.frames);
+        // One ZIP entry per frame; `buildFrameEntries` already restored the pose.
+        const zipBytes = zipSync(
+          Object.fromEntries(
+            entries.map((entry) => [entry.name, strToU8(entry.svg)]),
+          ),
+        );
+        const zipName = animationFramesZipFileName(state);
+        downloadBlob(zipName, zipBytes, 'application/zip');
+        setState(
+          withHistory({
+            ...state,
+            statusMessage: `Exported ${entries.length} frames to ${zipName}.`,
+            errorMessage: null,
+            warnings: allWarnings(),
+          }),
+        );
+      } catch (error) {
+        const message = `Export failed: ${errorMessage(error)}`;
+        appendOperationWarning('export-failed', message, 'error');
+        setState(
+          withHistory({
+            ...state,
+            statusMessage: message,
+            errorMessage: message,
+            warnings: allWarnings(),
+          }),
+        );
+      }
     },
 
     exportSvg() {
